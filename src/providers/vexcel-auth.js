@@ -198,6 +198,13 @@ export function _vexcelIsCredString(s) {
 	return i > 0 && s.slice(0, i).indexOf("@") > 0 && !/^https?:/i.test(s);
 }
 
+// The token in a sign-in answer: the user record itself, or wrapped in data.
+export function _vexcelSigninToken(data) {
+	if (!data || typeof data !== "object") return "";
+	const rec = data.data && typeof data.data === "object" ? data.data : data;
+	return typeof rec.token === "string" ? rec.token : "";
+}
+
 // Parallel login attempts share one request, and retries observe a cooldown.
 export function _vexcelLogin(cb) {
 	cb = cb || function () {};
@@ -227,13 +234,12 @@ export function _vexcelLogin(cb) {
 		return true;
 	};
 	gmJsonGet(
-		CFG.VEXCEL_ADMIN_BASE + "/api/auth/authenticate",
+		CFG.VEXCEL_ADMIN_BASE + "/api/auth/signin",
 		{
 			method: "POST",
 			data: JSON.stringify({
 				username: creds.user,
 				password: creds.pass,
-				application: CFG.VEXCEL_APP_KEY,
 			}),
 			headers: {
 				"Content-Type": "application/json",
@@ -248,7 +254,7 @@ export function _vexcelLogin(cb) {
 				return;
 			}
 			if (err || !data) { done(null, "neterr"); return; }
-			const tok = data.data && data.data.token;
+			const tok = _vexcelSigninToken(data);
 			if (!acceptToken(tok)) {
 				_rejectCreds(creds);
 				done(null, "badcreds");

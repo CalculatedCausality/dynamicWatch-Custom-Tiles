@@ -1899,6 +1899,13 @@ t("Public Toilets: query, hours, facts, hover and link", () => {
 	assert(dw._formatToilet({ name: "<b>x" }).includes("&lt;b&gt;x"), "not escaped");
 });
 
+t("Vexcel sign-in answer: token from the user record or under data", () => {
+	eq(dw._vexcelSigninToken({ id: 1, name: "x", token: "a.b.c", type: "token" }), "a.b.c");
+	eq(dw._vexcelSigninToken({ data: { token: "d.e.f" } }), "d.e.f");
+	eq(dw._vexcelSigninToken({ data: "nope" }), "");
+	eq(dw._vexcelSigninToken(null), "");
+});
+
 // ---- Vexcel aerial token helpers ----
 
 // Forge a JWT-shaped token with a chosen exp (signature is irrelevant —

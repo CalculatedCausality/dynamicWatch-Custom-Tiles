@@ -104,12 +104,14 @@ export async function authenticate(env, fetcher = fetch, options = {}) {
     if (!env.VEXCEL_EMAIL || !env.VEXCEL_PASSWORD) {
       throw new Error('Set VEXCEL_TOKEN or both VEXCEL_EMAIL and VEXCEL_PASSWORD');
     }
-    const data = await requestJson(fetcher, `${ADMIN}/api/auth/authenticate`, {
+    // Vexcel moved sign-in to /api/auth/signin (Dec 2026); the token is on the
+    // user record, at the top level or under data.
+    const data = await requestJson(fetcher, `${ADMIN}/api/auth/signin`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-App-Key': 'viewer-app' },
-      body: JSON.stringify({ username: env.VEXCEL_EMAIL, password: env.VEXCEL_PASSWORD, application: 'anz' }),
+      body: JSON.stringify({ username: env.VEXCEL_EMAIL, password: env.VEXCEL_PASSWORD }),
     }, options);
-    token = data?.data?.token;
+    token = data?.data?.token ?? data?.token;
     if (!validToken(token)) throw new Error('Vexcel login did not return a valid JWT');
   }
   const timestamp = Date.now();

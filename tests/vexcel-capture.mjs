@@ -87,14 +87,14 @@ test('login and session init use viewer parameters without leaking credentials t
   const calls = [];
   const fetcher = async (url, init) => {
     calls.push({ url: String(url), init });
-    if (String(url).includes('authenticate')) return reply({ data: { token } });
+    if (String(url).includes('/api/auth/signin')) return reply({ token });
     if (String(url).includes('init')) return reply({ data: { session: 'SESSION' } });
     return reply({ features: [] });
   };
   const auth = await authenticate({ VEXCEL_EMAIL: 'user@example.org', VEXCEL_PASSWORD: 'secret' }, fetcher);
   assert.deepEqual(auth, { token, session: 'SESSION' });
   assert.deepEqual(JSON.parse(calls[0].init.body), {
-    username: 'user@example.org', password: 'secret', application: 'anz',
+    username: 'user@example.org', password: 'secret',
   });
   const initBody = new URLSearchParams(calls[1].init.body);
   assert.equal(initBody.get('app'), 'viewer');

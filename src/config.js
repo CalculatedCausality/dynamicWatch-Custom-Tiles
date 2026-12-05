@@ -44,15 +44,18 @@ export const CFG = {
 	VEXCEL_VIEWER_URL: "https://anz-viewer.vexcelgroup.com",
 	// Auto-login with user-provided credentials: the viewer mints its
 	// ~24 h JWT via
-	// POST admin.vexcelgroup.com/api/auth/authenticate {username,password,
-	// application} → {data:{token}}. Credentials live in GM storage on the
+	// POST admin.vexcelgroup.com/api/auth/signin {username,password}
+	// → the user record with its token (at the top level, or under data).
+	// Vexcel moved sign-in there by Dec 2026; /api/auth/authenticate now
+	// takes a key in the query instead. Credentials live in GM storage on the
 	// user's own machine (same trust model as the token); none are
 	// embedded in the current source. The daily token refreshes silently;
 	// rejected credentials remain stored but are not retried automatically.
 	VEXCEL_ADMIN_BASE: "https://admin.vexcelgroup.com",
 	VEXCEL_USER_KEY: "dw_vexcel_user",
 	VEXCEL_PASS_KEY: "dw_vexcel_pass",
-	VEXCEL_REJECTED_KEY: "dw_vexcel_creds_rejected",
+	// v2: rejections recorded against the old sign-in address are ignored.
+	VEXCEL_REJECTED_KEY: "dw_vexcel_creds_rejected_v2",
 	VEXCEL_APP_KEY: "anz",
 	VEXCEL_APP_HDR: "viewer-app",
 	// The viewer's proper tile credential is the `session` minted by
