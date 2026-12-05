@@ -42,6 +42,7 @@ import {
 	_vexcelParseToken,
 	_vexcelTokenExp,
 	_vexcelTokenValid,
+	_vexcelSigninToken,
 } from './providers/vexcel-auth.js';
 import {
 	_vexcelCollectionYear,
@@ -156,7 +157,7 @@ export function bootUserscript() {
 			_histRowHtml, _renderSccPropertyHistory,
 			_deviReportUrl, _sccDocsSearchUrl, _sccDocDownloadUrl, _parseSccDocs,
 			_sccFeatureKey,
-			_vexcelParseToken, _vexcelTokenExp, _vexcelTokenValid, _vexcelTileTpl,
+			_vexcelParseToken, _vexcelTokenExp, _vexcelTokenValid, _vexcelSigninToken, _vexcelTileTpl,
 			_vexcelCollectionYear, _vexcelParseObliques, _vexcelObliqueExtractUrl,
 			_vexcelObliqueTileBase, _vexcelMaxDownsample, _vexcelBand,
 			_vexcelFootprint, _vexcelBilinear, _vexcelInvBilinear,

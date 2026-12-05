@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.37.0
+// @version      7.37.1
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -104,15 +104,18 @@
     VEXCEL_VIEWER_URL: "https://anz-viewer.vexcelgroup.com",
     // Auto-login with user-provided credentials: the viewer mints its
     // ~24 h JWT via
-    // POST admin.vexcelgroup.com/api/auth/authenticate {username,password,
-    // application} → {data:{token}}. Credentials live in GM storage on the
+    // POST admin.vexcelgroup.com/api/auth/signin {username,password}
+    // → the user record with its token (at the top level, or under data).
+    // Vexcel moved sign-in there by Dec 2026; /api/auth/authenticate now
+    // takes a key in the query instead. Credentials live in GM storage on the
     // user's own machine (same trust model as the token); none are
     // embedded in the current source. The daily token refreshes silently;
     // rejected credentials remain stored but are not retried automatically.
     VEXCEL_ADMIN_BASE: "https://admin.vexcelgroup.com",
     VEXCEL_USER_KEY: "dw_vexcel_user",
     VEXCEL_PASS_KEY: "dw_vexcel_pass",
-    VEXCEL_REJECTED_KEY: "dw_vexcel_creds_rejected",
+    // v2: rejections recorded against the old sign-in address are ignored.
+    VEXCEL_REJECTED_KEY: "dw_vexcel_creds_rejected_v2",
     VEXCEL_APP_KEY: "anz",
     VEXCEL_APP_HDR: "viewer-app",
     // The viewer's proper tile credential is the `session` minted by
@@ -3606,6 +3609,11 @@
     const i = s.indexOf(":");
     return i > 0 && s.slice(0, i).indexOf("@") > 0 && !/^https?:/i.test(s);
   }
+  function _vexcelSigninToken(data) {
+    if (!data || typeof data !== "object") return "";
+    const rec = data.data && typeof data.data === "object" ? data.data : data;
+    return typeof rec.token === "string" ? rec.token : "";
+  }
   function _vexcelLogin(cb) {
     cb = cb || function() {
     };
@@ -3652,13 +3660,12 @@
       return true;
     };
     gmJsonGet(
-      CFG.VEXCEL_ADMIN_BASE + "/api/auth/authenticate",
+      CFG.VEXCEL_ADMIN_BASE + "/api/auth/signin",
       {
         method: "POST",
         data: JSON.stringify({
           username: creds.user,
-          password: creds.pass,
-          application: CFG.VEXCEL_APP_KEY
+          password: creds.pass
         }),
         headers: {
           "Content-Type": "application/json",
@@ -3676,7 +3683,7 @@
           done(null, "neterr");
           return;
         }
-        const tok = data.data && data.data.token;
+        const tok = _vexcelSigninToken(data);
         if (!acceptToken(tok)) {
           _rejectCreds(creds);
           done(null, "badcreds");
@@ -17938,6 +17945,7 @@
         _vexcelParseToken,
         _vexcelTokenExp,
         _vexcelTokenValid,
+        _vexcelSigninToken,
         _vexcelTileTpl,
         _vexcelCollectionYear,
         _vexcelParseObliques,

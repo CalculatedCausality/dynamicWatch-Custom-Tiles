@@ -51,7 +51,7 @@ const HELPERS = [
 	"_deviReportUrl", "_sccDocsSearchUrl", "_sccDocDownloadUrl", "_parseSccDocs",
 	"_sccFeatureKey",
 	// Vexcel aerial token + oblique helpers
-	"_vexcelParseToken", "_vexcelTokenExp", "_vexcelTokenValid", "_vexcelTileTpl",
+	"_vexcelParseToken", "_vexcelTokenExp", "_vexcelTokenValid", "_vexcelSigninToken", "_vexcelTileTpl",
 	"_vexcelCollectionYear", "_vexcelParseObliques", "_vexcelObliqueExtractUrl",
 	"_vexcelObliqueTileBase", "_vexcelMaxDownsample", "_vexcelBand",
 	"_vexcelFootprint", "_vexcelBilinear", "_vexcelInvBilinear",

@@ -355,6 +355,10 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-route-pois.mjs`** — presses the POI button on a saved route and checks route-ordered pins, category filtering, popups, adding a POI as a waypoint (including distance names), climbs, creek crossings and track sections on the route, removing a waypoint with a row's tick, refreshing names, Build Up Ahead (adding, one-step Undo, replacing only its own waypoints), list clicks opening popups beside the panel, the script's toolbar buttons being spaced and labelled like the native ones, and that no click leaks through to the planner. Run with `npm run e2e:route-pois`; also part of `npm run test:live`.
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
+### Release notes — 7.37.1
+
+- Fix: **Vexcel Aerial** signs in again. Vexcel moved its sign-in to a new address; the script now uses it. A login refused by the old address is tried once more.
+
 ### Release notes — 7.37.0
 
 - New **Public Toilets** overlay (in Walks, off by default): public toilets across Australia with opening hours, drinking water and accessibility on hover. Tampermonkey will ask to allow `portal.data.nsw.gov.au` (where the National Public Toilet Map is published).
