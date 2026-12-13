@@ -96,14 +96,38 @@ test("ArcGIS zooming below minimum immediately invalidates an in-flight response
 	assert.equal(group.layers.length, 1);
 });
 
-function vectorLayer() {
+function vectorLayer(maxTiles = 1) {
 	return makeVectorTileLayer({
-		pane: "vectors", minZoom: 2, maxTiles: 1, label: "vectors",
+		pane: "vectors", minZoom: 2, maxTiles, label: "vectors",
 		tileUrl: (z, x, y) => `${z}/${x}/${y}`,
 		toElements: () => [],
 		render: (group, elements) => group.addLayer(elements.map((el) => el._id)),
 	});
 }
+
+test("panning keeps overlapping vector requests and only paints the latest view", () => {
+	const requests = [];
+	globalThis.GM_xmlhttpRequest = req => {
+		const handle = { req, abort() { this.cancelled = true; } };
+		requests.push(handle);
+		return handle;
+	};
+	const map = mapAt(2, tooWide);
+	const layer = vectorLayer(2);
+	const group = add(layer, map);
+	map.view = bounds(-80, 10, 80, 60);
+	layer._fetch();
+	assert.deepEqual(requests.map(h => h.req.url), ["2/0/1", "2/1/1", "2/2/1"]);
+	assert.ok(requests[0].cancelled);
+	assert.ok(!requests[1].cancelled);
+	const success = { status: 200, response: new ArrayBuffer(0) };
+	requests[2].req.onload(success);
+	requests[0].req.onload(success);
+	assert.deepEqual(group.layers, []);
+	requests[1].req.onload(success);
+	assert.deepEqual(group.layers, [[]]);
+	assert.deepEqual([...layer._tileEls.keys()].sort(), ["2/1/1", "2/2/1"]);
+});
 
 test("over-cap vector views clear old features and do not freeze the previous key", () => {
 	const map = mapAt(2, a);

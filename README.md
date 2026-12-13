@@ -357,6 +357,7 @@ bash tests/run.sh --ci   # plain text output
 
 ### Release notes — 7.37.2
 
+- Panning keeps downloads already underway for vector tiles that remain on screen, including trails and infrastructure.
 - Moving the pointer over the same features now moves the shared details box without rebuilding it. ArcGIS hover lookups pause during map movement and cancel when you leave the map or turn the layer off.
 
 ### Release notes — 7.37.1

@@ -16,7 +16,7 @@ export function makeVectorTileLayer(opts) {
 			this._debounce = null;
 			this._lastKey = null;
 			this._gen = 0;
-			this._handles = [];
+			this._inflight = new Map();
 			this._tileEls = new Map();
 		},
 
@@ -63,13 +63,17 @@ export function makeVectorTileLayer(opts) {
 
 		// Fetch again from scratch, e.g. once a source that was not ready is.
 		refresh() {
+			this._cancel();
 			this._lastKey = null;
 			this._fetch();
 		},
 
-		_cancel() {
-			for (const h of this._handles) gmCancel(h);
-			this._handles = [];
+		_cancel(keep) {
+			for (const [key, request] of this._inflight) {
+				if (keep?.has(key)) continue;
+				this._inflight.delete(key);
+				gmCancel(request.handle);
+			}
 		},
 
 		_fetch() {
@@ -119,13 +123,13 @@ export function makeVectorTileLayer(opts) {
 
 			const myGen = ++this._gen;
 			this._lastKey = key;
-			this._cancel();
 
 			const need = [];
 			for (const [x, y] of coords) {
 				const tk = `${tz}/${x}/${y}`;
 				if (!this._tileEls.has(tk)) need.push([x, y, tk]);
 			}
+			this._cancel(new Set(need.map(([, , tk]) => tk)));
 			let pending = need.length;
 			let failedAny = false;
 
@@ -154,17 +158,29 @@ export function makeVectorTileLayer(opts) {
 
 			if (!pending) { finish(); return; }
 
+			const complete = (failed) => {
+				if (failed) failedAny = true;
+				if (--pending === 0) finish();
+			};
 			for (const [x, y, tk] of need) {
+				// Tile coordinates belong to a fixed zoom. A pan only changes
+				// which viewport should receive the pending tile's completion.
+				const previous = this._inflight.get(tk);
+				if (previous) {
+					previous.complete = complete;
+					continue;
+				}
+				const request = { complete };
+				this._inflight.set(tk, request);
 				// A source can supply its own tile fetch (e.g. ranges of one big
 				// PMTiles file); it answers like gmGet with { status, response }.
 				const fetchTile = opts.fetchTile || ((z, tx, ty, cb) => gmGet(opts.tileUrl(z, tx, ty),
 					{ responseType: "arraybuffer", timeout: timeoutMs }, cb));
-				const h = fetchTile(tz, x, y,
+				request.handle = fetchTile(tz, x, y,
 					(err, r) => {
-						if (myGen !== this._gen || !this._group) {
-							if (--pending === 0) finish();
-							return;
-						}
+						if (this._inflight.get(tk) !== request || !this._group) return;
+						this._inflight.delete(tk);
+						let failed = false;
 						if (!err && r && r.status === 200 && r.response) {
 							const tileEls = [];
 							try {
@@ -189,18 +205,17 @@ export function makeVectorTileLayer(opts) {
 									}
 								}
 								this._cacheTile(tk, tileEls);
-							} catch (e) { failedAny = true; }
+							} catch (e) { failed = true; }
 						} else if (opts.missingIsEmpty && !err && r && (r.status === 404 || r.status === 204)) {
 							// This source answers "not found" for a tile with
 							// nothing in it: remember it as empty, don't re-ask.
 							this._cacheTile(tk, []);
 						} else {
-							failedAny = true;
+							failed = true;
 							if (opts.onTileError && !err && r) opts.onTileError(r.status);
 						}
-						if (--pending === 0) finish();
+						request.complete(failed);
 					});
-				this._handles.push(h);
 			}
 		},
 

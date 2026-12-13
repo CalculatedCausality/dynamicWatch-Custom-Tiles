@@ -10613,7 +10613,7 @@
         this._debounce = null;
         this._lastKey = null;
         this._gen = 0;
-        this._handles = [];
+        this._inflight = /* @__PURE__ */ new Map();
         this._tileEls = /* @__PURE__ */ new Map();
       },
       onAdd(map) {
@@ -10658,12 +10658,16 @@
       },
       // Fetch again from scratch, e.g. once a source that was not ready is.
       refresh() {
+        this._cancel();
         this._lastKey = null;
         this._fetch();
       },
-      _cancel() {
-        for (const h of this._handles) gmCancel(h);
-        this._handles = [];
+      _cancel(keep) {
+        for (const [key, request] of this._inflight) {
+          if (keep?.has(key)) continue;
+          this._inflight.delete(key);
+          gmCancel(request.handle);
+        }
       },
       _fetch() {
         const map = this._map;
@@ -10706,12 +10710,12 @@
         }
         const myGen = ++this._gen;
         this._lastKey = key;
-        this._cancel();
         const need = [];
         for (const [x, y] of coords) {
           const tk = `${tz}/${x}/${y}`;
           if (!this._tileEls.has(tk)) need.push([x, y, tk]);
         }
+        this._cancel(new Set(need.map(([, , tk]) => tk)));
         let pending = need.length;
         let failedAny = false;
         const finish = () => {
@@ -10740,21 +10744,31 @@
           finish();
           return;
         }
+        const complete = (failed) => {
+          if (failed) failedAny = true;
+          if (--pending === 0) finish();
+        };
         for (const [x, y, tk] of need) {
+          const previous = this._inflight.get(tk);
+          if (previous) {
+            previous.complete = complete;
+            continue;
+          }
+          const request = { complete };
+          this._inflight.set(tk, request);
           const fetchTile = opts.fetchTile || ((z, tx, ty, cb) => gmGet(
             opts.tileUrl(z, tx, ty),
             { responseType: "arraybuffer", timeout: timeoutMs },
             cb
           ));
-          const h = fetchTile(
+          request.handle = fetchTile(
             tz,
             x,
             y,
             (err, r) => {
-              if (myGen !== this._gen || !this._group) {
-                if (--pending === 0) finish();
-                return;
-              }
+              if (this._inflight.get(tk) !== request || !this._group) return;
+              this._inflight.delete(tk);
+              let failed = false;
               if (!err && r && r.status === 200 && r.response) {
                 const tileEls = [];
                 try {
@@ -10775,18 +10789,17 @@
                   }
                   this._cacheTile(tk, tileEls);
                 } catch (e) {
-                  failedAny = true;
+                  failed = true;
                 }
               } else if (opts.missingIsEmpty && !err && r && (r.status === 404 || r.status === 204)) {
                 this._cacheTile(tk, []);
               } else {
-                failedAny = true;
+                failed = true;
                 if (opts.onTileError && !err && r) opts.onTileError(r.status);
               }
-              if (--pending === 0) finish();
+              request.complete(failed);
             }
           );
-          this._handles.push(h);
         }
       },
       getAttribution() {
