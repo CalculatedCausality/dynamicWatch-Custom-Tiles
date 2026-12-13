@@ -357,6 +357,8 @@ bash tests/run.sh --ci   # plain text output
 
 ### Release notes — 7.37.2
 
+- Vexcel keeps the oblique photo and route together during zooms. Zooming out stops at the photo boundary; choose 2D for a wider view. Panning and zooming no longer count as route edits.
+- Oblique routes request ground heights to reduce spikes over trees and roofs. If the service rejects that option, the script falls back to its standard projection.
 - Vexcel pauses new overhead tile requests while the oblique photo hides them. Flights, marine traffic and Waze pause background refreshes while the browser tab is hidden.
 - Panning keeps downloads already underway for vector tiles that remain on screen, including trails and infrastructure.
 - Moving the pointer over the same features now moves the shared details box without rebuilding it. ArcGIS hover lookups pause during map movement and cancel when you leave the map or turn the layer off.

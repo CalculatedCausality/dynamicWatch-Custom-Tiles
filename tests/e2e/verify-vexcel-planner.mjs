@@ -13,9 +13,9 @@ import * as esbuild from "esbuild";
 import { chromium } from "playwright";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const leaflet = process.env.LEAFLET_DIR || "/mnt/dev/dwPixel/app/src/main/assets/map/leaflet";
+const leaflet = process.env.LEAFLET_DIR;
 const shots = process.argv[2];
-if (!existsSync(join(leaflet, "leaflet.js"))) {
+if (!leaflet || !existsSync(join(leaflet, "leaflet.js"))) {
 	console.error("Set LEAFLET_DIR to a folder with leaflet.js and leaflet.css");
 	process.exit(2);
 }
