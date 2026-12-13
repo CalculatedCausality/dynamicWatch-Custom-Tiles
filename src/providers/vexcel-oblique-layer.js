@@ -186,6 +186,119 @@ export function _vexcelDensifyPath(path, maxSegmentMeters) {
 	return result;
 }
 
+// Plane-to-plane perspective mapping (3x3, row-major, last entry 1) fitted to
+// matching pixels of two photographs of the same ground. Least squares on
+// normalised coordinates; null when the points cannot define one.
+export function _vexcelFitHomography(src, dst) {
+	const n = Math.min(src.length, dst.length);
+	if (n < 4) return null;
+	const norm = (points) => {
+		let cx = 0, cy = 0;
+		for (const p of points) { cx += p[0]; cy += p[1]; }
+		cx /= points.length; cy /= points.length;
+		let spread = 0;
+		for (const p of points) spread += Math.hypot(p[0] - cx, p[1] - cy);
+		const s = spread ? Math.SQRT2 * points.length / spread : 1;
+		return { s, cx, cy, points: points.map((p) => [(p[0] - cx) * s, (p[1] - cy) * s]) };
+	};
+	const a = norm(src.slice(0, n)), b = norm(dst.slice(0, n));
+	const ata = Array.from({ length: 8 }, () => new Array(8).fill(0));
+	const atb = new Array(8).fill(0);
+	const add = (row, value) => {
+		for (let i = 0; i < 8; i++) {
+			atb[i] += row[i] * value;
+			for (let j = 0; j < 8; j++) ata[i][j] += row[i] * row[j];
+		}
+	};
+	for (let i = 0; i < n; i++) {
+		const [x, y] = a.points[i], [u, v] = b.points[i];
+		add([x, y, 1, 0, 0, 0, -x * u, -y * u], u);
+		add([0, 0, 0, x, y, 1, -x * v, -y * v], v);
+	}
+	// Gaussian elimination with partial pivoting.
+	for (let col = 0; col < 8; col++) {
+		let pivot = col;
+		for (let row = col + 1; row < 8; row++) {
+			if (Math.abs(ata[row][col]) > Math.abs(ata[pivot][col])) pivot = row;
+		}
+		if (Math.abs(ata[pivot][col]) < 1e-12) return null;
+		[ata[col], ata[pivot]] = [ata[pivot], ata[col]];
+		[atb[col], atb[pivot]] = [atb[pivot], atb[col]];
+		for (let row = col + 1; row < 8; row++) {
+			const f = ata[row][col] / ata[col][col];
+			if (!f) continue;
+			for (let k = col; k < 8; k++) ata[row][k] -= f * ata[col][k];
+			atb[row] -= f * atb[col];
+		}
+	}
+	const h = new Array(8).fill(0);
+	for (let row = 7; row >= 0; row--) {
+		let sum = atb[row];
+		for (let k = row + 1; k < 8; k++) sum -= ata[row][k] * h[k];
+		h[row] = sum / ata[row][row];
+	}
+	const hn = [...h, 1];
+	const ts = [a.s, 0, -a.s * a.cx, 0, a.s, -a.s * a.cy, 0, 0, 1];
+	const tdInv = [1 / b.s, 0, b.cx, 0, 1 / b.s, b.cy, 0, 0, 1];
+	return _vexcelComposeHomography(tdInv, _vexcelComposeHomography(hn, ts));
+}
+
+function _normaliseHomography(h) {
+	if (!h || !h.every(Number.isFinite) || Math.abs(h[8]) < 1e-15) return null;
+	return h.map((value) => value / h[8]);
+}
+
+// a after b: the result maps a point through b first.
+export function _vexcelComposeHomography(a, b) {
+	if (!a || !b) return null;
+	const out = new Array(9);
+	for (let r = 0; r < 3; r++) {
+		for (let c = 0; c < 3; c++) {
+			out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+		}
+	}
+	return _normaliseHomography(out);
+}
+
+export function _vexcelInvertHomography(h) {
+	if (!h) return null;
+	const [a, b, c, d, e, f, g, i, k] = h;
+	const det = a * (e * k - f * i) - b * (d * k - f * g) + c * (d * i - e * g);
+	if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return null;
+	return _normaliseHomography([
+		(e * k - f * i) / det, (c * i - b * k) / det, (b * f - c * e) / det,
+		(f * g - d * k) / det, (a * k - c * g) / det, (c * d - a * f) / det,
+		(d * i - e * g) / det, (b * g - a * i) / det, (a * e - b * d) / det,
+	]);
+}
+
+// Null when the point lies on or behind the mapping's horizon.
+export function _vexcelApplyHomography(h, p) {
+	if (!h || !p) return null;
+	const w = h[6] * p[0] + h[7] * p[1] + h[8];
+	if (!(w > 1e-9)) return null;
+	return [(h[0] * p[0] + h[1] * p[1] + h[2]) / w, (h[3] * p[0] + h[4] * p[1] + h[5]) / w];
+}
+
+// Area scale of the mapping at a point (output pixels per input pixel, squared).
+function _homographyAreaScale(h, p) {
+	const o = _vexcelApplyHomography(h, p);
+	const x = _vexcelApplyHomography(h, [p[0] + 1, p[1]]);
+	const y = _vexcelApplyHomography(h, [p[0], p[1] + 1]);
+	if (!o || !x || !y) return 0;
+	return Math.abs((x[0] - o[0]) * (y[1] - o[1]) - (x[1] - o[1]) * (y[0] - o[0]));
+}
+
+function _homographyCss(h) {
+	return `matrix3d(${h[0]},${h[3]},0,${h[6]},${h[1]},${h[4]},0,${h[7]},0,0,1,0,${h[2]},${h[5]},0,${h[8]})`;
+}
+
+const NEIGHBOUR_LIMIT = 4;
+const NEIGHBOUR_LOOKUP_LIMIT = 10;
+// Photo pixels of fit error accepted between two photographs of the same ground.
+const NEIGHBOUR_FIT_LIMIT = 0.004;
+const RELAX_MS = 450;
+
 export function createVexcelObliqueLayer(options) {
 	options = options || {};
 	const PerspectiveLayer = L.Layer.extend({
@@ -232,6 +345,17 @@ export function createVexcelObliqueLayer(options) {
 			this._transitionContainer = null;
 			this._transitionRouteSvg = null;
 			this._transitionView = null;
+			// Adjacent photographs of the same direction, date and band, keyed by
+			// image name. Each is drawn behind the current photo through a
+			// perspective mapping fitted to camera control points.
+			this._neighbours = new Map();
+			this._lookups = new Map();
+			this._lookupHandle = null;
+			this._neighbourRouteHandle = null;
+			this._currentRoot = null;
+			this._relax = null;
+			this._relaxFrame = null;
+			this._moveUpdateAt = 0;
 		},
 
 		onAdd(map) {
@@ -250,6 +374,7 @@ export function createVexcelObliqueLayer(options) {
 				map.getPane(WARP_PANE));
 			this._container.style.cssText =
 				"position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none";
+			this._currentRoot = this._createPhotoRoot();
 			this._routeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
 			this._routeSvg.classList.add("dw-vex-route", "leaflet-zoom-animated");
 			this._routeSvg.style.cssText =
@@ -317,9 +442,12 @@ export function createVexcelObliqueLayer(options) {
 			this._generation++;
 			this._cancelInteractionRequests();
 			this._cancelProjectionRequests();
+			this._clearNeighbours();
 			this._clearTiles();
 			this._clearFrameTransition();
 			if (this._routeSvg) this._routeSvg.replaceChildren();
+			clearTimeout(this._moveTimer);
+			this._moveTimer = null;
 			clearTimeout(this._routeTimer);
 			clearTimeout(this._routeRetryTimer);
 			this._cancelProgressiveRouteDraw();
@@ -357,6 +485,7 @@ export function createVexcelObliqueLayer(options) {
 			for (const [pane, opacity] of this._hiddenReferencePanes || []) pane.style.opacity = opacity;
 			this._hiddenReferencePanes = [];
 			this._container = null;
+			this._currentRoot = null;
 			this._routeSvg = null;
 			this._drag = null;
 		},
@@ -364,6 +493,7 @@ export function createVexcelObliqueLayer(options) {
 		getEvents() {
 			return {
 				movestart: this._onMapMoveStart,
+				move: this._onMapMove,
 				moveend: this._onMapMoveEnd,
 				dragstart: this._beginGesture,
 				zoomstart: this._onMapMoveStart,
@@ -455,6 +585,7 @@ export function createVexcelObliqueLayer(options) {
 			clearTimeout(this._routeRetryTimer);
 			this._cancelProgressiveRouteDraw();
 			this._cancelProjectionRequests();
+			this._clearNeighbours();
 			this._clearTiles();
 			if (this._routeSvg) this._routeSvg.replaceChildren();
 			this._frame = Object.assign({}, frame, {
@@ -496,6 +627,7 @@ export function createVexcelObliqueLayer(options) {
 			this._centerLatLng = null;
 			this._centerRequestKey = "";
 			this._cancelProjectionRequests();
+			this._clearNeighbours();
 			this._clearTiles();
 			if (this._routeSvg) this._routeSvg.replaceChildren();
 			this._routeSources = [];
@@ -571,6 +703,7 @@ export function createVexcelObliqueLayer(options) {
 			const pixel = this._estimatedCenterPixel();
 			if (!pixel) return 0;
 			const scale = this._scale(), size = this._map.getSize();
+			if (this._viewCovered(pixel, scale)) return 0;
 			const covered = this._coveredPixel(pixel, scale);
 			return Math.max(Math.abs(covered[0] - pixel[0]) * scale / size.x,
 				Math.abs(covered[1] - pixel[1]) * scale / size.y);
@@ -580,6 +713,7 @@ export function createVexcelObliqueLayer(options) {
 		fitView() {
 			if (!this._map || !this._frame || this._isMoving()) return;
 			const pixel = this._estimatedCenterPixel(), scale = this._scale();
+			if (this._viewCovered(pixel, scale)) return;
 			const covered = this._coveredPixel(pixel, scale);
 			const offset = L.point((covered[0] - pixel[0]) * scale, (covered[1] - pixel[1]) * scale);
 			if (Math.abs(offset.x) < 1 && Math.abs(offset.y) < 1) return;
@@ -611,12 +745,17 @@ export function createVexcelObliqueLayer(options) {
 		},
 
 		// Zooming out past the whole photograph would only add empty space.
-		_limitZoom() {
+		_limitZoom(keepZoom) {
 			if (!this._map || !this._frame) return;
 			this._ensureScale();
 			const size = this._map.getSize();
 			const cover = Math.max(size.x / this._frame.w, size.y / this._frame.h);
-			const zoom = Math.ceil(this._baseZoom + Math.log2(cover / this._nativeScale) - 1e-6);
+			// After moving into the next photo its scale differs by a few per
+			// cent; that must not cost a whole zoom level.
+			let zoom = Math.ceil(this._baseZoom + Math.log2(cover / this._nativeScale) -
+				(keepZoom || this._neighbours.size ? 0.07 : 1e-6));
+			// Moving into the next photo must never zoom the map by itself.
+			if (keepZoom) zoom = Math.min(zoom, this._map.getZoom());
 			this._map.setMinZoom(Math.min(Math.max(zoom, this._previousMinZoom || 0), this._map.getMaxZoom()));
 		},
 
@@ -658,6 +797,8 @@ export function createVexcelObliqueLayer(options) {
 			const pixel = this._estimatedCenterPixel(center);
 			if (!this._gesture && Math.hypot(pixel[0] - this._centerPixel[0],
 				pixel[1] - this._centerPixel[1]) * this._scale() > 1) return;
+			// Adjacent photographs fill the screen beyond this one's edge.
+			if (this._viewCovered(pixel, this._scale(zoom))) return;
 			const covered = this._coveredPixel(pixel, this._scale(zoom));
 			if (Math.hypot(covered[0] - pixel[0], covered[1] - pixel[1]) < 1e-6) return;
 			this._beginGesture();
@@ -683,8 +824,26 @@ export function createVexcelObliqueLayer(options) {
 
 		_onMapMoveEnd() {
 			if (this._correcting) return;
-			if (this._gesture && !this._isMoving()) this._settleGesture();
-			else this._update();
+			if (this._gesture && !this._isMoving()) {
+				this._promoteNeighbour();
+				this._settleGesture();
+			} else this._update();
+		},
+
+		// While the map moves, keep fetching tiles of this photo and the
+		// adjacent ones so a pan runs on into the next photograph.
+		_onMapMove() {
+			if (this._correcting || !this._map || !this._frame || this._map._animatingZoom) return;
+			const wait = 120 - (Date.now() - this._moveUpdateAt);
+			if (wait > 0) {
+				// Always catch up with where the move stopped.
+				if (!this._moveTimer) {
+					this._moveTimer = setTimeout(() => { this._moveTimer = null; this._onMapMove(); }, wait);
+				}
+				return;
+			}
+			this._moveUpdateAt = Date.now();
+			this._update(true);
 		},
 
 		// The photograph stays still; the map centre moves to the ground it shows.
@@ -745,13 +904,14 @@ export function createVexcelObliqueLayer(options) {
 			if (!this._map || !this._frame || !this._container || !this._routeSvg) return null;
 			const size = this._map.getSize();
 			const layerCenter = this._map.containerPointToLayerPoint([size.x / 2, size.y / 2]);
-			const place = (pixel, scale, nodes) => {
+			const place = (pixel, scale, nodes, warp) => {
 				const left = layerCenter.x - pixel[0] * scale;
 				const top = layerCenter.y - pixel[1] * scale;
+				const base = `translate3d(${left}px,${top}px,0) scale(${scale})`;
 				for (const node of nodes) {
-					if (node) node.style.transform = `translate3d(${left}px,${top}px,0) scale(${scale})`;
+					if (node) node.style.transform = warp ? base + " " + _homographyCss(warp) : base;
 				}
-				return { scale, left, top };
+				return { scale, left, top, base };
 			};
 			const old = this._transitionView;
 			if (old) {
@@ -764,8 +924,22 @@ export function createVexcelObliqueLayer(options) {
 			const pixel = this._estimatedCenterPixel(center);
 			if (!pixel) return null;
 			const scale = this._scale(zoom);
-			const layout = place(pixel, scale, [this._container, this._routeSvg]);
+			const warp = this._relaxWarp();
+			const layout = place(pixel, scale, [this._container, this._routeSvg], warp);
+			layout.warp = warp;
+			for (const neighbour of this._neighbours.values()) {
+				if (!neighbour.routeSvg || !neighbour.toCurrent) continue;
+				const toScreen = warp ? _vexcelComposeHomography(warp, neighbour.toCurrent) : neighbour.toCurrent;
+				neighbour.routeSvg.style.transform = layout.base + " " + _homographyCss(toScreen);
+				if (center) continue;
+				const at = _vexcelApplyHomography(neighbour.fromCurrent, pixel) ||
+					[neighbour.frame.w / 2, neighbour.frame.h / 2];
+				const local = Math.sqrt(_homographyAreaScale(neighbour.toCurrent, at)) || 1;
+				neighbour.routeSvg.style.setProperty("--dw-vex-px", String(1 / (scale * local)));
+			}
 			if (center) return layout;
+			this._lastLayout = layout;
+			this._sizePhotoRoot(this._currentRoot, this._frame);
 			this._routeSvg.style.setProperty("--dw-vex-px", String(1 / scale));
 			this._routeSvg.setAttribute("width", String(this._frame.w));
 			this._routeSvg.setAttribute("height", String(this._frame.h));
@@ -776,26 +950,61 @@ export function createVexcelObliqueLayer(options) {
 			return layout;
 		},
 
-		_eventPixel(event) {
+		_eventPixel(event, unbounded) {
 			if (!this._routeSvg || !this._frame) return null;
-			const matrix = this._routeSvg.getScreenCTM();
-			if (!matrix) return null;
 			let point;
-			try {
-				point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-			} catch (_) { return null; }
-			if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
-				point.x < 0 || point.y < 0 || point.x > this._frame.w || point.y > this._frame.h) {
+			const layout = this._lastLayout;
+			if (layout && layout.warp && this._map) {
+				// A settling photo is drawn through a perspective warp, which
+				// getScreenCTM cannot describe.
+				const rect = this._map.getContainer().getBoundingClientRect();
+				const at = this._map.containerPointToLayerPoint(
+					L.point(event.clientX - rect.left, event.clientY - rect.top));
+				const p = _vexcelApplyHomography(_vexcelInvertHomography(layout.warp),
+					[(at.x - layout.left) / layout.scale, (at.y - layout.top) / layout.scale]);
+				if (!p) return null;
+				point = { x: p[0], y: p[1] };
+			} else {
+				const matrix = this._routeSvg.getScreenCTM();
+				if (!matrix) return null;
+				try {
+					point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+				} catch (_) { return null; }
+			}
+			if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+			if (!unbounded && (point.x < 0 || point.y < 0 ||
+				point.x > this._frame.w || point.y > this._frame.h)) {
 				return null;
 			}
 			return [point.x, point.y];
 		},
 
-		_projectPixel(pixel, callback, isCurrent, onError) {
+		// The adjacent photograph, and its pixel, under a point beyond this photo.
+		_neighbourAt(pixel) {
+			if (!pixel) return null;
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.state !== "ready") continue;
+				const p = _vexcelApplyHomography(neighbour.fromCurrent, pixel);
+				if (p && p[0] >= 0 && p[1] >= 0 && p[0] <= neighbour.frame.w && p[1] <= neighbour.frame.h) {
+					return { frame: neighbour.frame, pixel: p };
+				}
+			}
+			return null;
+		},
+
+		_frameIsLive(frame) {
+			if (frame === this._frame) return true;
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.frame === frame && neighbour.state === "ready") return true;
+			}
+			return false;
+		},
+
+		_projectPixel(pixel, callback, isCurrent, onError, frame) {
 			if (!pixel || !this._frame || !options.transformPoints) return;
 			this._interactionQueue.push({
 				pixel: pixel.slice(), callback, isCurrent, onError,
-				generation: this._generation, frame: this._frame,
+				generation: this._generation, frame: frame || this._frame,
 			});
 			this._pumpPixelProjection();
 		},
@@ -811,7 +1020,7 @@ export function createVexcelObliqueLayer(options) {
 		_pumpPixelProjection() {
 			if (this._interactionHandle || !this._interactionQueue.length) return;
 			const request = this._interactionQueue.shift();
-			if (request.generation !== this._generation || request.frame !== this._frame) {
+			if (request.generation !== this._generation || !this._frameIsLive(request.frame)) {
 				this._pumpPixelProjection();
 				return;
 			}
@@ -828,7 +1037,7 @@ export function createVexcelObliqueLayer(options) {
 				if (this._interactionHandle === handle || this._interactionHandle === pending) {
 					this._interactionHandle = null;
 				}
-				const active = request.generation === this._generation && request.frame === this._frame &&
+				const active = request.generation === this._generation && this._frameIsLive(request.frame) &&
 					(!request.isCurrent || request.isCurrent());
 				if (active) {
 					const exact = points && points[0];
@@ -863,8 +1072,13 @@ export function createVexcelObliqueLayer(options) {
 			if (target && target.closest && target.closest(
 				".leaflet-control,.leaflet-popup,.dw-vex-ctl,.leaflet-interactive,.leaflet-marker-icon," +
 				".leaflet-tooltip,.dw-vex-route-hit,.dw-vex-route-handle")) return;
-			const pixel = this._eventPixel(event);
-			if (!pixel) return;
+			let pixel = this._eventPixel(event), frame = this._frame;
+			if (!pixel) {
+				const beyond = this._neighbourAt(this._eventPixel(event, true));
+				if (!beyond) return;
+				pixel = beyond.pixel;
+				frame = beyond.frame;
+			}
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			const containerRect = this._map.getContainer().getBoundingClientRect();
@@ -880,7 +1094,7 @@ export function createVexcelObliqueLayer(options) {
 				};
 				if (type === "click") this._map.fire("preclick", data);
 				this._map.fire(type, data);
-			});
+			}, null, null, frame);
 		},
 
 		_routeClick(event) {
@@ -1124,11 +1338,11 @@ export function createVexcelObliqueLayer(options) {
 			return tiles.slice(0, budget);
 		},
 
-		_update() {
+		_update(moving) {
 			if (!this._map || !this._container || !this._frame) return;
 			const layout = this._layout();
 			if (!layout) return;
-			this._requestCenterPixel();
+			if (!moving) this._requestCenterPixel();
 			const required = new Set();
 			const tiles = this._chooseTiles(layout);
 			for (const tile of tiles) required.add(tile.downsample + "/" + tile.x + "/" + tile.y);
@@ -1159,12 +1373,27 @@ export function createVexcelObliqueLayer(options) {
 					this._queue.push(record);
 				}
 			}
+			this._updateNeighbours(layout);
 			this._pump();
 			this._pruneStaleTiles();
 			this._notify();
 		},
 
-		_pruneStaleTiles() {
+		_pruneStaleTiles(owner) {
+			if (owner) {
+				// A neighbour keeps a bounded number of painted tiles beyond the
+				// screen so panning back shows them again at once.
+				const required = owner.required || new Set();
+				let settled = true;
+				for (const key of required) {
+					const tile = owner.tiles.get(key);
+					if (!tile || (!tile.loaded && !(tile.failed && tile.tries >= 3))) { settled = false; break; }
+				}
+				const stale = [...owner.tiles].filter(([key, tile]) => !required.has(key) && tile.loaded);
+				const keep = settled && required.size ? 0 : (L.Browser && L.Browser.mobile ? 24 : 48);
+				for (let i = 0; i < stale.length - keep; i++) this._removeTile(stale[i][0], stale[i][1], owner.tiles);
+				return;
+			}
 			if (!this._requiredTiles) return;
 			if (!this._requiredTiles.size) {
 				for (const [key, tile] of [...this._tiles]) this._removeTile(key, tile);
@@ -1188,17 +1417,38 @@ export function createVexcelObliqueLayer(options) {
 			}
 		},
 
-		_createTile(key, tile) {
+		_createPhotoRoot(neighbour) {
+			const root = document.createElement("div");
+			root.className = neighbour ? "dw-vex-neighbour" : "dw-vex-photo";
+			root.style.cssText = "position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none";
+			// Neighbours are drawn first, so the current photo covers them.
+			if (neighbour && this._currentRoot) this._container.insertBefore(root, this._currentRoot);
+			else this._container.appendChild(root);
+			return root;
+		},
+
+		// A wrapper without the photo's size gets its tiles culled from paint
+		// when the map pane moves them into view.
+		_sizePhotoRoot(root, frame) {
+			if (!root || !frame) return;
+			const width = frame.w + "px", height = frame.h + "px";
+			if (root.style.width !== width) root.style.width = width;
+			if (root.style.height !== height) root.style.height = height;
+			if (root.dataset.imageName !== frame.name) root.dataset.imageName = frame.name;
+		},
+
+		_createTile(key, tile, owner) {
 			const root = document.createElement("div");
 			root.className = "dw-vex-warp-tile";
 			root.dataset.tile = key;
-			root.dataset.imageName = this._frame.name;
+			if (owner) root.className = "dw-vex-neighbour-tile";
+			root.dataset.imageName = owner ? owner.frame.name : this._frame.name;
 			root.style.cssText = "position:absolute;pointer-events:none;overflow:hidden";
 			root.style.left = tile.x0 + "px";
 			root.style.top = tile.y0 + "px";
 			root.style.width = (tile.x1 - tile.x0) + "px";
 			root.style.height = (tile.y1 - tile.y0) + "px";
-			this._container.appendChild(root);
+			(owner ? owner.root : this._currentRoot || this._container).appendChild(root);
 			const img = document.createElement("img");
 			img.alt = "";
 			img.setAttribute("role", "presentation");
@@ -1208,6 +1458,7 @@ export function createVexcelObliqueLayer(options) {
 			root.appendChild(img);
 			return Object.assign({
 				key, root, img, loaded: false, removed: false, tries: 0, retryAt: 0,
+				owner: owner || null,
 			}, tile);
 		},
 
@@ -1242,24 +1493,16 @@ export function createVexcelObliqueLayer(options) {
 			this._centerHandle = handle && !handle.completed ? handle : null;
 		},
 
-		_requestRoute() {
-			if (!this._map || !this._frame || !this._routeSvg ||
-				(!options.getRouteModel && !options.getRoutePaths)) return;
-			clearTimeout(this._routeTimer);
-			this._routeGeneration++;
-			if (this._routeHandle && typeof this._routeHandle.abort === "function") {
-				this._routeHandle.abort();
-			}
-			this._routeHandle = null;
-			this._routeProgress = 0;
-			const rawModel = this._readRouteModel();
-			this._routeKey = this._currentRouteKey(rawModel);
+		// The route as ground samples inside one photograph's footprint. The
+		// same samples are used whichever photo is current, so their exact
+		// camera pixels can be reused.
+		_routePlan(frame, rawModel) {
 			const sources = Array.isArray(rawModel && rawModel.paths) ? rawModel.paths
 				.filter((entry) => entry && Array.isArray(entry.points)) : [];
 			const clippedPaths = [];
 			for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
 				for (const points of _vexcelClipPathToQuad(
-					sources[sourceIndex].points, this._frame.corners)) {
+					sources[sourceIndex].points, frame.corners)) {
 					clippedPaths.push({ points, sourceIndex });
 				}
 			}
@@ -1275,7 +1518,35 @@ export function createVexcelObliqueLayer(options) {
 			const markers = (Array.isArray(rawModel && rawModel.markers) ? rawModel.markers : [])
 				.filter((entry) => entry && Array.isArray(entry.point) &&
 					Number.isFinite(entry.point[0]) && Number.isFinite(entry.point[1]) &&
-					_pointInQuad(this._frame.corners, entry.point[0], entry.point[1]));
+					_pointInQuad(frame.corners, entry.point[0], entry.point[1]));
+			return { sources, paths, markers };
+		},
+
+		// Pixel coordinates belong to one camera image, not to the current
+		// zoom or the route. Keep a bounded, memory-only cache for revisits.
+		_pixelCache(photo) {
+			const cache = this._photoPixels.get(photo) || new Map();
+			this._photoPixels.delete(photo);
+			this._photoPixels.set(photo, cache);
+			if (this._photoPixels.size > 4 + NEIGHBOUR_LIMIT) {
+				this._photoPixels.delete(this._photoPixels.keys().next().value);
+			}
+			return cache;
+		},
+
+		_requestRoute() {
+			if (!this._map || !this._frame || !this._routeSvg ||
+				(!options.getRouteModel && !options.getRoutePaths)) return;
+			clearTimeout(this._routeTimer);
+			this._routeGeneration++;
+			if (this._routeHandle && typeof this._routeHandle.abort === "function") {
+				this._routeHandle.abort();
+			}
+			this._routeHandle = null;
+			this._routeProgress = 0;
+			const rawModel = this._readRouteModel();
+			this._routeKey = this._currentRouteKey(rawModel);
+			const { sources, paths, markers } = this._routePlan(this._frame, rawModel);
 			this._routeSources = sources;
 			this._routeMarkers = markers;
 			if (!paths.length && !markers.length) {
@@ -1285,13 +1556,7 @@ export function createVexcelObliqueLayer(options) {
 				this._notify();
 				return;
 			}
-			// Pixel coordinates belong to one camera image, not to the current
-			// zoom or the route. Keep a bounded, memory-only cache for revisits.
-			const photo = this._frame.name;
-			const cache = this._photoPixels.get(photo) || new Map();
-			this._photoPixels.delete(photo);
-			this._photoPixels.set(photo, cache);
-			if (this._photoPixels.size > 4) this._photoPixels.delete(this._photoPixels.keys().next().value);
+			const cache = this._pixelCache(this._frame.name);
 			const flat = [], targets = [], missing = new Map();
 			const place = (point, array, index) => {
 				const key = point[0] + "," + point[1];
@@ -1391,6 +1656,7 @@ export function createVexcelObliqueLayer(options) {
 					this._notify();
 				}
 				if (this._routeHandle === handle) this._routeHandle = null;
+				this._requestNeighbourRoutes();
 			};
 			if (!flat.length) { finish([]); return; }
 			let received = 0;
@@ -1416,13 +1682,13 @@ export function createVexcelObliqueLayer(options) {
 			this._routeHandle = handle && !handle.completed ? handle : null;
 		},
 
-		_drawRoute(paths, markers, interactive = true) {
-			if (!this._routeSvg || !this._frame) return;
-			if (this._transitionRouteSvg) {
+		_drawRoute(paths, markers, interactive = true, svg = this._routeSvg, frame = this._frame) {
+			if (!svg || !frame) return;
+			if (svg === this._routeSvg && this._transitionRouteSvg) {
 				this._transitionRouteSvg.remove();
 				this._transitionRouteSvg = null;
 			}
-			this._routeSvg.replaceChildren();
+			svg.replaceChildren();
 			const rendered = [];
 			for (const entry of paths) {
 				const points = entry.points || entry;
@@ -1430,7 +1696,7 @@ export function createVexcelObliqueLayer(options) {
 				const options = source && source.polyline && source.polyline.options || {};
 				const sourceWeight = Number.isFinite(Number(options.weight)) ? Number(options.weight) : 8;
 				const sourceOpacity = Number.isFinite(Number(options.opacity)) ? Number(options.opacity) : 0.4;
-				for (const segment of _vexcelClipPathToRect(points, this._frame.w, this._frame.h)) {
+				for (const segment of _vexcelClipPathToRect(points, frame.w, frame.h)) {
 					rendered.push({
 						d: segment.map((p, i) => (i ? "L" : "M") + p[0] + " " + p[1]).join(" "),
 						sourceIndex: entry.sourceIndex == null ? -1 : entry.sourceIndex,
@@ -1456,7 +1722,7 @@ export function createVexcelObliqueLayer(options) {
 				casing.setAttribute("stroke-opacity", "0.9");
 				casing.setAttribute("stroke-linecap", "round");
 				casing.setAttribute("stroke-linejoin", "round");
-				this._routeSvg.appendChild(casing);
+				svg.appendChild(casing);
 			}
 			for (const item of rendered) {
 				const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -1475,7 +1741,7 @@ export function createVexcelObliqueLayer(options) {
 				if (item.dashArray) path.style.strokeDasharray = item.dashArray.split(/[\s,]+/).map(
 					(dash) => Number.isFinite(Number(dash)) ? screenPx(dash) : dash).join(" ");
 				if (item.dashOffset) path.setAttribute("stroke-dashoffset", item.dashOffset);
-				this._routeSvg.appendChild(path);
+				svg.appendChild(path);
 			}
 			if (interactive) for (const item of rendered) {
 				const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -1487,7 +1753,7 @@ export function createVexcelObliqueLayer(options) {
 				hit.style.strokeWidth = screenPx(Math.max(20, item.weight + 12));
 				hit.setAttribute("stroke-linecap", "round");
 				hit.setAttribute("stroke-linejoin", "round");
-				this._routeSvg.appendChild(hit);
+				svg.appendChild(hit);
 			}
 			const scale = this._scale() || 1;
 			if (interactive) for (let markerIdx = 0; markerIdx < (markers || []).length; markerIdx++) {
@@ -1515,12 +1781,587 @@ export function createVexcelObliqueLayer(options) {
 				circle.setAttribute("fill", colors[type] || colors.via);
 				circle.setAttribute("stroke", "#333");
 				circle.style.strokeWidth = screenPx(2);
-				this._routeSvg.appendChild(circle);
+				svg.appendChild(circle);
 			}
+		},
+
+		// ---- Adjacent photographs ------------------------------------------
+		// Near an edge the next photograph of the same direction, date and band
+		// is fetched and drawn behind this one, mapped onto its ground through
+		// camera control points. A pan therefore runs on into it; when the pan
+		// ends with the centre in that photo it becomes the current one without
+		// the picture moving, and then eases into its own undistorted view.
+
+		addNeighbour(frame) {
+			if (!this._map || !this._frame || !frame || !frame.name || !Array.isArray(frame.corners) ||
+				frame.corners.length !== 4 || frame.name === this._frame.name) return false;
+			const existing = this._neighbours.get(frame.name);
+			if (existing) return existing.state !== "failed";
+			if (!this._footprintsOverlap(this._frame.corners, frame.corners)) return false;
+			if (this._neighbours.size >= NEIGHBOUR_LIMIT && !this._evictNeighbour()) return false;
+			const neighbour = {
+				frame: Object.assign({}, frame, {
+					w: Number(frame.w) || 10560, h: Number(frame.h) || 14144,
+				}),
+				state: "fitting", tiles: new Map(), required: new Set(), root: null, routeSvg: null,
+				toCurrent: null, fromCurrent: null, routeKey: "", seenAt: Date.now(), visible: true,
+				handles: [],
+			};
+			this._neighbours.set(frame.name, neighbour);
+			this._fitNeighbour(neighbour);
+			return true;
+		},
+
+		getNeighbours() {
+			return [...this._neighbours.values()].map((neighbour) => ({
+				name: neighbour.frame.name, state: neighbour.state, fitError: neighbour.fitError,
+				tiles: neighbour.tiles.size,
+			}));
+		},
+
+		_footprintsOverlap(a, b) {
+			for (const [one, other] of [[a, b], [b, a]]) {
+				for (let i = 0; i <= 4; i++) {
+					for (let j = 0; j <= 4; j++) {
+						const g = _vexcelBilinear(one, i / 4, j / 4);
+						if (_pointInQuad(other, g[0], g[1])) return true;
+					}
+				}
+			}
+			return false;
+		},
+
+		_evictNeighbour() {
+			let victim = null;
+			const rank = (neighbour) => [neighbour.state === "failed" ? 0 : 1, neighbour.seenAt];
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.visible && neighbour.state !== "failed") continue;
+				const [a, b] = rank(neighbour), [c, d] = victim ? rank(victim) : [Infinity, Infinity];
+				if (a < c || (a === c && b < d)) victim = neighbour;
+			}
+			if (victim) this._removeNeighbour(victim);
+			return !!victim;
+		},
+
+		_removeNeighbour(neighbour) {
+			for (const handle of neighbour.handles) {
+				if (handle && typeof handle.abort === "function") handle.abort();
+			}
+			neighbour.handles = [];
+			for (const [key, tile] of [...neighbour.tiles]) this._removeTile(key, tile, neighbour.tiles);
+			if (neighbour.root) neighbour.root.remove();
+			if (neighbour.routeSvg) neighbour.routeSvg.remove();
+			neighbour.root = null;
+			neighbour.routeSvg = null;
+			if (this._neighbours.get(neighbour.frame.name) === neighbour) {
+				this._neighbours.delete(neighbour.frame.name);
+			}
+		},
+
+		_clearNeighbours() {
+			this._stopRelax();
+			if (this._lookupHandle) this._lookupHandle.cancelled = true;
+			this._lookupHandle = null;
+			this._lookups.clear();
+			const routeRequest = this._neighbourRouteHandle;
+			this._neighbourRouteHandle = null;
+			if (routeRequest && routeRequest.handle && typeof routeRequest.handle.abort === "function") {
+				routeRequest.handle.abort();
+			}
+			for (const neighbour of [...this._neighbours.values()]) this._removeNeighbour(neighbour);
+		},
+
+		// Fit the mapping from the neighbour's pixels to this photo's pixels on
+		// ground points both photographs show, through Vexcel's camera model.
+		_fitNeighbour(neighbour) {
+			const current = this._frame, generation = this._generation;
+			if (!options.transformPoints || !current) { neighbour.state = "failed"; return; }
+			const grid = (corners, steps) => {
+				const points = [];
+				for (let i = 0; i < steps; i++) {
+					for (let j = 0; j < steps; j++) {
+						points.push(_vexcelBilinear(corners, 0.04 + 0.92 * i / (steps - 1),
+							0.04 + 0.92 * j / (steps - 1)));
+					}
+				}
+				return points;
+			};
+			let ground = grid(neighbour.frame.corners, 7).concat(grid(current.corners, 7))
+				.filter((g) => _pointInQuad(current.corners, g[0], g[1]) &&
+					_pointInQuad(neighbour.frame.corners, g[0], g[1]));
+			if (ground.length < 6) ground = grid(neighbour.frame.corners, 4);
+			if (ground.length > 16) {
+				const step = ground.length / 16;
+				ground = Array.from({ length: 16 }, (_, i) => ground[Math.floor(i * step)]);
+			}
+			const answers = new Map();
+			const settle = () => {
+				if (answers.size < 2) return;
+				neighbour.handles = [];
+				if (generation !== this._generation || this._neighbours.get(neighbour.frame.name) !== neighbour) return;
+				// The current photo changed while asking: ask again against it.
+				if (current !== this._frame) { this._fitNeighbour(neighbour); return; }
+				const own = answers.get("current"), theirs = answers.get("neighbour");
+				const src = [], dst = [];
+				for (let i = 0; i < ground.length; i++) {
+					const a = theirs[i], b = own[i];
+					if (a && b && [a[0], a[1], b[0], b[1]].every(Number.isFinite)) { src.push(a); dst.push(b); }
+				}
+				const toCurrent = src.length >= 5 ? _vexcelFitHomography(src, dst) : null;
+				const fromCurrent = _vexcelInvertHomography(toCurrent);
+				let error = Infinity;
+				if (toCurrent && fromCurrent) {
+					let sum = 0;
+					for (let i = 0; i < src.length; i++) {
+						const p = _vexcelApplyHomography(toCurrent, src[i]);
+						sum += p ? (p[0] - dst[i][0]) ** 2 + (p[1] - dst[i][1]) ** 2 : Infinity;
+					}
+					error = Math.sqrt(sum / src.length);
+				}
+				neighbour.fitError = error;
+				if (!(error <= NEIGHBOUR_FIT_LIMIT * Math.max(current.w, current.h))) {
+					neighbour.state = "failed";
+					this._neighbourFailed();
+					return;
+				}
+				neighbour.state = "ready";
+				neighbour.toCurrent = toCurrent;
+				neighbour.fromCurrent = fromCurrent;
+				neighbour.root = this._createPhotoRoot(true);
+				neighbour.root.dataset.imageName = neighbour.frame.name;
+				this._sizePhotoRoot(neighbour.root, neighbour.frame);
+				neighbour.root.style.transform = _homographyCss(toCurrent);
+				neighbour.routeSvg = this._createNeighbourRouteSvg(neighbour.frame);
+				this._update(this._isMoving());
+				this._promoteIfIdle();
+			};
+			const ask = (frame, name) => {
+				let done = false;
+				const handle = options.transformPoints(frame, ground, "world-2-pixel", (pixels) => {
+					done = true;
+					answers.set(name, Array.isArray(pixels) ? pixels : []);
+					settle();
+				});
+				if (!done && handle) neighbour.handles.push(handle);
+			};
+			ask(current, "current");
+			ask(neighbour.frame, "neighbour");
+		},
+
+		_createNeighbourRouteSvg(frame) {
+			if (!this._routeSvg || !this._routeSvg.parentNode) return null;
+			const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+			svg.classList.add("dw-vex-route-neighbour", "leaflet-zoom-animated");
+			svg.dataset.imageName = frame.name;
+			svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;" +
+				"transform-origin:0 0;pointer-events:none;will-change:transform";
+			svg.setAttribute("width", String(frame.w));
+			svg.setAttribute("height", String(frame.h));
+			svg.setAttribute("viewBox", `0 0 ${frame.w} ${frame.h}`);
+			this._routeSvg.parentNode.insertBefore(svg, this._routeSvg);
+			return svg;
+		},
+
+		// No adjacent photograph after all: slide this one back over the gap.
+		_neighbourFailed() {
+			if (!this._map || this._gesture || this._isMoving()) return;
+			if (this.getViewGap() > 0.1) this.fitView();
+		},
+
+		_viewRect(layout, margin) {
+			const size = this._map.getSize();
+			const mx = size.x * margin, my = size.y * margin;
+			const a = this._map.containerPointToLayerPoint([-mx, -my]);
+			const b = this._map.containerPointToLayerPoint([size.x + mx, size.y + my]);
+			return [
+				(Math.min(a.x, b.x) - layout.left) / layout.scale, (Math.min(a.y, b.y) - layout.top) / layout.scale,
+				(Math.max(a.x, b.x) - layout.left) / layout.scale, (Math.max(a.y, b.y) - layout.top) / layout.scale,
+			];
+		},
+
+		_insideCurrent(p) {
+			return p[0] >= 0 && p[1] >= 0 && p[0] <= this._frame.w && p[1] <= this._frame.h;
+		},
+
+		_neighbourCovers(p) {
+			let ground = null;
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.state === "ready") {
+					const q = _vexcelApplyHomography(neighbour.fromCurrent, p);
+					if (q && q[0] >= 0 && q[1] >= 0 && q[0] <= neighbour.frame.w && q[1] <= neighbour.frame.h) {
+						return true;
+					}
+				} else if (neighbour.state === "fitting") {
+					ground = ground || this._approxGround(p);
+					if (_pointInQuad(neighbour.frame.corners, ground[0], ground[1])) return true;
+				}
+			}
+			return false;
+		},
+
+		// Whether this photo and its adjacent ones fill the screen for a view.
+		_viewCovered(pixel, scale) {
+			if (!this._neighbours.size || !this._map || !this._frame || !pixel) return false;
+			const size = this._map.getSize();
+			for (let i = 0; i <= 4; i++) {
+				for (let j = 0; j <= 4; j++) {
+					const p = [pixel[0] + (i / 4 - 0.5) * size.x / scale,
+						pixel[1] + (j / 4 - 0.5) * size.y / scale];
+					if (!this._insideCurrent(p) && !this._neighbourCovers(p)) return false;
+				}
+			}
+			return true;
+		},
+
+		// Rough ground beyond this photo's edge, only to choose where to look
+		// for the next photograph.
+		_approxGround(p) {
+			return _vexcelBilinear(this._frame.corners, p[0] / this._frame.w, p[1] / this._frame.h);
+		},
+
+		_updateNeighbours(layout) {
+			if (!this._frame || !this._map) return;
+			const view = this._viewRect(layout, 0.35);
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.state === "ready") this._updateNeighbourTiles(neighbour, layout, view);
+			}
+			this._discoverNeighbours(view);
+			this._requestNeighbourRoutes();
+		},
+
+		_discoverNeighbours(view) {
+			if (!options.findNeighbour || this._lookupHandle ||
+				this._lookups.size >= NEIGHBOUR_LOOKUP_LIMIT) return;
+			const frame = this._frame;
+			const cx = (view[0] + view[2]) / 2, cy = (view[1] + view[3]) / 2;
+			let best = null;
+			for (let i = 0; i <= 4; i++) {
+				for (let j = 0; j <= 4; j++) {
+					const p = [view[0] + (view[2] - view[0]) * i / 4, view[1] + (view[3] - view[1]) * j / 4];
+					if (this._insideCurrent(p) || this._neighbourCovers(p)) continue;
+					// One lookup per ninth of the photo's size beyond each edge.
+					const key = Math.floor(3 * p[0] / frame.w) + "," + Math.floor(3 * p[1] / frame.h);
+					if (this._lookups.has(key)) continue;
+					const distance = (p[0] - cx) ** 2 + (p[1] - cy) ** 2;
+					if (!best || distance < best.distance) best = { key, p, distance };
+				}
+			}
+			if (!best) return;
+			const ground = this._approxGround(best.p);
+			if (!ground.every(Number.isFinite)) { this._lookups.set(best.key, "none"); return; }
+			const generation = this._generation, request = { cancelled: false };
+			this._lookups.set(best.key, "pending");
+			this._lookupHandle = request;
+			options.findNeighbour(frame, ground[0], ground[1], (found) => {
+				if (request.cancelled || generation !== this._generation || frame !== this._frame) return;
+				this._lookupHandle = null;
+				this._lookups.set(best.key, found ? "found" : "none");
+				if (found) this.addNeighbour(found);
+				if (this._map) this._update(this._isMoving());
+			});
+		},
+
+		_updateNeighbourTiles(neighbour, layout, view) {
+			const { frame } = neighbour;
+			const corners = [];
+			for (let i = 0; i <= 2; i++) {
+				for (let j = 0; j <= 2; j++) {
+					corners.push(_vexcelApplyHomography(neighbour.fromCurrent,
+						[view[0] + (view[2] - view[0]) * i / 2, view[1] + (view[3] - view[1]) * j / 2]));
+				}
+			}
+			let minX = 0, minY = 0, maxX = frame.w, maxY = frame.h;
+			if (corners.every(Boolean)) {
+				minX = Math.max(0, Math.min(...corners.map((p) => p[0])));
+				minY = Math.max(0, Math.min(...corners.map((p) => p[1])));
+				maxX = Math.min(frame.w, Math.max(...corners.map((p) => p[0])));
+				maxY = Math.min(frame.h, Math.max(...corners.map((p) => p[1])));
+			}
+			const required = new Set();
+			neighbour.required = required;
+			neighbour.visible = maxX > minX && maxY > minY;
+			if (!neighbour.visible) { this._pruneStaleTiles(neighbour); return; }
+			neighbour.seenAt = Date.now();
+			const middle = [(minX + maxX) / 2, (minY + maxY) / 2];
+			const scale = layout.scale * Math.sqrt(_homographyAreaScale(neighbour.toCurrent, middle) || 1);
+			const dpr = Math.max(1, Number(globalThis.devicePixelRatio) || 1);
+			const coarsest = _vexcelMaxDownsample(frame.w, frame.h);
+			let downsample = Math.max(0, Math.min(coarsest,
+				Math.ceil(Math.log2(Math.max(1, 1 / (scale * dpr))))));
+			const budget = L.Browser && L.Browser.mobile ? 24 : 48;
+			let tiles = this._neighbourTileList(neighbour, downsample, [minX, minY, maxX, maxY], view);
+			while (tiles.length > budget && downsample < coarsest) {
+				tiles = this._neighbourTileList(neighbour, ++downsample, [minX, minY, maxX, maxY], view);
+			}
+			tiles = tiles.slice(0, budget).filter(Boolean);
+			for (const tile of tiles) required.add(tile.downsample + "/" + tile.x + "/" + tile.y);
+			for (const [key, record] of [...neighbour.tiles]) {
+				if (!required.has(key) && !record.loaded) this._removeTile(key, record, neighbour.tiles);
+			}
+			for (const tile of tiles) {
+				const key = tile.downsample + "/" + tile.x + "/" + tile.y;
+				let record = neighbour.tiles.get(key);
+				if (record && record.failed && record.tries < 3 && Date.now() >= record.retryAt) {
+					record.failed = false;
+					this._queue.push(record);
+				}
+				if (!record) {
+					record = this._createTile(key, tile, neighbour);
+					neighbour.tiles.set(key, record);
+					this._queue.push(record);
+				}
+			}
+			this._pruneStaleTiles(neighbour);
+		},
+
+		// Neighbour tiles that show on screen (with a prefetch margin) and are
+		// not hidden behind the current photograph.
+		_neighbourTileList(neighbour, downsample, bounds, view) {
+			const { frame, toCurrent } = neighbour;
+			const span = TILE_SIZE * 2 ** downsample;
+			const tiles = [];
+			const cx = (view[0] + view[2]) / 2, cy = (view[1] + view[3]) / 2;
+			const x0 = Math.floor(bounds[0] / span), y0 = Math.floor(bounds[1] / span);
+			const x1 = Math.min(Math.ceil(frame.w / span) - 1, Math.floor(bounds[2] / span));
+			const y1 = Math.min(Math.ceil(frame.h / span) - 1, Math.floor(bounds[3] / span));
+			if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) return new Array(4097);
+			for (let y = y0; y <= y1; y++) {
+				for (let x = x0; x <= x1; x++) {
+					const tx0 = x * span, ty0 = y * span;
+					const tx1 = Math.min(frame.w, tx0 + span), ty1 = Math.min(frame.h, ty0 + span);
+					const quad = [[tx0, ty0], [tx1, ty0], [tx1, ty1], [tx0, ty1]]
+						.map((p) => _vexcelApplyHomography(toCurrent, p));
+					// Behind the camera horizon CSS cannot draw it the right way up.
+					if (!quad.every(Boolean)) continue;
+					if (quad.every((p) => this._insideCurrent(p))) continue;
+					const qx0 = Math.min(...quad.map((p) => p[0])), qx1 = Math.max(...quad.map((p) => p[0]));
+					const qy0 = Math.min(...quad.map((p) => p[1])), qy1 = Math.max(...quad.map((p) => p[1]));
+					if (qx1 < view[0] || qx0 > view[2] || qy1 < view[1] || qy0 > view[3]) continue;
+					const dx = (qx0 + qx1) / 2 - cx, dy = (qy0 + qy1) / 2 - cy;
+					tiles.push({
+						x, y, x0: tx0, y0: ty0, x1: tx1, y1: ty1,
+						downsample, sourceScale: 2 ** downsample, distance: dx * dx + dy * dy,
+					});
+				}
+			}
+			return tiles.sort((a, b) => a.distance - b.distance);
+		},
+
+		// Project the route into each visible neighbour, one request at a time.
+		_requestNeighbourRoutes() {
+			if (this._neighbourRouteHandle || !this._map || !this._frame || !options.transformPoints ||
+				(!options.getRouteModel && !options.getRoutePaths)) return;
+			const rawModel = this._readRouteModel();
+			const key = this._currentRouteKey(rawModel);
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.state !== "ready" || !neighbour.routeSvg || !neighbour.visible ||
+					neighbour.routeKey === key) continue;
+				const plan = this._routePlan(neighbour.frame, rawModel);
+				const cache = this._pixelCache(neighbour.frame.name);
+				const projected = plan.paths.map((entry) => ({
+					sourceIndex: entry.sourceIndex, points: entry.points.map(() => null),
+				}));
+				const flat = [], slots = [];
+				plan.paths.forEach((entry, pathIdx) => entry.points.forEach((point, pointIdx) => {
+					const cacheKey = point[0] + "," + point[1];
+					const hit = cache.get(cacheKey);
+					if (hit) projected[pathIdx].points[pointIdx] = hit;
+					else { flat.push(point); slots.push([pathIdx, pointIdx, cacheKey]); }
+				}));
+				const draw = () => {
+					neighbour.routeKey = key;
+					this._drawRoute(projected, [], false, neighbour.routeSvg, neighbour.frame);
+					this._updateNeighbourClips();
+				};
+				if (!flat.length) { draw(); continue; }
+				const generation = this._generation, request = { handle: null };
+				this._neighbourRouteHandle = request;
+				request.handle = options.transformPoints(neighbour.frame, flat, "world-2-pixel", (pixels) => {
+					if (this._neighbourRouteHandle === request) this._neighbourRouteHandle = null;
+					if (generation !== this._generation || !neighbour.routeSvg ||
+						this._neighbours.get(neighbour.frame.name) !== neighbour) return;
+					if (key !== this._currentRouteKey()) { this._requestNeighbourRoutes(); return; }
+					if (Array.isArray(pixels) && pixels.length === flat.length) {
+						pixels.forEach((pixel, i) => {
+							if (!pixel || !Number.isFinite(pixel[0]) || !Number.isFinite(pixel[1])) return;
+							const [pathIdx, pointIdx, cacheKey] = slots[i];
+							projected[pathIdx].points[pointIdx] = pixel;
+							cache.set(cacheKey, pixel);
+							if (cache.size > 4096) cache.delete(cache.keys().next().value);
+						});
+						draw();
+					} else neighbour.routeKey = key;
+					this._requestNeighbourRoutes();
+				});
+				return;
+			}
+		},
+
+		// Where this photo's own exact route is drawn, hide a neighbour's copy.
+		_updateNeighbourClips() {
+			for (const neighbour of this._neighbours.values()) {
+				if (!neighbour.routeSvg || neighbour.state !== "ready") continue;
+				const quad = this._routeExact && this._frame ? [[0, 0], [this._frame.w, 0],
+					[this._frame.w, this._frame.h], [0, this._frame.h]]
+					.map((p) => _vexcelApplyHomography(neighbour.fromCurrent, p)) : [];
+				const clip = quad.length && quad.every(Boolean)
+					? `path(evenodd, "M-100000 -100000H100000V100000H-100000Z M${
+						quad.map((p) => p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" L")}Z")`
+					: "";
+				if (neighbour.clip === clip) continue;
+				neighbour.clip = clip;
+				neighbour.routeSvg.style.clipPath = clip;
+			}
+		},
+
+		// A neighbour that holds the screen centre better than this photo.
+		_bestNeighbour(p) {
+			const inside = (frame, q) => q ? Math.min(q[0] / frame.w, 1 - q[0] / frame.w,
+				q[1] / frame.h, 1 - q[1] / frame.h) : -Infinity;
+			const own = inside(this._frame, p);
+			if (own >= 0.15) return null;
+			let best = null, score = own + 0.05;
+			for (const neighbour of this._neighbours.values()) {
+				if (neighbour.state !== "ready") continue;
+				const q = _vexcelApplyHomography(neighbour.fromCurrent, p);
+				const value = inside(neighbour.frame, q);
+				if (value > score && value > 0.02) { best = { neighbour, q }; score = value; }
+			}
+			return best;
+		},
+
+		_promoteIfIdle() {
+			if (!this._map || !this._frame || this._drag || this._gesture || this._isMoving()) return;
+			if (!this._bestNeighbour(this._estimatedCenterPixel())) return;
+			this._beginGesture();
+			this._promoteNeighbour();
+			this._settleGesture();
+		},
+
+		// Make the neighbour under the screen centre the current photograph.
+		// Nothing on screen moves: the new photo starts drawn through the same
+		// mapping it was shown with and then eases to its own view.
+		_promoteNeighbour() {
+			if (!this._map || !this._frame || !this._neighbours.size || this._drag || !this._container) return false;
+			const center = this._map.getCenter();
+			const p = this._estimatedCenterPixel(center);
+			const best = p && this._bestNeighbour(p);
+			if (!best) return false;
+			const { neighbour: next, q } = best;
+			const toNext = next.fromCurrent, toOld = next.toCurrent;
+			const area = _homographyAreaScale(toNext, p);
+			if (!(area > 0)) return false;
+			const old = this._frame;
+			const k = Math.sqrt(area);
+			const settle = [k, 0, q[0] - k * p[0], 0, k, q[1] - k * p[1], 0, 0, 1];
+			const warp = _vexcelComposeHomography(settle,
+				_vexcelComposeHomography(this._relaxWarp() || [1, 0, 0, 0, 1, 0, 0, 0, 1], toOld));
+			if (!warp) return false;
+			const previous = {
+				frame: old, state: "ready", tiles: this._tiles, required: new Set(),
+				root: this._currentRoot, routeSvg: null, toCurrent: toNext, fromCurrent: toOld,
+				routeKey: "", seenAt: Date.now(), visible: true, handles: [], fitError: 0,
+			};
+			// Every other neighbour is re-expressed against the new photo.
+			for (const neighbour of [...this._neighbours.values()]) {
+				if (neighbour === next || neighbour.state !== "ready") continue;
+				neighbour.toCurrent = _vexcelComposeHomography(toNext, neighbour.toCurrent);
+				neighbour.fromCurrent = _vexcelInvertHomography(neighbour.toCurrent);
+				if (!neighbour.toCurrent || !neighbour.fromCurrent) { this._removeNeighbour(neighbour); continue; }
+				neighbour.root.style.transform = _homographyCss(neighbour.toCurrent);
+			}
+			this._neighbours.delete(next.frame.name);
+			this._neighbours.set(old.name, previous);
+			for (const tile of previous.tiles.values()) this._setTileOwner(tile, previous);
+			previous.root.className = "dw-vex-neighbour";
+			previous.root.dataset.imageName = old.name;
+			previous.root.style.transform = _homographyCss(toNext);
+			this._frame = next.frame;
+			this._tiles = next.tiles;
+			this._requiredTiles = null;
+			this._currentRoot = next.root;
+			next.root.className = "dw-vex-photo";
+			next.root.style.transform = "";
+			this._container.appendChild(next.root);
+			for (const tile of next.tiles.values()) this._setTileOwner(tile, null);
+			// The route already projected into the new photo stays up while the
+			// exact, interactive one is drawn.
+			this._routeGeneration++;
+			if (this._routeHandle && typeof this._routeHandle.abort === "function") this._routeHandle.abort();
+			this._routeHandle = null;
+			this._pendingRouteDraw = null;
+			clearTimeout(this._routeTimer);
+			clearTimeout(this._routeRetryTimer);
+			this._cancelProgressiveRouteDraw();
+			this._routeSvg.replaceChildren(...(next.routeSvg ? [...next.routeSvg.children] : []));
+			if (next.routeSvg) next.routeSvg.remove();
+			previous.routeSvg = this._createNeighbourRouteSvg(old);
+			this._routeExact = false;
+			this._routeError = false;
+			this._routeKey = "";
+			// The view: same map centre, same ground under it.
+			this._nativeScale = this._nativeScale / k;
+			this._centerPixel = q;
+			this._centerLatLng = L.latLng(center);
+			this._centerPixelKey = "";
+			this._centerRequestKey = "";
+			if (this._centerHandle && typeof this._centerHandle.abort === "function") this._centerHandle.abort();
+			this._centerHandle = null;
+			this._cancelPan();
+			if (this._lookupHandle) this._lookupHandle.cancelled = true;
+			this._lookupHandle = null;
+			this._lookups.clear();
+			this._clearFrameTransition();
+			this._startRelax(warp);
+			this._limitZoom(true);
+			if (options.onFrameChange) options.onFrameChange(this._frame);
+			this._requestRoute();
+			this._update(this._isMoving());
+			return true;
+		},
+
+		_relaxWarp() {
+			const relax = this._relax;
+			if (!relax) return null;
+			const t = Math.min(1, relax.elapsed / RELAX_MS);
+			if (t >= 1) return null;
+			const e = t * t * (3 - 2 * t);
+			return _normaliseHomography(relax.from.map((value, i) => value * (1 - e) + (i % 4 === 0 ? e : 0)));
+		},
+
+		// The ease runs on drawn frames: a slow frame (tiles decoding) must not
+		// skip most of it in one step.
+		_startRelax(from) {
+			this._stopRelax();
+			this._relax = { from, elapsed: 0, last: 0 };
+			const step = () => {
+				this._relaxFrame = null;
+				const relax = this._relax;
+				if (!relax || !this._map) return;
+				const now = Date.now();
+				if (relax.last) relax.elapsed += Math.min(34, now - relax.last);
+				relax.last = now;
+				if (relax.elapsed >= RELAX_MS) this._relax = null;
+				if (!this._map._animatingZoom) this._layout();
+				if (this._relax) this._relaxFrame = L.Util.requestAnimFrame(step, this);
+			};
+			this._relaxFrame = L.Util.requestAnimFrame(step, this);
+		},
+
+		_stopRelax() {
+			if (this._relaxFrame != null) L.Util.cancelAnimFrame(this._relaxFrame);
+			this._relaxFrame = null;
+			this._relax = null;
 		},
 
 		_pump() {
 			const max = L.Browser && L.Browser.mobile ? 4 : 8;
+			if (this._neighbours.size) {
+				// The current photo's tiles go before any adjacent photo's.
+				const waiting = this._queue.filter((tile) => tile && !tile.removed && !tile.loaded && !tile.loading);
+				this._queue = [...new Set(waiting.filter((tile) => !tile.owner)
+					.concat(waiting.filter((tile) => tile.owner)))];
+			}
 			while (this._inflight < max && this._queue.length) {
 				const tile = this._queue.shift();
 				if (!tile || tile.removed || tile.loaded || tile.loading) continue;
@@ -1533,8 +2374,9 @@ export function createVexcelObliqueLayer(options) {
 			tile.tries++;
 			this._inflight++;
 			const generation = this._generation;
+			const owner = tile.owner, photo = owner ? owner.frame : this._frame;
 			const tileBase = options.tileBase
-				? options.tileBase(this._frame) : this._frame.tileBase;
+				? options.tileBase(photo) : photo.tileBase;
 			tile.lastTileBase = tileBase;
 			if (!tileBase) {
 				tile.loading = false;
@@ -1545,7 +2387,8 @@ export function createVexcelObliqueLayer(options) {
 				if (tile.tries < 3) setTimeout(() => {
 					if (retryGeneration === this._generation && this._map) this._update();
 				}, tile.retryAt - Date.now());
-				this._notify(new Error("Vexcel session unavailable"));
+				if (tile.owner) this._notify();
+				else this._notify(new Error("Vexcel session unavailable"));
 				this._pump();
 				return;
 			}
@@ -1570,6 +2413,7 @@ export function createVexcelObliqueLayer(options) {
 						if (retryGeneration === this._generation && this._map) this._update();
 					}, tile.retryAt - Date.now());
 					else if (!retryable) tile.tries = 3;
+					if (tile.owner) { this._pruneStaleTiles(tile.owner); return; }
 					this._pruneStaleTiles();
 					this._notify(err || new Error("Vexcel HTTP " + (response && response.status)));
 					return;
@@ -1579,8 +2423,9 @@ export function createVexcelObliqueLayer(options) {
 				tile.img.onload = () => {
 					if (tile.removed) return;
 					tile.loaded = true;
-					tile.root.classList.add("dw-vex-warp-tile-loaded");
+					this._setTileOwner(tile, tile.owner);
 					tile.img.style.opacity = "1";
+					if (tile.owner) { this._pruneStaleTiles(tile.owner); return; }
 					this._clearFrameTransition(true);
 					this._pruneStaleTiles();
 					this._notify();
@@ -1591,6 +2436,7 @@ export function createVexcelObliqueLayer(options) {
 						tile.retryAt = Date.now() + Math.min(30000, 1000 * (2 ** tile.tries));
 						if (tile.objectUrl) { URL.revokeObjectURL(tile.objectUrl); tile.objectUrl = null; }
 					tile.tries = 3;
+					if (tile.owner) { this._pruneStaleTiles(tile.owner); return; }
 					this._pruneStaleTiles();
 					this._notify(new Error("Vexcel decode failed"));
 				};
@@ -1598,7 +2444,13 @@ export function createVexcelObliqueLayer(options) {
 			});
 		},
 
-		_removeTile(key, tile) {
+		_setTileOwner(tile, owner) {
+			tile.owner = owner || null;
+			const prefix = owner ? "dw-vex-neighbour-tile" : "dw-vex-warp-tile";
+			tile.root.className = prefix + (tile.loaded ? " " + prefix + "-loaded" : "");
+		},
+
+		_removeTile(key, tile, tiles = this._tiles) {
 			tile.removed = true;
 			if (tile.handle) {
 				gmCancel(tile.handle);
@@ -1607,7 +2459,7 @@ export function createVexcelObliqueLayer(options) {
 			}
 			if (tile.objectUrl) URL.revokeObjectURL(tile.objectUrl);
 			if (tile.root && tile.root.parentNode) tile.root.parentNode.removeChild(tile.root);
-			this._tiles.delete(key);
+			tiles.delete(key);
 		},
 
 		_clearTiles() {
@@ -1654,6 +2506,7 @@ export function createVexcelObliqueLayer(options) {
 			if (this._routeSvg) this._routeSvg.classList.toggle("dw-vex-route--exact", this._routeExact);
 			if (this._routeSvg) this._routeSvg.classList.toggle(
 				"dw-vex-route--progressive", this._routeProgressive);
+			if (this._neighbours.size) this._updateNeighbourClips();
 			if (!options.onStatus) return;
 			options.onStatus({
 				loaded, pending, error: error || null, frame: this._frame,

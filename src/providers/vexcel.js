@@ -514,6 +514,21 @@ export function createVexcelControl() {
 			},
 			transformPoints: fetchVexcelPixelPoints,
 			getRouteModel: _dwGetRouteModel,
+			// The next photo across an edge: same direction, date and band.
+			findNeighbour(frame, lng, lat, done) {
+				const direction = ctl.dir, band = ctl.frameBand;
+				const collection = frame.collection || obliqueCollection();
+				fetchVexcelFrame(lng, lat, collection, direction, band, (found) => {
+					if (!ctl.obliqueActive || direction !== ctl.dir || band !== ctl.frameBand) {
+						done(null); return;
+					}
+					done(neighbourFrame(found, collection));
+				});
+			},
+			// A pan carried the view into an adjacent photo.
+			onFrameChange(frame) {
+				if (ctl.obliqueActive) ctl._frame = frame;
+			},
 			onStatus(status) {
 				if (!ctl.obliqueActive || !status.frame || !ctl._frame ||
 					status.frame.name !== ctl._frame.name) return;
@@ -559,6 +574,13 @@ export function createVexcelControl() {
 		setMsg(message || "");
 		markActiveDir();
 		ctl._fire("overlaytoggle");
+	};
+
+	const neighbourFrame = (frame, collection) => {
+		if (!frame || !frame.name || !frame.corners) return null;
+		const base = _vexcelObliqueTileBase(
+			frame.name, frame.layer, _getStoredToken(), _getStoredSession());
+		return base ? Object.assign({ collection }, frame, { tileBase: base }) : null;
 	};
 
 	const loadFrame = (frame, preserveScale) => {
@@ -792,6 +814,10 @@ export function createVexcelControl() {
 				ctl._warpLayer.fitView();
 				return;
 			}
+			// Join the photo on from the current one; swap wholesale only when
+			// the two do not share any ground.
+			const next = neighbourFrame(frame, collection);
+			if (next && ctl._warpLayer.addNeighbour(next)) return;
 			loadFrame(Object.assign({ collection }, frame), true);
 			ensureObModel(markActiveDir, true);
 		});
@@ -827,11 +853,13 @@ export function createVexcelControl() {
 		const needsModel = ctl.pendingOblique ||
 			(ctl.obliqueActive && (!ctl.obModel || modelDistance > 0.002));
 		if (needsModel && ctl.obRequestKey !== key5) {
+			// A photo already on screen refreshes its direction list quietly.
+			const quiet = ctl.obliqueActive && !ctl.pendingOblique;
 			modelTimer = setTimeout(() => {
 				ensureObModel(() => {
 					if (ctl.pendingOblique) { ctl.pendingOblique = false; markActiveDir(); load(); }
 					else markActiveDir();
-				});
+				}, quiet);
 			}, 900);
 		}
 	};
