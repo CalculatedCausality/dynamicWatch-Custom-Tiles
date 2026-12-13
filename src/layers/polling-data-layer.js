@@ -13,11 +13,18 @@ export function pollingDataLayer(opts) {
 				map.getPane(opts.pane).style.zIndex = String(opts.paneZIndex);
 			}
 			this._group = L.layerGroup().addTo(map);
+			this._onVisibility = () => {
+				this._generation++;
+				clearTimeout(this._debounce);
+				this._startPoll();
+			};
+			globalThis.document?.addEventListener?.("visibilitychange", this._onVisibility);
 			this._startPoll();
 			map.on("moveend zoomend", this._onViewChange, this);
 		},
 		onRemove(map) {
 			this._generation++;
+			globalThis.document?.removeEventListener?.("visibilitychange", this._onVisibility);
 			clearInterval(this._timer);
 			clearTimeout(this._debounce);
 			this._timer = this._debounce = null;
@@ -26,6 +33,8 @@ export function pollingDataLayer(opts) {
 		},
 		_startPoll() {
 			clearInterval(this._timer);
+			this._timer = null;
+			if (globalThis.document?.hidden || !this._group) return;
 			this._fetchGuarded();
 			if (opts.pollMs) {
 				this._timer = setInterval(() => this._fetchGuarded(), opts.pollMs);
@@ -37,7 +46,9 @@ export function pollingDataLayer(opts) {
 			clearTimeout(this._debounce);
 			this._timer = null;
 			if (this._map.getZoom() < opts.minZoom) this._group.clearLayers();
-			this._debounce = setTimeout(() => this._startPoll(), opts.debounceMs || 400);
+			if (!globalThis.document?.hidden) {
+				this._debounce = setTimeout(() => this._startPoll(), opts.debounceMs || 400);
+			}
 		},
 		_fetchGuarded() {
 			const generation = ++this._generation;

@@ -452,7 +452,12 @@ export function createVexcelControl() {
 	const setFlatSuppressed = (suppressed) => {
 		const container = _vexLayer &&
 			(typeof _vexLayer.getContainer === "function" ? _vexLayer.getContainer() : _vexLayer._container);
-		if (container) container.classList.toggle("dw-vex-flat-suppressed", !!suppressed);
+		if (!container) return;
+		const wasHidden = container.classList.contains("dw-vex-flat-suppressed");
+		container.classList.toggle("dw-vex-flat-suppressed", !!suppressed);
+		if (wasHidden && !suppressed && _vexLayer._map?.hasLayer(_vexLayer)) {
+			_vexLayer._update();
+		}
 	};
 	ctl.isObliqueActive = () => ctl.obliqueActive;
 	ctl.isOverlayOpen = ctl.isObliqueActive;
@@ -872,6 +877,12 @@ export class VexcelLayerProvider extends LayerProvider {
 		};
 
 		const VexGrid = L.GridLayer.extend({
+			// Keep Leaflet's grid geometry current, but do not queue overhead
+			// imagery while the oblique photo covers it. Resume on reveal.
+			_update(center) {
+				if (this._container?.classList.contains("dw-vex-flat-suppressed")) return;
+				return L.GridLayer.prototype._update.call(this, center);
+			},
 			createTile(coords, done) {
 				const img = document.createElement("img");
 				img.setAttribute("role", "presentation");

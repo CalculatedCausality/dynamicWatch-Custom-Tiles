@@ -5736,7 +5736,12 @@
     const setMsg = (text) => ctl.setBaseMsg(text);
     const setFlatSuppressed = (suppressed) => {
       const container = _vexLayer && (typeof _vexLayer.getContainer === "function" ? _vexLayer.getContainer() : _vexLayer._container);
-      if (container) container.classList.toggle("dw-vex-flat-suppressed", !!suppressed);
+      if (!container) return;
+      const wasHidden = container.classList.contains("dw-vex-flat-suppressed");
+      container.classList.toggle("dw-vex-flat-suppressed", !!suppressed);
+      if (wasHidden && !suppressed && _vexLayer._map?.hasLayer(_vexLayer)) {
+        _vexLayer._update();
+      }
     };
     ctl.isObliqueActive = () => ctl.obliqueActive;
     ctl.isOverlayOpen = ctl.isObliqueActive;
@@ -6157,6 +6162,12 @@
         return u;
       };
       const VexGrid = L.GridLayer.extend({
+        // Keep Leaflet's grid geometry current, but do not queue overhead
+        // imagery while the oblique photo covers it. Resume on reveal.
+        _update(center) {
+          if (this._container?.classList.contains("dw-vex-flat-suppressed")) return;
+          return L.GridLayer.prototype._update.call(this, center);
+        },
         createTile(coords, done) {
           const img = document.createElement("img");
           img.setAttribute("role", "presentation");
@@ -6777,11 +6788,18 @@
           map.getPane(opts.pane).style.zIndex = String(opts.paneZIndex);
         }
         this._group = L.layerGroup().addTo(map);
+        this._onVisibility = () => {
+          this._generation++;
+          clearTimeout(this._debounce);
+          this._startPoll();
+        };
+        globalThis.document?.addEventListener?.("visibilitychange", this._onVisibility);
         this._startPoll();
         map.on("moveend zoomend", this._onViewChange, this);
       },
       onRemove(map) {
         this._generation++;
+        globalThis.document?.removeEventListener?.("visibilitychange", this._onVisibility);
         clearInterval(this._timer);
         clearTimeout(this._debounce);
         this._timer = this._debounce = null;
@@ -6793,6 +6811,8 @@
       },
       _startPoll() {
         clearInterval(this._timer);
+        this._timer = null;
+        if (globalThis.document?.hidden || !this._group) return;
         this._fetchGuarded();
         if (opts.pollMs) {
           this._timer = setInterval(() => this._fetchGuarded(), opts.pollMs);
@@ -6804,7 +6824,9 @@
         clearTimeout(this._debounce);
         this._timer = null;
         if (this._map.getZoom() < opts.minZoom) this._group.clearLayers();
-        this._debounce = setTimeout(() => this._startPoll(), opts.debounceMs || 400);
+        if (!globalThis.document?.hidden) {
+          this._debounce = setTimeout(() => this._startPoll(), opts.debounceMs || 400);
+        }
       },
       _fetchGuarded() {
         const generation = ++this._generation;

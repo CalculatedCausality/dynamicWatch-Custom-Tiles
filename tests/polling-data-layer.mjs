@@ -100,6 +100,35 @@ function ship(name, mmsi) {
 	return { LAT: "0.15", LON: "0.15", SHIPNAME: name, MMSI: mmsi };
 }
 
+test("hidden tab pauses live layers and resumes once with the latest viewport", () => {
+	const doc = globalThis.document = new EventTarget();
+	const guards = [];
+	const Layer = pollingDataLayer({
+		pane: "test", minZoom: 6, pollMs: 10000,
+		fetch: (_map, _group, _layer, current) => guards.push(current),
+	});
+	const layer = new Layer(), map = mapAt();
+	try {
+		add(layer, map);
+		doc.hidden = true;
+		doc.dispatchEvent(new Event("visibilitychange"));
+		assert.equal(guards[0](), false);
+		assert.equal(layer._timer, null);
+		layer._onViewChange();
+		assert.equal(guards.length, 1);
+		doc.hidden = false;
+		doc.dispatchEvent(new Event("visibilitychange"));
+		assert.equal(guards.length, 2);
+		assert.ok(guards[1]());
+		remove(layer, map);
+		doc.dispatchEvent(new Event("visibilitychange"));
+		assert.equal(guards.length, 2);
+	} finally {
+		if (layer._map) remove(layer, map);
+		delete globalThis.document;
+	}
+});
+
 test("poll guard invalidates immediately on view change, low zoom, newer poll and removal/re-add", () => {
 	const guards = [];
 	const Layer = pollingDataLayer({
