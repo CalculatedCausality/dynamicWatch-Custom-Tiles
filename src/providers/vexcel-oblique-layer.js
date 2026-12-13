@@ -2,6 +2,12 @@ import { gmCancel, gmGet } from "../utils/http.js";
 
 const TILE_SIZE = 256;
 const WARP_PANE = "dwVexcelObliquePane";
+// Leaflet starts a wheel, double-click, pinch or arrow-key move shortly after the input.
+const INPUT_WINDOW_MS = 400;
+// Browsers ignore vector-effect for a transform on the SVG itself, so route
+// widths are given in screen pixels and divided by the photo's scale here.
+const screenPx = (width) => `calc(${width}px * var(--dw-vex-px, 1))`;
+const latLngKey = ({ lat, lng }) => lat.toFixed(6) + "," + lng.toFixed(6);
 
 export function _vexcelMaxDownsample(w, h) {
 	const px = Math.max(Number(w) || TILE_SIZE, Number(h) || TILE_SIZE);
@@ -197,10 +203,17 @@ export function createVexcelObliqueLayer(options) {
 			this._centerRequestKey = "";
 			this._centerHandle = null;
 			this._panHandle = null;
-			this._panStart = null;
+			// True while the user is moving the photograph itself. The photo then
+			// stays where they put it and the map centre is corrected to match.
+			this._gesture = false;
+			this._inputAt = 0;
+			this._correcting = false;
+			this._fitFrame = false;
+			this._zoomOutStopped = false;
 			this._panRequestId = 0;
 			this._routeHandle = null;
 			this._routeGeneration = 0;
+			this._routeKey = "";
 			this._routeTimer = null;
 			this._routeRetryTimer = null;
 			this._routeRetryCount = 0;
@@ -217,6 +230,7 @@ export function createVexcelObliqueLayer(options) {
 			this._suppressRouteTouchClick = null;
 			this._transitionContainer = null;
 			this._transitionRouteSvg = null;
+			this._transitionView = null;
 		},
 
 		onAdd(map) {
@@ -231,12 +245,12 @@ export function createVexcelObliqueLayer(options) {
 				pane.style.pointerEvents = "none";
 			}
 			this._container = L.DomUtil.create(
-				"div", "leaflet-layer leaflet-zoom-hide dw-vex-warp",
+				"div", "leaflet-layer leaflet-zoom-animated dw-vex-warp",
 				map.getPane(WARP_PANE));
 			this._container.style.cssText =
 				"position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none";
 			this._routeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-			this._routeSvg.classList.add("dw-vex-route", "leaflet-zoom-hide");
+			this._routeSvg.classList.add("dw-vex-route", "leaflet-zoom-animated");
 			this._routeSvg.style.cssText =
 				"position:absolute;left:0;top:0;overflow:visible;transform-origin:0 0;pointer-events:none";
 			map.getPane("dwVexcelRoutePane").appendChild(this._routeSvg);
@@ -258,6 +272,19 @@ export function createVexcelObliqueLayer(options) {
 			this._onMapContextCapture = (event) => this._projectMapEvent(event, "contextmenu");
 			map.getContainer().addEventListener("click", this._onMapClickCapture, true);
 			map.getContainer().addEventListener("contextmenu", this._onMapContextCapture, true);
+			this._onUserInput = (event) => {
+				if (event.type === "touchmove" && event.touches.length < 2) return;
+				this._inputAt = Date.now();
+				if (event.type === "wheel" && event.deltaY > 0 && this._map &&
+					this._map.getZoom() <= this._map.getMinZoom()) {
+					this._zoomOutStopped = true;
+					this._notify();
+				}
+			};
+			for (const type of ["wheel", "dblclick", "touchmove", "keydown"]) {
+				map.getContainer().addEventListener(type, this._onUserInput, { capture: true, passive: true });
+			}
+			this._previousMinZoom = map.options.minZoom;
 			map.getContainer().classList.add("dw-vex-perspective-active");
 			this._hiddenReferencePanes = [];
 			for (const name of ["dwRoadsPane", "dwLabelsPane"]) {
@@ -280,6 +307,7 @@ export function createVexcelObliqueLayer(options) {
 				if (this._isPlannerLayer(event && event.layer)) this._scheduleRoute();
 			};
 			map.on("layeradd layerremove", this._onPlannerLayerChange);
+			this._limitZoom();
 			this._update();
 			this._requestRoute();
 		},
@@ -298,6 +326,13 @@ export function createVexcelObliqueLayer(options) {
 			if (this._map && this._onPlannerLayerChange) {
 				this._map.off("layeradd layerremove", this._onPlannerLayerChange);
 			}
+			if (this._map && this._onUserInput) {
+				for (const type of ["wheel", "dblclick", "touchmove", "keydown"]) {
+					this._map.getContainer().removeEventListener(type, this._onUserInput, true);
+				}
+			}
+			this._gesture = false;
+			if (this._map) this._map.setMinZoom(this._previousMinZoom);
 			if (this._map && this._onMapClickCapture) {
 				this._map.getContainer().removeEventListener("click", this._onMapClickCapture, true);
 				this._map.getContainer().removeEventListener("contextmenu", this._onMapContextCapture, true);
@@ -327,13 +362,15 @@ export function createVexcelObliqueLayer(options) {
 
 		getEvents() {
 			return {
-				moveend: this._update,
-				dragstart: this._onMapDragStart,
-				dragend: this._onMapDragEnd,
-				zoomstart: this._onMapZoomStart,
+				movestart: this._onMapMoveStart,
+				moveend: this._onMapMoveEnd,
+				dragstart: this._beginGesture,
+				zoomstart: this._onMapMoveStart,
+				zoomanim: this._onMapZoomAnim,
+				zoom: this._onMapZoom,
 				zoomend: this._onMapZoomEnd,
 				viewreset: this._update,
-				resize: this._update,
+				resize: this._onMapResize,
 			};
 		},
 
@@ -361,6 +398,9 @@ export function createVexcelObliqueLayer(options) {
 
 		_scheduleRoute() {
 			if (!this._map || !this._frame) return;
+			// Leaflet rewrites every route path when the map moves or zooms. Only a
+			// real edit needs projecting again; otherwise the drawn line stays put.
+			if (!this._routeError && this._routeKey === this._currentRouteKey()) return;
 			this._routeGeneration++;
 			if (this._routeHandle && typeof this._routeHandle.abort === "function") {
 				this._routeHandle.abort();
@@ -385,6 +425,22 @@ export function createVexcelObliqueLayer(options) {
 			this._routeTimer = setTimeout(() => this._requestRoute(), 100);
 		},
 
+		_readRouteModel() {
+			return options.getRouteModel ? options.getRouteModel() : {
+				paths: options.getRoutePaths().map((points) => ({ points })), markers: [],
+			};
+		},
+
+		_currentRouteKey(model = this._readRouteModel()) {
+			const id = (layer) => layer ? L.Util.stamp(layer) : 0;
+			const style = ({ color, weight, opacity, dashArray } = {}) => [color, weight, opacity, dashArray];
+			return JSON.stringify([
+				(model && model.paths || []).map((path) =>
+					[id(path.polyline), style(path.polyline && path.polyline.options), path.points]),
+				(model && model.markers || []).map((entry) => [id(entry.marker), entry.type, entry.point]),
+			]);
+		},
+
 		setFrame(frame) {
 			if (!frame || !frame.name || !frame.tileBase || !frame.corners ||
 				frame.corners.length !== 4) return false;
@@ -404,6 +460,9 @@ export function createVexcelObliqueLayer(options) {
 				h: Number(frame.h) || 14144,
 			});
 			if (!frame.preserveScale) this._nativeScale = 0;
+			this._gesture = false;
+			this._fitFrame = true;
+			this._zoomOutStopped = false;
 			this._centerPixel = null;
 			this._centerPixelKey = "";
 			this._centerLatLng = null;
@@ -413,7 +472,7 @@ export function createVexcelObliqueLayer(options) {
 			this._routeProgressive = false;
 			this._routeRetryCount = 0;
 			if (this._map) {
-				this._ensureScale();
+				this._limitZoom();
 				this._update();
 				this._requestRoute();
 			}
@@ -429,6 +488,7 @@ export function createVexcelObliqueLayer(options) {
 			this._cancelProgressiveRouteDraw();
 			this._frame = null;
 			this._nativeScale = 0;
+			this._gesture = false;
 			this._centerPixel = null;
 			this._centerPixelKey = "";
 			this._centerLatLng = null;
@@ -464,6 +524,10 @@ export function createVexcelObliqueLayer(options) {
 					".dw-vex-route-hit,.dw-vex-route-handle")) node.remove();
 				this._routeSvg.parentNode.insertBefore(this._transitionRouteSvg, this._routeSvg);
 			}
+			if (this._map && this._centerPixel) {
+				this._transitionView = { pixel: this._centerPixel, latlng: this._centerLatLng,
+					nativeScale: this._nativeScale, baseZoom: this._baseZoom };
+			}
 		},
 		_clearFrameTransition(imageryOnly) {
 			if (this._transitionContainer) {
@@ -474,46 +538,56 @@ export function createVexcelObliqueLayer(options) {
 				this._transitionRouteSvg.remove();
 				this._transitionRouteSvg = null;
 			}
+			if (!this._transitionContainer && !this._transitionRouteSvg) this._transitionView = null;
 		},
-		_estimatedCenterPixel() {
+		_estimatedCenterPixel(at) {
 			if (!this._map || !this._frame) return null;
-			const mapCenter = this._map.getCenter();
-			const centerKey = mapCenter.lat.toFixed(6) + "," + mapCenter.lng.toFixed(6);
-			if (this._centerPixelKey === centerKey && this._centerPixel) return this._centerPixel;
-			if (this._centerPixel && this._centerLatLng) {
-				const zoom = this._map.getZoom();
-				const scale = this._scale();
-				const previous = this._map.project(this._centerLatLng, zoom);
-				const current = this._map.project(mapCenter, zoom);
-				return [
-					this._centerPixel[0] + (current.x - previous.x) / scale,
-					this._centerPixel[1] + (current.y - previous.y) / scale,
-				];
-			}
-			return this._fallbackPixel(mapCenter);
+			const center = at || this._map.getCenter();
+			if (this._centerPixelKey === latLngKey(center) && this._centerPixel) return this._centerPixel;
+			if (!this._centerPixel || !this._centerLatLng) return this._fallbackPixel(center);
+			return this._movedPixel(this._centerPixel, this._centerLatLng, center, this._scale());
 		},
-		containsCurrentCenter() {
-			if (!this._map || !this._frame) return false;
-			const mapCenter = this._map.getCenter();
-			if (!this._centerPixel &&
-				!_pointInQuad(this._frame.corners, mapCenter.lng, mapCenter.lat)) return false;
-			const center = this._estimatedCenterPixel();
-			if (!center) return false;
-			return center[0] >= 0 && center[0] <= this._frame.w &&
-				center[1] >= 0 && center[1] <= this._frame.h;
+
+		// Moving the map by N screen pixels moves the photograph by N screen pixels.
+		_movedPixel(pixel, from, to, scale) {
+			const zoom = this._map.getZoom();
+			const moved = this._map.project(to, zoom).subtract(this._map.project(from, zoom));
+			return [pixel[0] + moved.x / scale, pixel[1] + moved.y / scale];
 		},
-		coversCurrentView() {
-			if (!this._map || !this._frame) return false;
-			const center = this._estimatedCenterPixel();
-			if (!center) return false;
-			const scale = this._scale();
+
+		// Nearest centre that keeps the screen filled by the photograph.
+		_coveredPixel(pixel, scale) {
 			const size = this._map.getSize();
-			const halfX = size.x / (2 * scale), halfY = size.y / (2 * scale);
-			const tolerance = 48 / scale;
-			return center[0] - halfX >= -tolerance &&
-				center[0] + halfX <= this._frame.w + tolerance &&
-				center[1] - halfY >= -tolerance &&
-				center[1] + halfY <= this._frame.h + tolerance;
+			return [[size.x, this._frame.w], [size.y, this._frame.h]].map(([view, photo], axis) => {
+				const half = view / (2 * scale);
+				return half * 2 >= photo ? photo / 2 : Math.max(half, Math.min(photo - half, pixel[axis]));
+			});
+		},
+
+		// Share of the screen's width or height, whichever is worse, with no photograph.
+		getViewGap() {
+			const pixel = this._estimatedCenterPixel();
+			if (!pixel) return 0;
+			const scale = this._scale(), size = this._map.getSize();
+			const covered = this._coveredPixel(pixel, scale);
+			return Math.max(Math.abs(covered[0] - pixel[0]) * scale / size.x,
+				Math.abs(covered[1] - pixel[1]) * scale / size.y);
+		},
+
+		// Slide the photograph until it fills the screen again.
+		fitView() {
+			if (!this._map || !this._frame || this._isMoving()) return;
+			const pixel = this._estimatedCenterPixel(), scale = this._scale();
+			const covered = this._coveredPixel(pixel, scale);
+			const offset = L.point((covered[0] - pixel[0]) * scale, (covered[1] - pixel[1]) * scale);
+			if (Math.abs(offset.x) < 1 && Math.abs(offset.y) < 1) return;
+			this._beginGesture();
+			this._map.panBy(offset, { animate: true });
+		},
+
+		_isMoving() {
+			const { dragging, _animatingZoom: zooming, _panAnim: pan } = this._map;
+			return !!(zooming || pan && pan._inProgress || dragging && dragging.moving && dragging.moving());
 		},
 		getLoadedTileCount() {
 			let count = 0;
@@ -529,83 +603,125 @@ export function createVexcelObliqueLayer(options) {
 			this._baseZoom = this._map.getZoom();
 		},
 
-		_scale() {
+		_scale(zoom = this._map.getZoom()) {
 			this._ensureScale();
-			return this._nativeScale * (2 ** (this._map.getZoom() - this._baseZoom));
+			return this._nativeScale * (2 ** (zoom - this._baseZoom));
 		},
 
-		_onMapDragStart() {
-			this._panRequestId++;
-			if (this._panHandle && typeof this._panHandle.abort === "function") this._panHandle.abort();
-			this._panHandle = null;
+		// Zooming out past the whole photograph would only add empty space.
+		_limitZoom() {
 			if (!this._map || !this._frame) return;
-			const center = this._map.getCenter();
-			const imagePixel = this._estimatedCenterPixel();
-			if (!imagePixel) return;
-			this._panStart = {
-				frame: this._frame,
-				generation: this._generation,
-				zoom: this._map.getZoom(),
-				mapPixel: this._map.project(center, this._map.getZoom()),
-				imagePixel: imagePixel.slice(),
-				scale: this._scale(),
-			};
+			this._ensureScale();
+			const size = this._map.getSize();
+			const cover = Math.max(size.x / this._frame.w, size.y / this._frame.h);
+			const zoom = Math.ceil(this._baseZoom + Math.log2(cover / this._nativeScale) - 1e-6);
+			this._map.setMinZoom(Math.min(Math.max(zoom, this._previousMinZoom || 0), this._map.getMaxZoom()));
 		},
 
-		_onMapZoomStart() {
+		_onMapResize() {
+			this._limitZoom();
+			this._update();
+		},
+
+		_cancelPan() {
 			this._panRequestId++;
-			this._panStart = null;
 			if (this._panHandle && typeof this._panHandle.abort === "function") this._panHandle.abort();
 			this._panHandle = null;
-			if (options.onZoomState) options.onZoomState(true);
+		},
+
+		_beginGesture() {
+			this._cancelPan();
+			if (!this._map || !this._frame) return;
+			if (!this._centerPixel) {
+				const center = this._map.getCenter();
+				this._centerPixel = this._fallbackPixel(center);
+				this._centerLatLng = L.latLng(center);
+			}
+			// A late exact centre would move the photograph under the user's finger.
+			if (this._centerHandle && typeof this._centerHandle.abort === "function") this._centerHandle.abort();
+			this._centerHandle = null;
+			this._centerRequestKey = "";
+			this._gesture = true;
+		},
+
+		_onMapMoveStart() {
+			if (this._correcting) return;
+			if (Date.now() - this._inputAt < INPUT_WINDOW_MS) this._beginGesture();
+			else this._cancelPan();
+		},
+
+		// Keep the photograph filling the screen through a zoom.
+		_coverZoom(center, zoom) {
+			if (!this._frame || !this._centerPixel) return;
+			const pixel = this._estimatedCenterPixel(center);
+			if (!this._gesture && Math.hypot(pixel[0] - this._centerPixel[0],
+				pixel[1] - this._centerPixel[1]) * this._scale() > 1) return;
+			const covered = this._coveredPixel(pixel, this._scale(zoom));
+			if (Math.hypot(covered[0] - pixel[0], covered[1] - pixel[1]) < 1e-6) return;
+			this._beginGesture();
+			this._centerPixel = covered;
+			this._centerLatLng = L.latLng(center);
+			this._centerPixelKey = "";
+		},
+
+		_onMapZoomAnim(event) {
+			this._coverZoom(event.center, event.zoom);
+			this._layout(event.center, event.zoom);
+		},
+
+		_onMapZoom() {
+			this._coverZoom(this._map.getCenter(), this._map.getZoom());
+			this._layout();
 		},
 
 		_onMapZoomEnd() {
+			this._zoomOutStopped = this._map.getZoom() <= this._map.getMinZoom();
 			this._update();
-			if (options.onZoomState) options.onZoomState(false);
 		},
 
-		_onMapDragEnd() {
-			const start = this._panStart;
-			this._panStart = null;
-			if (!start || !this._map || start.frame !== this._frame ||
-				start.generation !== this._generation || start.zoom !== this._map.getZoom() ||
-				!options.transformPoints) return;
+		_onMapMoveEnd() {
+			if (this._correcting) return;
+			if (this._gesture && !this._isMoving()) this._settleGesture();
+			else this._update();
+		},
+
+		// The photograph stays still; the map centre moves to the ground it shows.
+		_settleGesture() {
+			this._gesture = false;
+			if (!this._map || !this._frame) return;
 			const center = this._map.getCenter();
-			const mapPixel = this._map.project(center, start.zoom);
-			const target = [
-				start.imagePixel[0] + (mapPixel.x - start.mapPixel.x) / start.scale,
-				start.imagePixel[1] + (mapPixel.y - start.mapPixel.y) / start.scale,
-			];
-			this._panRequestId++;
-			if (this._panHandle && typeof this._panHandle.abort === "function") this._panHandle.abort();
-			this._panHandle = null;
+			const target = this._estimatedCenterPixel(center);
+			if (this._centerPixelKey === latLngKey(center) || !options.transformPoints) {
+				this._update();
+				return;
+			}
 			if (target[0] < 0 || target[1] < 0 || target[0] > this._frame.w || target[1] > this._frame.h) {
 				this._centerPixelKey = "";
 				this._update();
 				return;
 			}
-			const provisionalKey = center.lat.toFixed(6) + "," + center.lng.toFixed(6);
-			this._centerPixel = target;
-			this._centerPixelKey = provisionalKey;
-			this._centerLatLng = L.latLng(center);
-			this._centerRequestKey = "";
-			this._update();
+			const hold = () => {
+				const at = this._map.getCenter();
+				this._centerPixel = target;
+				this._centerLatLng = L.latLng(at);
+				this._centerPixelKey = latLngKey(at);
+				this._update();
+			};
+			this._cancelPan();
+			hold();
 			const generation = this._generation, frame = this._frame;
-			const requestId = this._panRequestId, zoom = start.zoom;
+			const requestId = this._panRequestId, zoom = this._map.getZoom();
 			let handle = null;
 			handle = options.transformPoints(frame, [target], "pixel-2-world", (points) => {
 				if (generation !== this._generation || frame !== this._frame ||
 					requestId !== this._panRequestId || !this._map || this._map.getZoom() !== zoom ||
-					(this._map.dragging && this._map.dragging.moving && this._map.dragging.moving())) return;
+					this._isMoving()) return;
 				const point = points && points[0];
 				if (point && Number.isFinite(point[0]) && Number.isFinite(point[1])) {
-					const corrected = L.latLng(point[1], point[0]);
-					this._centerPixel = target;
-					this._centerPixelKey = corrected.lat.toFixed(6) + "," + corrected.lng.toFixed(6);
-					this._centerLatLng = corrected;
-					this._centerRequestKey = "";
-					this._map.setView(corrected, zoom, { animate: false });
+					this._correcting = true;
+					try { this._map.setView(L.latLng(point[1], point[0]), zoom, { animate: false }); }
+					finally { this._correcting = false; }
+					hold();
 				} else {
 					this._centerPixelKey = "";
 					this._update();
@@ -621,25 +737,41 @@ export function createVexcelObliqueLayer(options) {
 			return [uv[0] * this._frame.w, uv[1] * this._frame.h];
 		},
 
-		_layout() {
+		// Place the photograph for a map view. During an animated zoom the view is
+		// the one being zoomed to, and Leaflet's CSS transition moves it there.
+		_layout(center, zoom) {
 			if (!this._map || !this._frame || !this._container || !this._routeSvg) return null;
-			const scale = this._scale();
-			const center = this._estimatedCenterPixel();
-			if (!center) return null;
 			const size = this._map.getSize();
 			const layerCenter = this._map.containerPointToLayerPoint([size.x / 2, size.y / 2]);
-			const left = layerCenter.x - center[0] * scale;
-			const top = layerCenter.y - center[1] * scale;
-			const transform = `translate3d(${left}px,${top}px,0) scale(${scale})`;
-			this._container.style.transform = transform;
-			this._routeSvg.style.transform = transform;
+			const place = (pixel, scale, nodes) => {
+				const left = layerCenter.x - pixel[0] * scale;
+				const top = layerCenter.y - pixel[1] * scale;
+				for (const node of nodes) {
+					if (node) node.style.transform = `translate3d(${left}px,${top}px,0) scale(${scale})`;
+				}
+				return { scale, left, top };
+			};
+			const old = this._transitionView;
+			if (old) {
+				const scaleAt = (z) => old.nativeScale * (2 ** (z - old.baseZoom));
+				const pixel = this._movedPixel(old.pixel, old.latlng, center || this._map.getCenter(),
+					scaleAt(this._map.getZoom()));
+				place(pixel, scaleAt(zoom ?? this._map.getZoom()),
+					[this._transitionContainer, this._transitionRouteSvg]);
+			}
+			const pixel = this._estimatedCenterPixel(center);
+			if (!pixel) return null;
+			const scale = this._scale(zoom);
+			const layout = place(pixel, scale, [this._container, this._routeSvg]);
+			if (center) return layout;
+			this._routeSvg.style.setProperty("--dw-vex-px", String(1 / scale));
 			this._routeSvg.setAttribute("width", String(this._frame.w));
 			this._routeSvg.setAttribute("height", String(this._frame.h));
 			this._routeSvg.setAttribute("viewBox", `0 0 ${this._frame.w} ${this._frame.h}`);
 			for (const handle of this._routeSvg.querySelectorAll(".dw-vex-route-handle")) {
 				handle.setAttribute("r", String(7 / scale));
 			}
-			return { scale, left, top };
+			return layout;
 		},
 
 		_eventPixel(event) {
@@ -983,7 +1115,8 @@ export function createVexcelObliqueLayer(options) {
 				Math.ceil(Math.log2(Math.max(1, 1 / (layout.scale * dpr))))));
 			let tiles = this._visibleTiles(downsample, layout);
 			const budget = L.Browser && L.Browser.mobile ? 48 : 96;
-			while (tiles.length > budget && downsample < 3) {
+			const coarsest = _vexcelMaxDownsample(this._frame.w, this._frame.h);
+			while (tiles.length > budget && downsample < coarsest) {
 				tiles = this._visibleTiles(++downsample, layout);
 			}
 			return tiles.slice(0, budget);
@@ -1077,9 +1210,9 @@ export function createVexcelObliqueLayer(options) {
 		},
 
 		_requestCenterPixel() {
-			if (!options.transformPoints || !this._map || !this._frame) return;
+			if (!options.transformPoints || !this._map || !this._frame || this._gesture) return;
 			const center = this._map.getCenter();
-			const key = center.lat.toFixed(6) + "," + center.lng.toFixed(6);
+			const key = latLngKey(center);
 			if (key === this._centerPixelKey || key === this._centerRequestKey) return;
 			if (this._centerHandle && typeof this._centerHandle.abort === "function") {
 				this._centerHandle.abort();
@@ -1099,6 +1232,10 @@ export function createVexcelObliqueLayer(options) {
 					}
 					if (this._centerRequestKey === key) this._centerRequestKey = "";
 					if (this._centerHandle === handle) this._centerHandle = null;
+					if (this._fitFrame) {
+						this._fitFrame = false;
+						this.fitView();
+					}
 				});
 			this._centerHandle = handle && !handle.completed ? handle : null;
 		},
@@ -1112,9 +1249,8 @@ export function createVexcelObliqueLayer(options) {
 				this._routeHandle.abort();
 			}
 			this._routeHandle = null;
-			const rawModel = options.getRouteModel ? options.getRouteModel() : {
-				paths: options.getRoutePaths().map((points) => ({ points })), markers: [],
-			};
+			const rawModel = this._readRouteModel();
+			this._routeKey = this._currentRouteKey(rawModel);
 			const sources = Array.isArray(rawModel && rawModel.paths) ? rawModel.paths
 				.filter((entry) => entry && Array.isArray(entry.points)) : [];
 			const clippedPaths = [];
@@ -1264,6 +1400,8 @@ export function createVexcelObliqueLayer(options) {
 						this._routeProgressFrame = null;
 						if (generation !== this._generation || routeGeneration !== this._routeGeneration ||
 							frame !== this._frame || this._drag) return;
+						// While an edited route is projected, the previous line stays whole.
+						if (this._routeSvg.querySelector(".dw-vex-route-visual:not([data-partial])")) return;
 						this._drawRoute(projected, [], false);
 						this._notify();
 					}, this);
@@ -1308,26 +1446,29 @@ export function createVexcelObliqueLayer(options) {
 				casing.setAttribute("fill", "none");
 				casing.setAttribute("stroke", "#fff");
 				casing.setAttribute("stroke-width", String(item.weight + 5));
+				casing.style.strokeWidth = screenPx(item.weight + 5);
 				casing.setAttribute("stroke-opacity", "0.9");
 				casing.setAttribute("stroke-linecap", "round");
 				casing.setAttribute("stroke-linejoin", "round");
-				casing.setAttribute("vector-effect", "non-scaling-stroke");
 				this._routeSvg.appendChild(casing);
 			}
 			for (const item of rendered) {
 				const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
 				path.classList.add("dw-vex-route-visual");
 				path.dataset.sourceIndex = String(item.sourceIndex);
+				if (!interactive) path.dataset.partial = "true";
 				path.setAttribute("d", item.d);
 				path.setAttribute("fill", "none");
 				path.setAttribute("stroke", item.color);
 				path.setAttribute("stroke-width", String(item.weight));
+				path.style.strokeWidth = screenPx(item.weight);
 				path.setAttribute("stroke-opacity", String(item.opacity));
 				path.setAttribute("stroke-linecap", item.lineCap);
 				path.setAttribute("stroke-linejoin", item.lineJoin);
 				if (item.dashArray) path.setAttribute("stroke-dasharray", item.dashArray);
+				if (item.dashArray) path.style.strokeDasharray = item.dashArray.split(/[\s,]+/).map(
+					(dash) => Number.isFinite(Number(dash)) ? screenPx(dash) : dash).join(" ");
 				if (item.dashOffset) path.setAttribute("stroke-dashoffset", item.dashOffset);
-				path.setAttribute("vector-effect", "non-scaling-stroke");
 				this._routeSvg.appendChild(path);
 			}
 			if (interactive) for (const item of rendered) {
@@ -1337,10 +1478,9 @@ export function createVexcelObliqueLayer(options) {
 				hit.setAttribute("d", item.d);
 				hit.setAttribute("fill", "none");
 				hit.setAttribute("stroke", "transparent");
-				hit.setAttribute("stroke-width", String(Math.max(20, item.weight + 12)));
+				hit.style.strokeWidth = screenPx(Math.max(20, item.weight + 12));
 				hit.setAttribute("stroke-linecap", "round");
 				hit.setAttribute("stroke-linejoin", "round");
-				hit.setAttribute("vector-effect", "non-scaling-stroke");
 				this._routeSvg.appendChild(hit);
 			}
 			const scale = this._scale() || 1;
@@ -1368,8 +1508,7 @@ export function createVexcelObliqueLayer(options) {
 				circle.setAttribute("r", String(7 / scale));
 				circle.setAttribute("fill", colors[type] || colors.via);
 				circle.setAttribute("stroke", "#333");
-				circle.setAttribute("stroke-width", "2");
-				circle.setAttribute("vector-effect", "non-scaling-stroke");
+				circle.style.strokeWidth = screenPx(2);
 				this._routeSvg.appendChild(circle);
 			}
 		},
@@ -1512,6 +1651,7 @@ export function createVexcelObliqueLayer(options) {
 			if (!options.onStatus) return;
 			options.onStatus({
 				loaded, pending, error: error || null, frame: this._frame,
+				painted: this.getLoadedTileCount(), zoomOutStopped: this._zoomOutStopped,
 				routeExact: this._routeExact, routeError: this._routeError,
 			});
 		},

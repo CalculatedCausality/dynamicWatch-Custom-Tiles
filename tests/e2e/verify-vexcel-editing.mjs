@@ -992,7 +992,7 @@ result.clippedCrossingVisible = clippedCrossingVisible;
 result.progressiveRouteEarly = progressiveRouteEarly;
 result.repeatedCardinalStayed = repeatedCardinalStayed;
 result.nonlinearAlignment = nonlinearAlignment;
-result.unsupportedDemOverrides = demPriorities.filter((priority) => priority != null).length;
+result.surfaceHeightRequests = demPriorities.filter((priority) => !/^vexcel-dtm/.test(priority || "")).length;
 result.transformRequests = demPriorities.length;
 result.transformsWithoutSession = transformsWithoutSession;
 result.firstObliqueTileMs = firstObliqueTileMs;
@@ -1050,8 +1050,8 @@ if (!repeatedCardinalStayed) failures.push("selected cardinal still duplicates t
 if (nonlinearAlignment.vertices < 3 || nonlinearAlignment.error > 1) {
 	failures.push(`sparse route did not follow nonlinear camera: ${JSON.stringify(nonlinearAlignment)}`);
 }
-if (!demPriorities.length || demPriorities.some((priority) => priority != null)) {
-	failures.push(`POST transforms included an unsupported DEM override: ${JSON.stringify(demPriorities)}`);
+if (!demPriorities.length || result.surfaceHeightRequests) {
+	failures.push(`transforms did not ask for ground heights: ${JSON.stringify(demPriorities)}`);
 }
 if (transformsWithoutSession !== 0) {
 	failures.push(`${transformsWithoutSession} transform requests omitted the viewer session`);

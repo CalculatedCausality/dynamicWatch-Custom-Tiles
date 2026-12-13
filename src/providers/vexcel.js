@@ -231,6 +231,13 @@ function _fetchVexcelFrame(lng, lat, collection, dir, band, token, session, cb) 
 	);
 }
 
+// Vexcel places 2D points on its surface model by default, which lifts a route
+// onto tree crowns and roofs: neighbouring samples then jump between ground and
+// canopy and the line zigzags. Ask for bare-earth heights instead. If the service
+// refuses the field, remember that and use its default rather than lose the route.
+const GROUND_DEM = "vexcel-dtm,public-dtm,flat-dtm";
+let groundDem = "untried"; // "untried" | "accepted" | "refused"
+
 // Transform points through Vexcel's camera model. `pixel-2-world` accepts
 // image pixels and returns [lng,lat]; `world-2-pixel` does the reverse so the
 // route can be drawn in the untouched perspective photograph.
@@ -271,6 +278,7 @@ export function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress)
 				const wkt = coords.length === 1
 					? `POINT(${coords[0]})`
 					: `LINESTRING(${coords.join(",")})`;
+				const send = (ground, refusedStatus) => {
 				let handle = null;
 				handle = gmJsonGet(
 				CFG.VEXCEL_API_BASE + "/v2/oriented/transform-points?" +
@@ -283,16 +291,29 @@ export function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress)
 						"image-name": frame.name,
 						wkt,
 						srid: 4326,
+						...(ground ? { "dem-priority": GROUND_DEM } : {}),
 						"metadata-format": "json",
 					}),
 					headers: _vexcelOriginHeaders({ "Content-Type": "application/json" }),
 				},
-				(err, data) => {
+				(err, data, raw) => {
 					if (request.aborted) return;
-					active--;
 					request.handles = request.handles.filter((item) => item !== handle);
-					const transformed = !err && data && Array.isArray(data.points)
-						? data.points : null;
+					const answered = !err && data && Array.isArray(data.points);
+					const status = raw && raw.status || 0;
+					if (ground && answered) groundDem = "accepted";
+					else if (ground && groundDem !== "accepted" && status &&
+						![401, 403, 429].includes(status)) {
+						send(false, status);
+						return;
+					} else if (answered && refusedStatus < 500 && groundDem === "untried") {
+						// The same request works without the field, so the field is the problem.
+						groundDem = "refused";
+						console.warn("[CustomTiles] Vexcel refused ground heights (HTTP " + refusedStatus +
+							"); the route may follow treetops.");
+					}
+					active--;
+					const transformed = answered ? data.points : null;
 					if (transformed) {
 						successfulChunks++;
 						const chunkResult = new Array(chunk.points.length);
@@ -321,6 +342,8 @@ export function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress)
 				},
 			);
 				request.handles.push(handle);
+				};
+				send(groundDem !== "refused");
 			}
 		};
 		pump();
@@ -479,16 +502,15 @@ export function createVexcelControl() {
 			},
 			transformPoints: fetchVexcelPixelPoints,
 			getRouteModel: _dwGetRouteModel,
-			onZoomState(zooming) {
-				// Perspective containers use Leaflet's zoom-hide behavior. Keep the
-				// ordinary base visible during a mobile pinch instead of flashing blank.
-				if (zooming) setFlatSuppressed(false);
-			},
 			onStatus(status) {
 				if (!ctl.obliqueActive || !status.frame || !ctl._frame ||
 					status.frame.name !== ctl._frame.name) return;
 				if (status.loaded > 0) setFlatSuppressed(true);
-				if (status.loaded > 0 && status.routeExact) setMsg("");
+				else if (status.error && status.pending === 0 && !status.painted) setFlatSuppressed(false);
+				if (status.loaded > 0 && status.routeExact) {
+					setMsg(status.zoomOutStopped
+						? "This is the whole photo. Press 2D for the wider map." : "");
+				}
 				else if (status.loaded > 0 && status.routeError) {
 					setMsg("The oblique is loaded, but route projection is unavailable.");
 				} else if (status.loaded > 0) {
@@ -542,7 +564,8 @@ export function createVexcelControl() {
 			ctl._frame.tileBase === next.tileBase) {
 			markActiveDir(); return;
 		}
-		setFlatSuppressed(false);
+		// Moving to the next photo keeps the last one up, so the flat map stays hidden.
+		if (!ctl.obliqueActive) setFlatSuppressed(false);
 		ctl._frame = next;
 		ctl.obliqueActive = true;
 		el.classList.add("dw-vex-ctl--active");
@@ -737,10 +760,10 @@ export function createVexcelControl() {
 	};
 	const refreshFrame = () => {
 		if (!ctl._map || !ctl.obliqueActive || !ctl._frame) return;
-		// A photograph should remain stable while its center is still usable.
-		// Switching when only a viewport edge crosses the footprint causes a
-		// complete tile churn after nearly every drag on narrow mobile screens.
-		if (ctl._warpLayer && ctl._warpLayer.containsCurrentCenter()) return;
+		// A photograph should remain stable while it nearly fills the screen.
+		// Switching whenever an edge shows causes a complete tile churn after
+		// nearly every drag on narrow mobile screens.
+		if (ctl._warpLayer && ctl._warpLayer.getViewGap() <= 0.1) return;
 		const center = ctl._map.getCenter();
 		const collection = ctl._frame.collection || obliqueCollection();
 		const direction = ctl.dir, band = ctl.frameBand;
@@ -750,9 +773,12 @@ export function createVexcelControl() {
 			const current = ctl._map && ctl._map.getCenter();
 			const currentKey = current && current.lat.toFixed(5) + "," + current.lng.toFixed(5);
 			if (!ctl._map || !ctl.obliqueActive || generation !== ctl.frameGen ||
-				direction !== ctl.dir || band !== ctl.frameBand || currentKey !== centerKey ||
-				!frame || !frame.name) return;
-			if (ctl._frame && frame.name === ctl._frame.name) return;
+				direction !== ctl.dir || band !== ctl.frameBand || currentKey !== centerKey) return;
+			// No better photo here: slide this one back over the empty part.
+			if (!frame || !frame.name || (ctl._frame && frame.name === ctl._frame.name)) {
+				ctl._warpLayer.fitView();
+				return;
+			}
 			loadFrame(Object.assign({ collection }, frame), true);
 			ensureObModel(markActiveDir, true);
 		});
