@@ -255,6 +255,15 @@ brings the dragged point back; **Reset points** forgets it.
 
 ### Vexcel Aerial suite
 
+For the offline planner checks, set `LEAFLET_DIR` to a local Leaflet 1.9.4 distribution containing `leaflet.js` and `leaflet.css`. Both checks use synthetic imagery in Chromium and require no account.
+
+```sh
+npm run e2e:vexcel-planner
+npm run e2e:vexcel-neighbours
+```
+
+The neighbours test pans through four overlapping photos and back. It checks the route, clicks beyond the edge, motion at handover, coverage gaps and request counts. Pass `-- /path/to/screenshots` to save pictures. Real-world relief and parallax are outside this fixture.
+
 ```bash
 npm run e2e:vexcel            # base renders in 2D (WMTS 200s) + 3D (direct CORS)
 npm run e2e:vexcel-oblique    # oblique warp on the primary map + projected route
