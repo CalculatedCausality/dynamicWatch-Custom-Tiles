@@ -1,5 +1,5 @@
 import { hoverSlot } from "../ui/hover-stack.js";
-import { gmJsonGet } from "../utils/http.js";
+import { gmCancel, gmJsonGet } from "../utils/http.js";
 
 // One-shot ArcGIS point identify. Used by hover identify and popup enrichment.
 export function arcgisIdentify(map, latlng, opts, cb) {
@@ -24,7 +24,7 @@ export function arcgisIdentify(map, latlng, opts, cb) {
 		// language (11/5 in en-US is 5/11 in en-AU).
 		(opts.unformatted ? `&returnUnformattedValues=true` : "") +
 		`&returnGeometry=false&f=json`;
-	gmJsonGet(url, (err, data) => {
+	return gmJsonGet(url, (err, data) => {
 		if (err) { cb(err, null); return; }
 		// Third arg = the full response, so callers that need every result
 		// (not just the first feature) can read data.results.
@@ -65,6 +65,8 @@ export function makeHoverIdentify(opts) {
 		let lastOid = null;
 		let lastAttrs = null;
 		let debounce = null;
+		let request = null;
+		let moving = false;
 		let gen = 0;
 
 		const clearTip = () => {
@@ -75,9 +77,11 @@ export function makeHoverIdentify(opts) {
 
 		const identify = (latlng) => {
 			const myGen = ++gen;
-			arcgisIdentify(map, latlng, opts, (err, feat) => {
-				if (err) return;
+			gmCancel(request);
+			request = arcgisIdentify(map, latlng, opts, (err, feat) => {
 				if (myGen !== gen) return;
+				request = null;
+				if (err) return;
 				if (!feat) { clearTip(); return; }
 				const attrs = feat.attributes || {};
 				// Object ids repeat between sublayers, so the layer is part of the key.
@@ -103,7 +107,8 @@ export function makeHoverIdentify(opts) {
 		};
 
 		const onMove = (e) => {
-			if (map.getZoom() < opts.minZoom) { clearTip(); return; }
+			if (moving) return;
+			if (map.getZoom() < opts.minZoom) { onLeave(); return; }
 			clearTimeout(debounce);
 			const latlng = e.latlng;
 			debounce = setTimeout(() => identify(latlng), debounceMs);
@@ -111,18 +116,24 @@ export function makeHoverIdentify(opts) {
 		const onLeave = () => {
 			clearTimeout(debounce);
 			gen++;
+			gmCancel(request);
+			request = null;
 			clearTip();
 		};
+		const onMoveStart = () => { moving = true; onLeave(); };
+		const onMoveEnd = () => { moving = false; };
 
+		map.on("movestart", onMoveStart);
+		map.on("moveend", onMoveEnd);
 		map.on("mousemove", onMove);
 		map.on("mouseout",  onLeave);
 
 		layer._dwHoverOff = () => {
-			clearTimeout(debounce);
-			gen++;
+			onLeave();
+			map.off("movestart", onMoveStart);
+			map.off("moveend", onMoveEnd);
 			map.off("mousemove", onMove);
 			map.off("mouseout",  onLeave);
-			clearTip();
 		};
 	};
 }

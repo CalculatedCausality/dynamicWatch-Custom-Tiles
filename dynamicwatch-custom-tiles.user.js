@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.37.1
+// @version      7.37.2
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -568,12 +568,14 @@
       setLatLng(latlng) {
         this._latlng = latlng;
         if (this._map) {
-          stackFor(this._map).latlng = latlng;
-          render(this._map);
+          const s = stackFor(this._map);
+          if (s.latlng !== latlng && s.tip?._map) s.tip.setLatLng(latlng);
+          s.latlng = latlng;
         }
         return this;
       },
       setContent(html) {
+        if (this._html === (html || "")) return this;
         this._html = html || "";
         if (this._map) render(this._map);
         return this;
@@ -750,7 +752,7 @@
     (opts.layerDefs ? `&layerDefs=${encodeURIComponent(JSON.stringify(opts.layerDefs))}` : "") + `&tolerance=${opts.tolerance || 3}&mapExtent=${mapExtent}&imageDisplay=${imageDisplay}` + // Dates as epoch ms, not text: the text form follows the request's
     // language (11/5 in en-US is 5/11 in en-AU).
     (opts.unformatted ? `&returnUnformattedValues=true` : "") + `&returnGeometry=false&f=json`;
-    gmJsonGet(url, (err, data) => {
+    return gmJsonGet(url, (err, data) => {
       if (err) {
         cb(err, null);
         return;
@@ -784,6 +786,8 @@
       let lastOid = null;
       let lastAttrs = null;
       let debounce = null;
+      let request = null;
+      let moving = false;
       let gen = 0;
       const clearTip = () => {
         if (tooltip._map) tooltip.remove();
@@ -792,9 +796,11 @@
       };
       const identify = (latlng) => {
         const myGen = ++gen;
-        arcgisIdentify(map, latlng, opts, (err, feat) => {
-          if (err) return;
+        gmCancel(request);
+        request = arcgisIdentify(map, latlng, opts, (err, feat) => {
           if (myGen !== gen) return;
+          request = null;
+          if (err) return;
           if (!feat) {
             clearTip();
             return;
@@ -818,8 +824,9 @@
         });
       };
       const onMove = (e) => {
+        if (moving) return;
         if (map.getZoom() < opts.minZoom) {
-          clearTip();
+          onLeave();
           return;
         }
         clearTimeout(debounce);
@@ -829,16 +836,27 @@
       const onLeave = () => {
         clearTimeout(debounce);
         gen++;
+        gmCancel(request);
+        request = null;
         clearTip();
       };
+      const onMoveStart = () => {
+        moving = true;
+        onLeave();
+      };
+      const onMoveEnd = () => {
+        moving = false;
+      };
+      map.on("movestart", onMoveStart);
+      map.on("moveend", onMoveEnd);
       map.on("mousemove", onMove);
       map.on("mouseout", onLeave);
       layer._dwHoverOff = () => {
-        clearTimeout(debounce);
-        gen++;
+        onLeave();
+        map.off("movestart", onMoveStart);
+        map.off("moveend", onMoveEnd);
         map.off("mousemove", onMove);
         map.off("mouseout", onLeave);
-        clearTip();
       };
     };
   }

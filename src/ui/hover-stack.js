@@ -52,10 +52,17 @@ export function hoverSlot(opts = {}) {
 		_latlng: null,
 		setLatLng(latlng) {
 			this._latlng = latlng;
-			if (this._map) { stackFor(this._map).latlng = latlng; render(this._map); }
+			if (this._map) {
+				const s = stackFor(this._map);
+				// Every overlay receives the same pointer event. Move the shared
+				// tooltip once, without rebuilding its HTML or measuring it again.
+				if (s.latlng !== latlng && s.tip?._map) s.tip.setLatLng(latlng);
+				s.latlng = latlng;
+			}
 			return this;
 		},
 		setContent(html) {
+			if (this._html === (html || "")) return this;
 			this._html = html || "";
 			if (this._map) render(this._map);
 			return this;
