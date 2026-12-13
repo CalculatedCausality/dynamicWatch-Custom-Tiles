@@ -109,7 +109,7 @@ function fixture(dem) {
 			}
 			const body = JSON.parse(options.data), dims = size(body["image-name"]);
 			const ground = /^(vexcel|public|flat)-dtm/.test(body["dem-priority"] || "");
-			fx.transforms.push({ operation: body.operation, ground });
+			fx.transforms.push({ operation: body.operation, ground, count: body.wkt.split(",").length });
 			await new Promise((done) => setTimeout(done, fx.delay));
 			if (body["dem-priority"] && dem === "refused") return reply(400, { error: "unknown field" });
 			const points = body.wkt.match(/\((.*)\)/)[1].split(",").map((pair) => pair.split(" ").map(Number));
@@ -392,6 +392,48 @@ try {
 		assert(grey < 0.005, `grey ${(grey * 100).toFixed(1)}%`);
 	});
 	await page.close();
+
+	await check("long routes reuse exact points after an edit and on returning to a photo", async () => {
+		const bench = await open("ground");
+		try {
+			await bench.evaluate(() => {
+				fx.delay = 100;
+				fx.longRoute = Array.from({ length: 16 }, (_, i) =>
+					fx.toWorld([i % 2 ? 8500 : 2000, 5000 + 240 * i]).reverse());
+				fx.route.setLatLngs(fx.longRoute);
+			});
+			const measure = async (action, watchProgress = false) => {
+				await bench.evaluate(() => { fx.transforms.length = 0; });
+				const start = Date.now();
+				await bench.evaluate(action);
+				if (watchProgress) {
+					await bench.waitForFunction(() => /Projecting route… \d+%/.test(
+						document.querySelector(".dw-vex-basemsg").textContent) &&
+						document.querySelector(".dw-vex-route-visual[data-partial]"), null, { timeout: 5000 });
+				}
+				await bench.waitForFunction(() => document.querySelector(".dw-vex-route--exact .dw-vex-route-visual") &&
+					document.querySelector(".dw-vex-route-visual") !== fx.previous);
+				return bench.evaluate((elapsed) => {
+					fx.previous = document.querySelector(".dw-vex-route-visual");
+					const batches = fx.transforms.filter(t => t.operation === "world-2-pixel" && t.count > 1);
+					return { elapsed, batches: batches.length, points: batches.reduce((n, t) => n + t.count, 0) };
+				}, Date.now() - start);
+			};
+			const cold = await measure(() => document.querySelector('[data-dir="oblique-north"]').click(), true);
+			const edit = await measure(() => {
+				fx.longRoute[0] = fx.toWorld([2020, 5000]).reverse();
+				fx.route.setLatLngs(fx.longRoute);
+			});
+			const editedLine = await bench.evaluate(() => fx.line());
+			const other = await measure(() => document.querySelector('[data-dir="oblique-east"]').click());
+			const back = await measure(() => document.querySelector('[data-dir="oblique-north"]').click());
+			const detail = JSON.stringify({ cold, edit, other, back });
+			assert(cold.batches > 10 && edit.points > 0 && edit.points < cold.points / 4 &&
+				other.batches > 10 && back.batches === 0, detail);
+			assert.deepEqual(await bench.evaluate(() => fx.line()), editedLine);
+			return detail;
+		} finally { await bench.close(); }
+	});
 
 	const refused = await open("refused");
 	await look(refused, "north");

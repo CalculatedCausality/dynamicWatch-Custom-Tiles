@@ -214,6 +214,7 @@ export function createVexcelObliqueLayer(options) {
 			this._routeHandle = null;
 			this._routeGeneration = 0;
 			this._routeKey = "";
+			this._photoPixels = new Map();
 			this._routeTimer = null;
 			this._routeRetryTimer = null;
 			this._routeRetryCount = 0;
@@ -401,6 +402,7 @@ export function createVexcelObliqueLayer(options) {
 			// Leaflet rewrites every route path when the map moves or zooms. Only a
 			// real edit needs projecting again; otherwise the drawn line stays put.
 			if (!this._routeError && this._routeKey === this._currentRouteKey()) return;
+			this._routeProgress = 0;
 			this._routeGeneration++;
 			if (this._routeHandle && typeof this._routeHandle.abort === "function") {
 				this._routeHandle.abort();
@@ -1249,6 +1251,7 @@ export function createVexcelObliqueLayer(options) {
 				this._routeHandle.abort();
 			}
 			this._routeHandle = null;
+			this._routeProgress = 0;
 			const rawModel = this._readRouteModel();
 			this._routeKey = this._currentRouteKey(rawModel);
 			const sources = Array.isArray(rawModel && rawModel.paths) ? rawModel.paths
@@ -1282,7 +1285,25 @@ export function createVexcelObliqueLayer(options) {
 				this._notify();
 				return;
 			}
-			const flat = [], indices = [];
+			// Pixel coordinates belong to one camera image, not to the current
+			// zoom or the route. Keep a bounded, memory-only cache for revisits.
+			const photo = this._frame.name;
+			const cache = this._photoPixels.get(photo) || new Map();
+			this._photoPixels.delete(photo);
+			this._photoPixels.set(photo, cache);
+			if (this._photoPixels.size > 4) this._photoPixels.delete(this._photoPixels.keys().next().value);
+			const flat = [], targets = [], missing = new Map();
+			const place = (point, array, index) => {
+				const key = point[0] + "," + point[1];
+				const hit = cache.get(key);
+				if (hit) { array[index] = hit; return; }
+				if (!missing.has(key)) {
+					missing.set(key, flat.length);
+					flat.push(point);
+					targets.push({ key, slots: [] });
+				}
+				targets[missing.get(key)].slots.push({ array, index });
+			};
 			const projected = paths.map((entry) => ({
 				sourceIndex: entry.sourceIndex,
 				points: entry.points.map(() => null),
@@ -1290,26 +1311,16 @@ export function createVexcelObliqueLayer(options) {
 			const projectedMarkers = markers.map((entry) => ({ entry, point: null }));
 			for (let pathIdx = 0; pathIdx < paths.length; pathIdx++) {
 				for (let pointIdx = 0; pointIdx < paths[pathIdx].points.length; pointIdx++) {
-					const [lng, lat] = paths[pathIdx].points[pointIdx];
-					flat.push([lng, lat]);
-					indices.push({ pathIdx, pointIdx });
+					place(paths[pathIdx].points[pointIdx], projected[pathIdx].points, pointIdx);
 				}
 			}
 			for (let markerIdx = 0; markerIdx < markers.length; markerIdx++) {
-				const [lng, lat] = markers[markerIdx].point;
-				flat.push([lng, lat]);
-				indices.push({ markerIdx });
+				place(markers[markerIdx].point, projectedMarkers[markerIdx], "point");
 			}
 			this._routeExact = false;
 			this._routeError = false;
 			this._routeProgressive = false;
-			this._notify();
-			if (!flat.length) {
-				this._routeExact = true;
-				this._routeError = false;
-				this._notify();
-				return;
-			}
+			if (flat.length) this._notify();
 			if (!options.transformPoints) {
 				this._routeError = true;
 				this._drawRoute([], []);
@@ -1324,15 +1335,16 @@ export function createVexcelObliqueLayer(options) {
 					const pixel = pixels[i];
 					if (!pixel || !isFinite(pixel[0]) || !isFinite(pixel[1])) continue;
 					valid = true;
-					const index = indices[start + i];
-					if (!index) continue;
-					if (index.markerIdx != null) projectedMarkers[index.markerIdx].point = pixel;
-					else projected[index.pathIdx].points[index.pointIdx] = pixel;
+					const target = targets[start + i];
+					if (!target) continue;
+					for (const slot of target.slots) slot.array[slot.index] = pixel;
+					cache.set(target.key, pixel);
+					if (cache.size > 4096) cache.delete(cache.keys().next().value);
 				}
 				return valid;
 			};
 			let handle = null;
-			handle = options.transformPoints(frame, flat, "world-2-pixel", (pixels, transformStatus) => {
+			const finish = (pixels, transformStatus) => {
 				if (generation !== this._generation || routeGeneration !== this._routeGeneration ||
 					frame !== this._frame) return;
 				if (transformStatus && transformStatus.failedChunks > 0 &&
@@ -1362,13 +1374,6 @@ export function createVexcelObliqueLayer(options) {
 				}
 				this._routeRetryCount = 0;
 				clearTimeout(this._routeRetryTimer);
-				let complete = true;
-				for (let i = 0; i < indices.length; i++) {
-					const pixel = pixels[i];
-					if (!pixel || !isFinite(pixel[0]) || !isFinite(pixel[1])) {
-						complete = false; continue;
-					}
-				}
 				applyPixels(pixels, 0);
 				this._cancelProgressiveRouteDraw();
 				this._routeProgressive = false;
@@ -1376,7 +1381,7 @@ export function createVexcelObliqueLayer(options) {
 					this._pendingRouteDraw = {
 						paths: projected, markers: projectedMarkers, exact: true,
 					};
-				} else if (!complete) {
+				} else {
 					// Footprint boundaries and off-frame route portions may not
 					// have camera pixels. Draw only contiguous exact samples; an
 					// empty off-frame route is a valid state, not a projection error.
@@ -1384,29 +1389,30 @@ export function createVexcelObliqueLayer(options) {
 					this._routeError = false;
 					this._drawRoute(projected, projectedMarkers);
 					this._notify();
-				} else {
-					this._routeExact = true;
-					this._routeError = false;
-					this._drawRoute(projected, projectedMarkers);
-					this._notify();
 				}
 				if (this._routeHandle === handle) this._routeHandle = null;
-			}, (chunkPixels, start) => {
+			};
+			if (!flat.length) { finish([]); return; }
+			let received = 0;
+			handle = options.transformPoints(frame, flat, "world-2-pixel", finish, (chunkPixels, start) => {
 				if (generation !== this._generation || routeGeneration !== this._routeGeneration ||
 					frame !== this._frame || this._drag || !applyPixels(chunkPixels, start)) return;
 				this._routeProgressive = true;
+				received += chunkPixels.length;
+				this._routeProgress = Math.floor(100 * received / flat.length);
 				if (this._routeProgressFrame == null) {
 					this._routeProgressFrame = L.Util.requestAnimFrame(() => {
 						this._routeProgressFrame = null;
 						if (generation !== this._generation || routeGeneration !== this._routeGeneration ||
 							frame !== this._frame || this._drag) return;
 						// While an edited route is projected, the previous line stays whole.
-						if (this._routeSvg.querySelector(".dw-vex-route-visual:not([data-partial])")) return;
-						this._drawRoute(projected, [], false);
+						if (!this._routeSvg.querySelector(".dw-vex-route-visual:not([data-partial])")) {
+							this._drawRoute(projected, [], false);
+						}
 						this._notify();
 					}, this);
 				}
-			});
+			}, this._map.getCenter());
 			this._routeHandle = handle && !handle.completed ? handle : null;
 		},
 
@@ -1653,6 +1659,7 @@ export function createVexcelObliqueLayer(options) {
 				loaded, pending, error: error || null, frame: this._frame,
 				painted: this.getLoadedTileCount(), zoomOutStopped: this._zoomOutStopped,
 				routeExact: this._routeExact, routeError: this._routeError,
+				routeProgress: this._routeProgress,
 			});
 		},
 	});

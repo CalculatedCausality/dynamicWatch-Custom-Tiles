@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.37.2
+// @version      7.37.3
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -4022,6 +4022,7 @@
         this._routeHandle = null;
         this._routeGeneration = 0;
         this._routeKey = "";
+        this._photoPixels = /* @__PURE__ */ new Map();
         this._routeTimer = null;
         this._routeRetryTimer = null;
         this._routeRetryCount = 0;
@@ -4202,6 +4203,7 @@
       _scheduleRoute() {
         if (!this._map || !this._frame) return;
         if (!this._routeError && this._routeKey === this._currentRouteKey()) return;
+        this._routeProgress = 0;
         this._routeGeneration++;
         if (this._routeHandle && typeof this._routeHandle.abort === "function") {
           this._routeHandle.abort();
@@ -5053,6 +5055,7 @@
           this._routeHandle.abort();
         }
         this._routeHandle = null;
+        this._routeProgress = 0;
         const rawModel = this._readRouteModel();
         this._routeKey = this._currentRouteKey(rawModel);
         const sources = Array.isArray(rawModel && rawModel.paths) ? rawModel.paths.filter((entry) => entry && Array.isArray(entry.points)) : [];
@@ -5081,7 +5084,26 @@
           this._notify();
           return;
         }
-        const flat = [], indices = [];
+        const photo = this._frame.name;
+        const cache = this._photoPixels.get(photo) || /* @__PURE__ */ new Map();
+        this._photoPixels.delete(photo);
+        this._photoPixels.set(photo, cache);
+        if (this._photoPixels.size > 4) this._photoPixels.delete(this._photoPixels.keys().next().value);
+        const flat = [], targets = [], missing = /* @__PURE__ */ new Map();
+        const place = (point, array, index) => {
+          const key = point[0] + "," + point[1];
+          const hit = cache.get(key);
+          if (hit) {
+            array[index] = hit;
+            return;
+          }
+          if (!missing.has(key)) {
+            missing.set(key, flat.length);
+            flat.push(point);
+            targets.push({ key, slots: [] });
+          }
+          targets[missing.get(key)].slots.push({ array, index });
+        };
         const projected = paths.map((entry) => ({
           sourceIndex: entry.sourceIndex,
           points: entry.points.map(() => null)
@@ -5089,26 +5111,16 @@
         const projectedMarkers = markers.map((entry) => ({ entry, point: null }));
         for (let pathIdx = 0; pathIdx < paths.length; pathIdx++) {
           for (let pointIdx = 0; pointIdx < paths[pathIdx].points.length; pointIdx++) {
-            const [lng, lat] = paths[pathIdx].points[pointIdx];
-            flat.push([lng, lat]);
-            indices.push({ pathIdx, pointIdx });
+            place(paths[pathIdx].points[pointIdx], projected[pathIdx].points, pointIdx);
           }
         }
         for (let markerIdx = 0; markerIdx < markers.length; markerIdx++) {
-          const [lng, lat] = markers[markerIdx].point;
-          flat.push([lng, lat]);
-          indices.push({ markerIdx });
+          place(markers[markerIdx].point, projectedMarkers[markerIdx], "point");
         }
         this._routeExact = false;
         this._routeError = false;
         this._routeProgressive = false;
-        this._notify();
-        if (!flat.length) {
-          this._routeExact = true;
-          this._routeError = false;
-          this._notify();
-          return;
-        }
+        if (flat.length) this._notify();
         if (!options.transformPoints) {
           this._routeError = true;
           this._drawRoute([], []);
@@ -5123,15 +5135,16 @@
             const pixel = pixels[i];
             if (!pixel || !isFinite(pixel[0]) || !isFinite(pixel[1])) continue;
             valid = true;
-            const index = indices[start + i];
-            if (!index) continue;
-            if (index.markerIdx != null) projectedMarkers[index.markerIdx].point = pixel;
-            else projected[index.pathIdx].points[index.pointIdx] = pixel;
+            const target = targets[start + i];
+            if (!target) continue;
+            for (const slot of target.slots) slot.array[slot.index] = pixel;
+            cache.set(target.key, pixel);
+            if (cache.size > 4096) cache.delete(cache.keys().next().value);
           }
           return valid;
         };
         let handle = null;
-        handle = options.transformPoints(frame, flat, "world-2-pixel", (pixels, transformStatus) => {
+        const finish = (pixels, transformStatus) => {
           if (generation !== this._generation || routeGeneration !== this._routeGeneration || frame !== this._frame) return;
           if (transformStatus && transformStatus.failedChunks > 0 && transformStatus.successfulChunks === 0) {
             if (this._routeRetryCount < 2) {
@@ -5159,14 +5172,6 @@
           }
           this._routeRetryCount = 0;
           clearTimeout(this._routeRetryTimer);
-          let complete = true;
-          for (let i = 0; i < indices.length; i++) {
-            const pixel = pixels[i];
-            if (!pixel || !isFinite(pixel[0]) || !isFinite(pixel[1])) {
-              complete = false;
-              continue;
-            }
-          }
           applyPixels(pixels, 0);
           this._cancelProgressiveRouteDraw();
           this._routeProgressive = false;
@@ -5176,11 +5181,6 @@
               markers: projectedMarkers,
               exact: true
             };
-          } else if (!complete) {
-            this._routeExact = true;
-            this._routeError = false;
-            this._drawRoute(projected, projectedMarkers);
-            this._notify();
           } else {
             this._routeExact = true;
             this._routeError = false;
@@ -5188,19 +5188,28 @@
             this._notify();
           }
           if (this._routeHandle === handle) this._routeHandle = null;
-        }, (chunkPixels, start) => {
+        };
+        if (!flat.length) {
+          finish([]);
+          return;
+        }
+        let received = 0;
+        handle = options.transformPoints(frame, flat, "world-2-pixel", finish, (chunkPixels, start) => {
           if (generation !== this._generation || routeGeneration !== this._routeGeneration || frame !== this._frame || this._drag || !applyPixels(chunkPixels, start)) return;
           this._routeProgressive = true;
+          received += chunkPixels.length;
+          this._routeProgress = Math.floor(100 * received / flat.length);
           if (this._routeProgressFrame == null) {
             this._routeProgressFrame = L.Util.requestAnimFrame(() => {
               this._routeProgressFrame = null;
               if (generation !== this._generation || routeGeneration !== this._routeGeneration || frame !== this._frame || this._drag) return;
-              if (this._routeSvg.querySelector(".dw-vex-route-visual:not([data-partial])")) return;
-              this._drawRoute(projected, [], false);
+              if (!this._routeSvg.querySelector(".dw-vex-route-visual:not([data-partial])")) {
+                this._drawRoute(projected, [], false);
+              }
               this._notify();
             }, this);
           }
-        });
+        }, this._map.getCenter());
         this._routeHandle = handle && !handle.completed ? handle : null;
       },
       _drawRoute(paths, markers, interactive = true) {
@@ -5446,7 +5455,8 @@
           painted: this.getLoadedTileCount(),
           zoomOutStopped: this._zoomOutStopped,
           routeExact: this._routeExact,
-          routeError: this._routeError
+          routeError: this._routeError,
+          routeProgress: this._routeProgress
         });
       }
     });
@@ -5669,7 +5679,7 @@
   }
   var GROUND_DEM = "vexcel-dtm,public-dtm,flat-dtm";
   var groundDem = "untried";
-  function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress) {
+  function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress, focus) {
     if (typeof operation === "function") {
       cb = operation;
       operation = "pixel-2-world";
@@ -5702,12 +5712,19 @@
       for (let i = 0; i < points.length; i += 100) {
         chunks.push({ start: i, points: points.slice(i, i + 100) });
       }
+      if (focus && chunks.length > 1 && operation === "world-2-pixel") {
+        const scale = Math.cos(focus.lat * Math.PI / 180);
+        for (const chunk of chunks) {
+          chunk.distance = Math.min(...chunk.points.map(([lng, lat]) => ((lng - focus.lng) * scale) ** 2 + (lat - focus.lat) ** 2));
+        }
+        chunks.sort((a, b) => a.distance - b.distance);
+      }
       const result = new Array(points.length);
       let remaining = chunks.length;
       let nextChunk = 0, active = 0;
       let successfulChunks = 0, failedChunks = 0;
-      const maxConcurrent = operation === "world-2-pixel" ? 2 : 4;
       const pump = () => {
+        const maxConcurrent = operation === "world-2-pixel" && groundDem === "untried" ? 2 : 4;
         while (!request.aborted && active < maxConcurrent && nextChunk < chunks.length) {
           const chunk = chunks[nextChunk++];
           active++;
@@ -5932,7 +5949,7 @@
           } else if (status.loaded > 0 && status.routeError) {
             setMsg("The oblique is loaded, but route projection is unavailable.");
           } else if (status.loaded > 0) {
-            setMsg("Projecting the route onto the oblique…");
+            setMsg(status.routeProgress ? `Projecting route… ${status.routeProgress}%` : "Projecting the route onto the oblique…");
           } else if (status.error && status.pending === 0) {
             setMsg("Vexcel could not load this oblique frame.");
           }

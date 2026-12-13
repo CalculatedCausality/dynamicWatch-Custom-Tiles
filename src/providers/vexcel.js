@@ -241,7 +241,7 @@ let groundDem = "untried"; // "untried" | "accepted" | "refused"
 // Transform points through Vexcel's camera model. `pixel-2-world` accepts
 // image pixels and returns [lng,lat]; `world-2-pixel` does the reverse so the
 // route can be drawn in the untouched perspective photograph.
-export function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress) {
+export function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress, focus) {
 	if (typeof operation === "function") { cb = operation; operation = "pixel-2-world"; }
 	operation = operation === "world-2-pixel" ? operation : "pixel-2-world";
 	cb = cb || function () {};
@@ -265,12 +265,24 @@ export function fetchVexcelPixelPoints(frame, points, operation, cb, onProgress)
 		for (let i = 0; i < points.length; i += 100) {
 			chunks.push({ start: i, points: points.slice(i, i + 100) });
 		}
+		// Keep contiguous runs together for progressive drawing. Only change
+		// dispatch order: each response still writes to its original offset.
+		if (focus && chunks.length > 1 && operation === "world-2-pixel") {
+			const scale = Math.cos(focus.lat * Math.PI / 180);
+			for (const chunk of chunks) {
+				chunk.distance = Math.min(...chunk.points.map(([lng, lat]) =>
+					((lng - focus.lng) * scale) ** 2 + (lat - focus.lat) ** 2));
+			}
+			chunks.sort((a, b) => a.distance - b.distance);
+		}
 		const result = new Array(points.length);
 		let remaining = chunks.length;
 		let nextChunk = 0, active = 0;
 		let successfulChunks = 0, failedChunks = 0;
-		const maxConcurrent = operation === "world-2-pixel" ? 2 : 4;
 		const pump = () => {
+			// Limit speculative requests until the service answers the height
+			// option; then use the same four slots as inverse projection.
+			const maxConcurrent = operation === "world-2-pixel" && groundDem === "untried" ? 2 : 4;
 			while (!request.aborted && active < maxConcurrent && nextChunk < chunks.length) {
 				const chunk = chunks[nextChunk++];
 				active++;
@@ -514,7 +526,8 @@ export function createVexcelControl() {
 				else if (status.loaded > 0 && status.routeError) {
 					setMsg("The oblique is loaded, but route projection is unavailable.");
 				} else if (status.loaded > 0) {
-					setMsg("Projecting the route onto the oblique…");
+					setMsg(status.routeProgress ? `Projecting route… ${status.routeProgress}%` :
+						"Projecting the route onto the oblique…");
 				}
 				else if (status.error && status.pending === 0) {
 					setMsg("Vexcel could not load this oblique frame.");
