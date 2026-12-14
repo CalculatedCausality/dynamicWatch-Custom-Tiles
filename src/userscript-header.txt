@@ -18,6 +18,7 @@
 // @connect      qldglobe.information.qld.gov.au
 // @connect      spatial-img.information.qld.gov.au
 // @connect      spatial-gis.information.qld.gov.au
+// @connect      apps.information.qld.gov.au
 // @connect      maps.six.nsw.gov.au
 // @connect      portal.spatial.nsw.gov.au
 // @connect      plan-gis.mapshare.vic.gov.au

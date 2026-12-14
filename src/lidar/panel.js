@@ -7,7 +7,7 @@ export function makePanel(map, settings, actions) {
 	root.innerHTML = `
 		<style>
 			:host { color-scheme:light; }
-			section { box-sizing:border-box;width:min(264px,calc(100vw - 36px));background:#fcfcf8;
+			section { box-sizing:border-box;width:min(298px,calc(100vw - 36px));background:#fcfcf8;
 				color:#233832;border:1px solid #bccbc4;border-radius:12px;box-shadow:0 3px 18px #132a2433;
 				max-width:100%;font:13px/1.4 system-ui,sans-serif;text-align:left;overflow:auto;overscroll-behavior:contain }
 			header,.row,label { display:flex;gap:7px;align-items:center }
@@ -28,7 +28,7 @@ export function makePanel(map, settings, actions) {
 			small { display:block }
 			summary { cursor:pointer }
 			details { margin-top:8px;border-top:1px solid #dce4df;padding-top:6px }
-			#notice { padding:0 10px 8px }
+			#notice { position:sticky;bottom:0;background:#fcfcf8;padding:5px 10px 8px }
 			#notice:empty,[hidden] { display:none!important }
 			#tracks { width:16px;height:16px }
 			#warning { padding:6px;background:#fcf1d9;color:#714309;border-radius:6px }
@@ -48,13 +48,28 @@ export function makePanel(map, settings, actions) {
 					<option value="latest">Service mosaic</option>
 				</select><button id="find" title="Find surveys at the centre of this view">Years here</button></div>
 				<small id="surveyNote"></small>
+				<label>Compare <select id="comparison">
+					<option value="none">Terrain only</option>
+					<option value="difference">Height difference</option>
+					<option value="aerial">Aerial photo</option>
+					<option value="sheet" disabled>Aligned map sheet</option>
+				</select></label>
+				<label id="referenceRow" hidden>Against <select id="reference">
+					<option value="">Choose survey</option>
+				</select></label>
+				<div class="row" id="photoRow" hidden>
+					<select id="aerial" aria-label="Aerial capture"><option value="">Choose photo</option></select>
+					<button id="findPhotos">Find photos</button>
+				</div>
+				<small id="compareNote"></small>
 				<div id="ranges"></div>
 				<label><input id="tracks" type="checkbox">Lost Tracks · possible benches</label>
+				<label id="roadRow" hidden><input id="hideRoads" type="checkbox">Hide near mapped QLD roads</label>
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
 				<small id="hint" hidden>Drag to rotate and tilt · right-drag or two fingers to pan · scroll or pinch to zoom · Esc to exit</small>
 				<button id="retry" hidden>Retry missing tiles</button>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
-					<small>Shading and terrain derived from Queensland DEM Time Series. Includes material © State of Queensland
+					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
 					(Department of Natural Resources and Mines, Manufacturing, and Regional and Rural Development);
 					© Commonwealth of Australia (Geoscience Australia, The Australian Hydrographic Office);
 					© www.deepreef.org ${new Date().getFullYear()}. Survey coverage and resolution vary.
@@ -85,16 +100,42 @@ export function makePanel(map, settings, actions) {
 	el("view").onclick = actions.toggle3d;
 	el("close").onclick = actions.remove;
 	el("find").onclick = actions.listSurveys;
+	el("findPhotos").onclick = actions.listPhotos;
 	el("retry").onclick = actions.retry;
-	if (settings.survey !== "latest") el("survey").add(new Option(settings.surveyLabel, settings.survey));
-	for (const key of ["mode", "survey"]) {
+	function choices(key, list) {
+		const select = el(key), value = settings[key];
+		select.length = 1;
+		for (const item of list) select.add(new Option(item.label, item.id));
+		if (value && value !== "latest" && !list.some(item => item.id === value))
+			select.add(new Option(settings[key + "Label"] || value, value));
+		select.value = value;
+	}
+	function explain() {
+		const { comparison, survey, reference } = settings;
+		el("referenceRow").hidden = comparison !== "difference";
+		el("photoRow").hidden = comparison !== "aerial";
+		el("blend").parentNode.hidden = comparison === "none";
+		el("compareNote").textContent = comparison === "difference"
+			? (survey === "latest" || !reference || survey === reference
+				? "Use Years here and choose two different named surveys."
+				: "Selected ground vs Against: orange higher, blue lower. Colour starts at 25 cm, strongest at 2 m. Survey error can look like change.")
+			: comparison === "sheet" ? "Uses the active sheet’s control points. Check alignment against landmarks."
+			: comparison === "aerial" ? "Find photos at the view centre. Gaps show terrain."
+			: el("comparison").querySelector('[value="sheet"]').disabled ? "Align a Historic Map Sheet in 2D to compare it here." : "";
+	}
+	for (const key of ["survey", "reference", "aerial"]) choices(key, []);
+	for (const key of ["mode", "survey", "comparison", "reference", "aerial"]) {
 		el(key).value = settings[key];
 		el(key).onchange = () => {
-			if (key === "survey") settings.surveyLabel = el(key).selectedOptions[0].textContent;
+			settings[key + "Label"] = el(key).selectedOptions[0].textContent;
 			actions.change(key, el(key).value);
+			explain();
+			if (key === "comparison" && settings.comparison === "aerial" && !settings.aerial) actions.listPhotos();
+			if (key === "comparison" && settings.comparison === "difference" && el("survey").length === 1) actions.listSurveys();
 		};
 	}
 	for (const [key, title, min, max, step, unit] of [
+		["blend", "Blend", 0, 100, 5, "%"],
 		["azimuth", "Light", 0, 360, 5, "°"], ["altitude", "Sun angle", 5, 85, 5, "°"],
 		["exaggeration", "Height", 1, 4, 0.25, "×"], ["opacity", "Opacity", 0, 100, 5, "%"],
 	]) {
@@ -108,12 +149,32 @@ export function makePanel(map, settings, actions) {
 			actions.change(key, value);
 		};
 	}
-	el("warning").hidden = !(el("tracks").checked = settings.tracks);
+	el("hideRoads").checked = settings.hideRoads;
+	el("hideRoads").onchange = () => actions.change("hideRoads", el("hideRoads").checked);
+	el("roadRow").hidden = el("warning").hidden = !(el("tracks").checked = settings.tracks);
 	el("tracks").onchange = () => {
-		el("warning").hidden = !el("tracks").checked;
+		el("roadRow").hidden = el("warning").hidden = !el("tracks").checked;
 		actions.change("tracks", el("tracks").checked);
 	};
 	return {
+		sheet(available) {
+			el("comparison").querySelector('[value="sheet"]').disabled = !available;
+			if (!available && settings.comparison === "sheet") {
+				el("comparison").value = "none";
+				actions.change("comparison", "none");
+			}
+			explain();
+		},
+		photoBusy(busy) {
+			el("findPhotos").disabled = busy;
+			el("findPhotos").textContent = busy ? "Finding…" : "Find photos";
+		},
+		photoError() { el("compareNote").textContent = "Photo lookup failed. Try Find photos again."; },
+		photos(list) {
+			choices("aerial", list);
+			if (!list.length) el("compareNote").textContent = "No photos found at this point.";
+			else explain();
+		},
 		status(text, failed = false) {
 			if (el("notice").textContent !== text) el("notice").textContent = text;
 			el("retry").hidden = !failed;
@@ -130,14 +191,10 @@ export function makePanel(map, settings, actions) {
 			el("find").textContent = busy ? "Finding…" : "Years here";
 		},
 		searchError() { el("surveyNote").textContent = "Could not load survey years. Try again."; },
-		surveys(list, selected) {
-			const select = el("survey");
-			const old = select.selectedOptions[0];
-			select.replaceChildren(new Option("Service mosaic", "latest"));
-			for (const item of list) select.add(new Option(item.label, item.id));
-			if (old && selected !== "latest" && !list.some(item => item.id === selected)) select.add(old);
-			select.value = selected;
-			el("surveyNote").textContent = list.length ? "Survey pinned until changed. Refresh years after panning."
+		surveys(list) {
+			choices("survey", list);
+			choices("reference", list);
+			el("surveyNote").textContent = list.length ? "Named surveys stay pinned. Refresh years after panning."
 				: "No surveys found at this point.";
 		},
 		remove() { map.off("resize", resize); host.remove(); },

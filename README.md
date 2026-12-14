@@ -255,7 +255,15 @@ Turn on **Property → QLD LiDAR** and zoom to level 12 or closer. The **Service
 
 Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity in 2D to compare with the underlying map. **3D terrain** opens a separate WebGL 2 view: drag to rotate and tilt, right-drag or Shift-drag to pan, scroll to zoom. On touchscreens use two fingers to pan and pinch. Press **N** for north, **R** to retry failed tiles, or **Esc** to return to the new location in 2D.
 
-At zoom 17 or closer, **Lost Tracks** highlights possible hillside benches in magenta. It looks for a strip of flatter ground between steeper banks, independent of your route. Natural ledges and modern earthworks can match. Narrow paths, flat terrain and sparse ground returns under trees can hide tracks. Grid spacing is not measurement accuracy. Check other survey years, historical maps and imagery before interpreting a mark. A mark establishes neither a historical track nor a right of access.
+**Compare** works in both views. Move **Blend** back and forth to check the same ground without shifting the camera.
+
+- **Height difference:** use **Years here**, select a named elevation survey, then a different survey under **Against**. Orange means the selected surface is higher, blue lower. Tint starts at 25 cm and saturates at 2 m. Height exaggeration changes the view, not this measurement. Survey offsets, processing and vegetation can mimic earthworks. Areas without reference data retain their ordinary shading.
+- **Aerial photo:** choose a dated orthophoto. **Find photos** refreshes the list at the current centre. The photo stays pinned as you explore. Where a photo is missing the underlying terrain shows through.
+- **Aligned map sheet:** place a scan using **Historic Map Sheets** on the flat map. Adjust its nine points against known landmarks, then choose the sheet in **Compare**. The initial sheet corners are approximate. The 3D view uses the same adjustments. Each sheet needs its own alignment.
+
+At zoom 17 or closer, **Lost Tracks** highlights possible hillside benches in magenta. It looks for a strip of flatter ground between steeper banks, independent of your route. **Hide near mapped QLD roads** suppresses marks within about six metres of state-mapped roads and tracks. If that lookup fails the affected tiles withhold marks until you retry or switch off the filter. Road data can omit tracks or be misaligned.
+
+Natural ledges and modern earthworks can match. Narrow paths, flat terrain and sparse ground returns under trees can hide tracks. Grid spacing is not measurement accuracy. Check other survey years, historical maps and imagery before interpreting a mark. A mark establishes neither a historical track nor a right of access.
 
 Derived from the State of Queensland DEM Time Series (CC BY-NC, non-commercial use, no warranty). See the layer panel for attribution and terms.
 
@@ -374,6 +382,7 @@ bash tests/run.sh --ci   # plain text output
 ### Release notes — 7.38.0
 
 - Explore Queensland ground heights while panning and zooming in 2D or 3D. Select local survey years, adjust lighting and height, and switch between hillshade, local relief and slope.
+- Blend dated aerial photos or an aligned historical sheet over the terrain, compare heights between two surveys, and filter out marks near known roads.
 - Lost Tracks highlights possible hillside benches without needing a planned route. These experimental marks are not verified tracks or access information.
 
 ### Release notes — 7.37.5

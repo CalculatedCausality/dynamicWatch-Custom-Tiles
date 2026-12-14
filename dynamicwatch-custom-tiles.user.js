@@ -18,6 +18,7 @@
 // @connect      qldglobe.information.qld.gov.au
 // @connect      spatial-img.information.qld.gov.au
 // @connect      spatial-gis.information.qld.gov.au
+// @connect      apps.information.qld.gov.au
 // @connect      maps.six.nsw.gov.au
 // @connect      portal.spatial.nsw.gov.au
 // @connect      plan-gis.mapshare.vic.gov.au
@@ -788,7 +789,7 @@
       let lastOid = null;
       let lastAttrs = null;
       let debounce = null;
-      let request2 = null;
+      let request4 = null;
       let moving = false;
       let gen = 0;
       const clearTip = () => {
@@ -798,10 +799,10 @@
       };
       const identify = (latlng) => {
         const myGen = ++gen;
-        gmCancel(request2);
-        request2 = arcgisIdentify(map, latlng, opts, (err, feat) => {
+        gmCancel(request4);
+        request4 = arcgisIdentify(map, latlng, opts, (err, feat) => {
           if (myGen !== gen) return;
-          request2 = null;
+          request4 = null;
           if (err) return;
           if (!feat) {
             clearTip();
@@ -838,8 +839,8 @@
       const onLeave = () => {
         clearTimeout(debounce);
         gen++;
-        gmCancel(request2);
-        request2 = null;
+        gmCancel(request4);
+        request4 = null;
         clearTip();
       };
       const onMoveStart = () => {
@@ -1232,7 +1233,7 @@
         }
         const script = document.createElement("script");
         script.src = `https://api.mapbox.com/mapbox-gl-js/v${CFG.MAPBOX_GL_VERSION}/mapbox-gl.js`;
-        const fail = (message) => {
+        const fail2 = (message) => {
           ensureMapboxLoaded._p = null;
           try {
             script.remove();
@@ -1261,9 +1262,9 @@
               console.warn("[CustomTiles] addProtocol failed:", e.message);
             }
             resolve(win.mapboxgl);
-          } else fail("mapboxgl global missing after load");
+          } else fail2("mapboxgl global missing after load");
         };
-        script.onerror = () => fail("script tag load failed");
+        script.onerror = () => fail2("script tag load failed");
         document.head.appendChild(script);
       });
     }
@@ -2520,7 +2521,7 @@
       const controller = this;
       const origCPtoLL = map.containerPointToLatLng.bind(map);
       const origLPtoLL = map.layerPointToLatLng.bind(map);
-      const project = (sx, sy) => {
+      const project2 = (sx, sy) => {
         const mb = controller._mbMap;
         const canvas = mb.getCanvas?.();
         const w = canvas?.clientWidth || 0;
@@ -2534,7 +2535,7 @@
       map.containerPointToLatLng = function(point) {
         if (controller._active && controller._mbMap) {
           try {
-            const ll = project(point.x, point.y);
+            const ll = project2(point.x, point.y);
             if (ll) return ll;
           } catch (_) {
           }
@@ -2545,7 +2546,7 @@
         if (controller._active && controller._mbMap) {
           try {
             const pp = map._getMapPanePos?.() || L.point(0, 0);
-            const ll = project(point.x + pp.x, point.y + pp.y);
+            const ll = project2(point.x + pp.x, point.y + pp.y);
             if (ll) return ll;
           } catch (_) {
           }
@@ -3467,7 +3468,7 @@
     return lut;
   })();
   var finite = (v2, fallback) => v2 != null && Number.isFinite(+v2) ? +v2 : fallback;
-  function renderTerrain({ heights, width, step }, settings = {}, mesh = false) {
+  function renderTerrain({ heights, width, step }, settings = {}, mesh = false, resources = {}) {
     if (width !== SIZE + 2 * PAD || heights?.length !== width * width || !(step > 0)) {
       throw new RangeError("renderTerrain needs 288x288 heights and a positive step");
     }
@@ -3480,7 +3481,11 @@
     const h = soften(heights, n, step < 0.2 ? 6 : step < 0.35 ? 3 : step < 0.75 ? 1 : 0);
     const relief = mode === "relief" ? localRelief(h, n, Math.min(PAD - 1, Math.max(2, Math.round(10 / step)))) : null;
     const reliefScale = lift / Math.max(1, step / 2);
-    const benches = tracks ? findBenches(h, n, step) : null;
+    const roads = resources?.roads?.data;
+    const photo = resources?.photo?.data;
+    const reference = resources?.reference?.data?.heights;
+    const mix = (settings.blend ?? 65) / 100;
+    const benches = tracks && (!settings.hideRoads || roads) ? findBenches(h, n, step) : null;
     const lights = (relief ? [[0, 0.5], [-60, 0.25], [60, 0.25]] : [[0, 1]]).map(([turn, share2]) => [
       Math.sin(azimuth + turn * RAD) * Math.cos(altitude) * share2,
       -Math.cos(azimuth + turn * RAD) * Math.cos(altitude) * share2,
@@ -3521,7 +3526,20 @@
             blue = tone * (t < 0 ? 1 : 1 - 0.85 * s);
           } else red = green = blue = 255 * light;
         }
-        if (benches && (benches[i] || benches[i - 1] || benches[i + 1] || benches[i - n] || benches[i + n])) {
+        const vertex2 = y * 257 + x;
+        if (photo) {
+          const j = vertex2 * 4, alpha = mix * photo[j + 3] / 255;
+          red += (photo[j] - red) * alpha;
+          green += (photo[j + 1] - green) * alpha;
+          blue += (photo[j + 2] - blue) * alpha;
+        } else if (reference && Number.isFinite(reference[i])) {
+          const difference = heights[i] - reference[i];
+          const strength = mix * Math.min(1, Math.max(0, Math.abs(difference) - 0.25) / 1.75);
+          red += ((difference > 0 ? 245 : 15) - red) * strength;
+          green += (125 - green) * strength;
+          blue += ((difference > 0 ? 20 : 240) - blue) * strength;
+        }
+        if (benches && !roads?.[vertex2] && (benches[i] || benches[i - 1] || benches[i + 1] || benches[i - n] || benches[i + n])) {
           [red, green, blue] = TRACK_COLOUR;
         }
         out[o] = red;
@@ -3659,794 +3677,335 @@ void main() {
     };
   }
 
-  // src/lidar/explorer.js
-  var DETAIL = 17;
-  var clamp = (x, low, high) => Math.max(low, Math.min(x, high));
-  var distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  function openExplorer({ map, source, settings, onClose, onStatus }) {
-    const container = map.getContainer();
-    const canvas = document.createElement("canvas");
-    canvas.className = "dw-lidar-explorer";
-    canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;z-index:1000;touch-action:none;cursor:grab;outline:none";
-    canvas.tabIndex = 0;
-    canvas.setAttribute("aria-label", "LiDAR terrain. Drag to orbit, right-drag or arrow keys to pan, plus or minus to zoom, Escape to return.");
-    const renderer = terrainRenderer(canvas);
-    const camera = map.project(map.getCenter(), DETAIL);
-    const extent = L.bounds(map.project([-9, 137.8], DETAIL), map.project([-29.25, 154], DETAIL));
-    let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
-    let bearing = 0, tilt = Math.PI / 4, centre = null;
-    let raf, idle, moving = false, closed = false, dirty = true;
-    let zoom, tiles = /* @__PURE__ */ new Map(), previous = null;
-    const fingers = /* @__PURE__ */ new Map();
-    const scale = (z) => 2 ** (DETAIL - z);
-    const step = () => 4007501668557849e-8 / (256 * 2 ** DETAIL) * Math.cos(map.unproject(camera, DETAIL).lat * Math.PI / 180);
-    const aspect = () => canvas.height / canvas.width;
-    function dispose(tile) {
-      tile.abort.abort();
-      renderer.release(tile);
-    }
-    function discardPrevious() {
-      previous?.tiles.forEach(dispose);
-      previous = null;
-    }
-    function requestDraw() {
-      if (!closed) raf ?? (raf = requestAnimationFrame(draw));
-    }
-    function request2(tile) {
-      source.load(tile, settings.survey, tile.abort.signal).then((data) => {
-        if (tile.abort.signal.aborted) return;
-        tile.data = data;
-        tile.empty = !data.heights.some(Number.isFinite);
-        tile.repaint = !tile.empty;
-        requestDraw();
-      }).catch(() => {
-        if (!tile.abort.signal.aborted) {
-          tile.error = true;
-          requestDraw();
-        }
-      });
-    }
-    function refresh() {
-      dirty = false;
-      const cos = Math.abs(Math.cos(bearing)), sin = Math.abs(Math.sin(bearing));
-      const height = span * aspect() / Math.cos(tilt);
-      const w = span * cos + height * sin, h = span * sin + height * cos;
-      const width = Math.max(w, h);
-      const ratio = width / (256 * scale(zoom));
-      const z = ratio >= 1.45 && ratio <= 3.65 ? zoom : clamp(DETAIL - Math.ceil(Math.log2(width / 800)), 12, DETAIL);
-      if (zoom !== z) {
-        if ([...tiles.values()].some((t) => t.tint)) {
-          discardPrevious();
-          previous = { tiles, zoom };
-          for (const t of tiles.values()) if (!t.tint) t.abort.abort();
-        } else tiles.forEach(dispose);
-        zoom = z;
-        tiles = /* @__PURE__ */ new Map();
-      }
-      const size = 256 * scale(z), cx = camera.x / size, cy = camera.y / size;
-      const dx = Math.min(2, w / size / 2 + 0.24), dy = Math.min(2, h / size / 2 + 0.24);
-      const next = /* @__PURE__ */ new Map(), queue = [];
-      for (let y = Math.floor(cy - dy); y <= cy + dy; y++) {
-        for (let x = Math.floor(cx - dx); x <= cx + dx; x++) {
-          const key2 = `${x}/${y}`;
-          const tile = tiles.get(key2) || { x, y, z, abort: new AbortController() };
-          if (!tiles.delete(key2)) queue.push(tile);
-          next.set(key2, tile);
-        }
-      }
-      tiles.forEach(dispose);
-      tiles = next;
-      const dist = (t) => Math.hypot(t.x + 0.5 - cx, t.y + 0.5 - cy);
-      queue.sort((a, b) => dist(a) - dist(b)).forEach(request2);
-    }
-    function centreSample(set, level) {
-      const x = camera.x / scale(level), y = camera.y / scale(level);
-      const tile = set.get(`${Math.floor(x / 256)}/${Math.floor(y / 256)}`);
-      if (!tile?.tint) return null;
-      const { heights, width } = tile.data;
-      const value = heights[(16 + Math.round(y % 256)) * width + 16 + Math.round(x % 256)];
-      return Number.isFinite(value) ? value : null;
-    }
-    function draw() {
-      raf = null;
-      if (closed) return;
-      if (dirty) refresh();
-      const start = performance.now();
-      let pending = 0, failed = 0, ready = 0;
-      for (const tile of tiles.values()) {
-        if (tile.repaint && performance.now() - start < 10) {
-          tile.repaint = false;
-          renderer.upload(tile, renderTerrain(tile.data, settings, true));
-        }
-        if (tile.repaint) requestDraw();
-        if (tile.error) failed++;
-        else if (tile.tint) ready++;
-        else if (!tile.empty) pending++;
-      }
-      if (!pending) discardPrevious();
-      const active = previous ?? { tiles, zoom };
-      const unit = step(), factor = scale(active.zoom);
-      const h = centreSample(active.tiles, active.zoom);
-      if (h != null) centre = h;
-      else if (centre == null) {
-        for (const t of active.tiles.values()) if (t.tint) {
-          centre = t.data.heights.find(Number.isFinite);
-          break;
-        }
-      }
-      renderer.draw(active.tiles.values(), {
-        x: camera.x / factor,
-        y: camera.y / factor,
-        step: unit * factor,
-        span: span * unit,
-        bearing,
-        tilt,
-        centre: centre ?? 0,
-        lift: settings.exaggeration,
-        moving
-      });
-      const metres = Math.round(span * unit);
-      const info = `${metres >= 1e3 ? (metres / 1e3).toFixed(1) + " km" : metres + " m"} across · ${Math.round((bearing * 180 / Math.PI % 360 + 360) % 360)}°`;
-      const state = pending ? `Loading ${pending} tiles` : failed ? `${failed} failed · R to retry` : !ready ? "No heights for this area" : settings.tracks && zoom < DETAIL ? "Zoom in for benches" : h == null ? "No centre height" : `Centre ${h.toFixed(1)} m`;
-      onStatus(`${info} · ${state}`);
-    }
-    function changed() {
-      moving = dirty = true;
-      clearTimeout(idle);
-      idle = setTimeout(() => {
-        moving = false;
-        requestDraw();
-      }, 160);
-      requestDraw();
-    }
-    function pan(dx, dy) {
-      const metresPerScreenPixel = span / canvas.clientWidth;
-      const x = dx * metresPerScreenPixel, y = dy * metresPerScreenPixel / Math.cos(tilt);
-      camera.x = clamp(camera.x - x * Math.cos(bearing) + y * Math.sin(bearing), extent.min.x, extent.max.x);
-      camera.y = clamp(camera.y - x * Math.sin(bearing) - y * Math.cos(bearing), extent.min.y, extent.max.y);
-    }
-    function magnify(ratio) {
-      span = clamp(span * ratio, 40, 16384);
-    }
-    function resize() {
-      const ratio = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.max(1, Math.round(canvas.clientWidth * ratio));
-      canvas.height = Math.max(1, Math.round(canvas.clientHeight * ratio));
-      dirty = true;
-      requestDraw();
-    }
-    function key(event) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
+  // src/lidar/aerial.js
+  var SIZE2 = 257;
+  var CONCURRENCY2 = 4;
+  var abortError2 = () => Object.assign(new Error("Aerial request cancelled"), { name: "AbortError" });
+  var _active2 = 0;
+  var _waiting2 = [];
+  function pump2() {
+    while (_active2 < CONCURRENCY2 && _waiting2.length) _waiting2.shift()();
+  }
+  function request2(path, query, responseType, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(abortError2());
         return;
       }
-      if (event.target !== canvas) return;
-      switch (event.key) {
-        case "ArrowUp":
-          pan(0, 50);
-          break;
-        case "ArrowDown":
-          pan(0, -50);
-          break;
-        case "ArrowLeft":
-          pan(50, 0);
-          break;
-        case "ArrowRight":
-          pan(-50, 0);
-          break;
-        case "+":
-        case "=":
-          magnify(0.75);
-          break;
-        case "-":
-          magnify(1.33);
-          break;
-        case "n":
-        case "N":
-          bearing = 0;
-          break;
-        case "r":
-        case "R":
-          for (const t of tiles.values()) if (t.error) {
-            t.error = false;
-            request2(t);
-          }
-          break;
-        default:
-          return;
-      }
-      event.preventDefault();
-      changed();
-    }
-    canvas.onpointerdown = (e) => {
-      canvas.focus({ preventScroll: true });
-      canvas.setPointerCapture(e.pointerId);
-      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      canvas.style.cursor = "grabbing";
-    };
-    canvas.onpointermove = (e) => {
-      const old = fingers.get(e.pointerId);
-      if (!old) return;
-      const next = { x: e.clientX, y: e.clientY };
-      const dx = next.x - old.x, dy = next.y - old.y;
-      fingers.set(e.pointerId, next);
-      if (fingers.size === 2) {
-        const other = [...fingers.values()].find((p) => p !== next);
-        pan(dx / 2, dy / 2);
-        magnify(Math.max(1, distance(old, other)) / Math.max(1, distance(next, other)));
-      } else if (e.buttons & 6 || e.shiftKey) pan(dx, dy);
-      else {
-        bearing -= dx * 7e-3;
-        tilt = clamp(tilt + dy * 5e-3, 0, 1.12);
-      }
-      changed();
-    };
-    canvas.onlostpointercapture = canvas.onpointercancel = canvas.onpointerup = (e) => {
-      fingers.delete(e.pointerId);
-      if (!fingers.size) canvas.style.cursor = "grab";
-    };
-    canvas.onwheel = (e) => {
-      e.preventDefault();
-      magnify(Math.exp(clamp(e.deltaY * (e.deltaMode ? 0.04 : 15e-4), -1, 1)));
-      changed();
-    };
-    canvas.oncontextmenu = (e) => e.preventDefault();
-    for (const type of [
-      "click",
-      "dblclick",
-      "mousedown",
-      "pointerdown",
-      "pointermove",
-      "touchstart",
-      "touchmove",
-      "touchend",
-      "contextmenu",
-      "wheel",
-      "keydown"
-    ]) canvas.addEventListener(type, (e) => e.stopPropagation());
-    canvas.onwebglcontextlost = () => {
-      if (!closed) onClose();
-    };
-    document.addEventListener("keydown", key, true);
-    container.appendChild(canvas);
-    canvas.focus({ preventScroll: true });
-    map.on("resize", resize);
-    resize();
-    return {
-      getCenter: () => map.unproject(camera, DETAIL),
-      update(next) {
-        if (next.survey !== settings.survey) {
-          discardPrevious();
-          tiles.forEach(dispose);
-          tiles.clear();
-          centre = null;
-          dirty = true;
-        } else {
-          for (const tile of tiles.values()) if (tile.tint) tile.repaint = true;
+      let handle, running = false, settled = false;
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        if (running) _active2--;
+        fn(value);
+        pump2();
+      };
+      const onAbort = () => {
+        const at = _waiting2.indexOf(start);
+        if (at >= 0) _waiting2.splice(at, 1);
+        gmCancel(handle);
+        settle(reject, abortError2());
+      };
+      const start = () => {
+        running = true;
+        _active2++;
+        try {
+          handle = gmGet(
+            CFG.QLD_HIST_SERVICE + path + "?" + new URLSearchParams(query),
+            { responseType, timeout: 45e3 },
+            (err, r) => {
+              if (err) settle(reject, new Error("Queensland aerials: " + err.message));
+              else if (r.status !== 200) settle(reject, new Error("Queensland aerials: HTTP " + r.status));
+              else settle(resolve, r);
+            }
+          );
+        } catch (error) {
+          settle(reject, error);
         }
-        settings = next;
-        requestDraw();
-      },
-      destroy(recentre = true) {
-        if (closed) return;
-        closed = true;
-        cancelAnimationFrame(raf);
-        clearTimeout(idle);
-        document.removeEventListener("keydown", key, true);
-        map.off("resize", resize);
-        tiles.forEach(dispose);
-        discardPrevious();
-        renderer.destroy();
-        canvas.remove();
-        if (recentre && map._loaded) map.setView(
-          map.unproject(camera, DETAIL),
-          clamp(Math.round(DETAIL + Math.log2(440 / span)), 12, 20),
-          { animate: false }
-        );
-      }
-    };
+      };
+      signal?.addEventListener("abort", onAbort);
+      _waiting2.push(start);
+      pump2();
+    });
+  }
+  function parseJson2(text) {
+    const data = JSON.parse(text);
+    if (data.error) throw new Error("Queensland aerials: " + (data.error.message || "service error"));
+    return data;
+  }
+  function aerialLabel(name, year) {
+    const label = name.replace(/_(SISP|LGA|Urban|PeriUrban|Historical|RHAP)(?=_|$)/g, "").replace(/(cm)_\d{4}$/, "$1").replace(/(\d)p(\d+cm)/, "$1.$2").replace(/(\d)cm(?=_|$)/, "$1 cm").replace(/_/g, " ").trim();
+    return year && !label.includes(String(year)) ? label + " " + year : label;
+  }
+  async function aerialsAt(lat, lng, signal) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new RangeError("Invalid aerial position");
+    const { responseText } = await request2("/query", {
+      where: "category=1",
+      geometry: JSON.stringify({ x: lng, y: lat }),
+      geometryType: "esriGeometryPoint",
+      inSR: "4326",
+      spatialRel: "esriSpatialRelIntersects",
+      // without it the service ignores the point
+      outFields: "name,year,capturestart,zorder",
+      returnGeometry: "false",
+      f: "json"
+    }, void 0, signal);
+    const data = parseJson2(responseText);
+    if (!Array.isArray(data.features)) throw new Error("Queensland aerials: unexpected project list");
+    const projects = /* @__PURE__ */ new Map();
+    for (const { attributes: a } of data.features) if (a.name && !projects.has(a.name)) projects.set(a.name, a);
+    const taken = (a) => a.capturestart ?? Date.UTC(a.year || 0, 0);
+    return [...projects.values()].sort((a, b) => taken(b) - taken(a) || (a.zorder || 0) - (b.zorder || 0)).map((a) => ({ id: a.name, label: aerialLabel(a.name, a.year) }));
+  }
+  async function decode(buffer) {
+    const bytes = new Uint8Array(buffer || 0);
+    if (bytes[0] === 123) parseJson2(new TextDecoder().decode(bytes));
+    if (bytes[0] !== 137 || bytes[1] !== 80) throw new Error("Queensland aerials: no image returned");
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    try {
+      if (bitmap.width !== SIZE2 || bitmap.height !== SIZE2) throw new Error("Queensland aerials: wrong image size");
+      const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(SIZE2, SIZE2) : Object.assign(document.createElement("canvas"), { width: SIZE2, height: SIZE2 });
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(bitmap, 0, 0);
+      return ctx.getImageData(0, 0, SIZE2, SIZE2).data;
+    } finally {
+      bitmap.close();
+    }
+  }
+  async function loadAerial(tile, id, signal) {
+    if (!id || typeof id !== "string") throw new RangeError("Invalid aerial project");
+    const frame = terrainTileFrame(tile);
+    const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
+    const { response } = await request2("/exportImage", {
+      bbox: [west, north - SIZE2 * frame.cell, west + SIZE2 * frame.cell, north].join(","),
+      bboxSR: "3857",
+      imageSR: "3857",
+      size: SIZE2 + "," + SIZE2,
+      // Lossless: separately compressed JPEGs would differ along shared edges.
+      format: "png32",
+      interpolation: "RSP_BilinearInterpolation",
+      mosaicRule: JSON.stringify({
+        mosaicMethod: "esriMosaicAttribute",
+        sortField: "ZOrder",
+        sortValue: 0,
+        ascending: true,
+        where: "name='" + id.replace(/'/g, "''") + "'"
+      }),
+      f: "image"
+    }, "arraybuffer", signal);
+    const rgba = await decode(response);
+    if (signal?.aborted) throw abortError2();
+    return rgba;
   }
 
-  // src/lidar/panel.js
-  function makePanel(map, settings, actions) {
-    const host = document.createElement("div");
-    host.className = "dw-lidar-panel leaflet-control";
-    host.style.cssText = "position:absolute;right:10px;bottom:28px;z-index:1002;pointer-events:auto;margin:0";
-    const root = host.attachShadow({ mode: "open" });
-    root.innerHTML = `
-		<style>
-			:host { color-scheme:light; }
-			section { box-sizing:border-box;width:min(264px,calc(100vw - 36px));background:#fcfcf8;
-				color:#233832;border:1px solid #bccbc4;border-radius:12px;box-shadow:0 3px 18px #132a2433;
-				max-width:100%;font:13px/1.4 system-ui,sans-serif;text-align:left;overflow:auto;overscroll-behavior:contain }
-			header,.row,label { display:flex;gap:7px;align-items:center }
-			header { position:sticky;top:0;background:#fcfcf8;padding:7px 10px;z-index:1 }
-			button,select { font:inherit;color:inherit;background:white;border:1px solid #c6d2cb;
-				border-radius:7px;padding:6px 8px;min-width:0;cursor:pointer }
-			button:hover { background:#e2efe8 }
-			button:disabled { opacity:.55;cursor:default }
-			#fold { flex:1;text-align:left;font-size:13px;font-weight:650;background:none;border:none;padding-inline:0 }
-			#view { background:#115e50;color:white;font-weight:600 }
-			#body { padding:0 10px 8px }
-			label,.row { margin:7px 0 }
-			label span { width:64px }
-			select,input[type=range] { flex:1;min-width:0 }
-			input { accent-color:#116858;margin:0;cursor:pointer }
-			output { width:40px;text-align:right;font-variant-numeric:tabular-nums }
-			#notice,small,summary { font-size:11.5px;color:#48615a }
-			small { display:block }
-			summary { cursor:pointer }
-			details { margin-top:8px;border-top:1px solid #dce4df;padding-top:6px }
-			#notice { padding:0 10px 8px }
-			#notice:empty,[hidden] { display:none!important }
-			#tracks { width:16px;height:16px }
-			#warning { padding:6px;background:#fcf1d9;color:#714309;border-radius:6px }
-		</style>
-		<section aria-label="Queensland LiDAR">
-			<header>
-				<button id="fold" aria-expanded="true" aria-controls="body">▾ QLD LiDAR</button>
-				<button id="view">3D terrain</button>
-				<button id="close" aria-label="Remove LiDAR layer" title="Remove LiDAR layer">×</button>
-			</header>
-			<div id="body">
-				<label>Surface <select id="mode">
-					<option value="shade">Hillshade</option><option value="relief">Local relief</option>
-					<option value="slope">Slope</option>
-				</select></label>
-				<div class="row"><select aria-label="Elevation survey" id="survey">
-					<option value="latest">Service mosaic</option>
-				</select><button id="find" title="Find surveys at the centre of this view">Years here</button></div>
-				<small id="surveyNote"></small>
-				<div id="ranges"></div>
-				<label><input id="tracks" type="checkbox">Lost Tracks · possible benches</label>
-				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
-				<small id="hint" hidden>Drag to rotate and tilt · right-drag or two fingers to pan · scroll or pinch to zoom · Esc to exit</small>
-				<button id="retry" hidden>Retry missing tiles</button>
-				<details><summary>© State of Queensland · CC BY-NC</summary>
-					<small>Shading and terrain derived from Queensland DEM Time Series. Includes material © State of Queensland
-					(Department of Natural Resources and Mines, Manufacturing, and Regional and Rural Development);
-					© Commonwealth of Australia (Geoscience Australia, The Australian Hydrographic Office);
-					© www.deepreef.org ${(/* @__PURE__ */ new Date()).getFullYear()}. Survey coverage and resolution vary.
-					In consideration of the State of Queensland permitting use of this data you acknowledge and agree
-					that the State gives no warranty in relation to the data (including accuracy, reliability, completeness,
-					currency or suitability) and accepts no liability (including without limitation, liability in negligence)
-					for any loss, damage or costs (including consequential damage) relating to any use of the data.</small>
-				</details>
-			</div>
-			<div id="notice" role="status"></div>
-		</section>`;
-    const el = (id) => root.getElementById(id);
-    for (const name of ["pointerdown", "mousedown", "dblclick", "click", "wheel", "touchstart", "contextmenu", "keydown"]) {
-      host.addEventListener(name, (e) => e.stopPropagation());
-    }
-    const resize = () => {
-      root.querySelector("section").style.maxHeight = Math.max(90, map.getSize().y - 50) + "px";
-      host.style.maxWidth = Math.max(140, map.getSize().x - 20) + "px";
-    };
-    map.getContainer().appendChild(host);
-    map.on("resize", resize);
-    resize();
-    el("fold").onclick = () => {
-      const folded = el("body").hidden = !el("body").hidden;
-      el("fold").textContent = `${folded ? "▸" : "▾"} QLD LiDAR`;
-      el("fold").setAttribute("aria-expanded", String(!folded));
-    };
-    el("view").onclick = actions.toggle3d;
-    el("close").onclick = actions.remove;
-    el("find").onclick = actions.listSurveys;
-    el("retry").onclick = actions.retry;
-    if (settings.survey !== "latest") el("survey").add(new Option(settings.surveyLabel, settings.survey));
-    for (const key of ["mode", "survey"]) {
-      el(key).value = settings[key];
-      el(key).onchange = () => {
-        if (key === "survey") settings.surveyLabel = el(key).selectedOptions[0].textContent;
-        actions.change(key, el(key).value);
-      };
-    }
-    for (const [key, title, min, max, step, unit] of [
-      ["azimuth", "Light", 0, 360, 5, "°"],
-      ["altitude", "Sun angle", 5, 85, 5, "°"],
-      ["exaggeration", "Height", 1, 4, 0.25, "×"],
-      ["opacity", "Opacity", 0, 100, 5, "%"]
-    ]) {
-      const label = document.createElement("label");
-      label.innerHTML = `<span>${title}</span><input id="${key}" type="range" min="${min}" max="${max}"
-			step="${step}" value="${settings[key]}"><output>${settings[key]}${unit}</output>`;
-      el("ranges").appendChild(label);
-      el(key).oninput = () => {
-        const value = Number(el(key).value);
-        label.querySelector("output").value = `${value}${unit}`;
-        actions.change(key, value);
-      };
-    }
-    el("warning").hidden = !(el("tracks").checked = settings.tracks);
-    el("tracks").onchange = () => {
-      el("warning").hidden = !el("tracks").checked;
-      actions.change("tracks", el("tracks").checked);
-    };
-    return {
-      status(text, failed = false) {
-        if (el("notice").textContent !== text) el("notice").textContent = text;
-        el("retry").hidden = !failed;
-      },
-      block(hidden) {
-        el("view").disabled = hidden;
-      },
-      set3d(active) {
-        el("view").textContent = active ? "Back to 2D" : "3D terrain";
-        el("opacity").parentNode.hidden = active;
-        el("hint").hidden = !active;
-        el("retry").hidden = true;
-      },
-      searching(busy) {
-        el("find").disabled = busy;
-        el("find").textContent = busy ? "Finding…" : "Years here";
-      },
-      searchError() {
-        el("surveyNote").textContent = "Could not load survey years. Try again.";
-      },
-      surveys(list, selected) {
-        const select = el("survey");
-        const old = select.selectedOptions[0];
-        select.replaceChildren(new Option("Service mosaic", "latest"));
-        for (const item of list) select.add(new Option(item.label, item.id));
-        if (old && selected !== "latest" && !list.some((item) => item.id === selected)) select.add(old);
-        select.value = selected;
-        el("surveyNote").textContent = list.length ? "Survey pinned until changed. Refresh years after panning." : "No surveys found at this point.";
-      },
-      remove() {
-        map.off("resize", resize);
-        host.remove();
-      }
-    };
+  // src/lidar/roads.js
+  var URL_BASE = CFG.QLD_TRACKS_SERVICE + "/" + CFG.QLD_TRACKS_LAYER_ID + "/query";
+  var WHERE = "(class IS NULL OR class <> 'Ferry') AND (op_status_ind IS NULL OR op_status_ind <> 'Proposed')";
+  var WORLD2 = 20037508342789244e-9;
+  var SIZE3 = 257;
+  var REACH = 6;
+  var BLOCK_ZOOM = 15;
+  var PAGE = 2e3;
+  var MAX_PAGES = 5;
+  var CACHE_MAX2 = 64;
+  var CONCURRENCY3 = 2;
+  var abortError3 = () => {
+    const error = new Error("Road request cancelled");
+    error.name = "AbortError";
+    return error;
+  };
+  var fail = (reason) => new Error("Queensland roads: " + reason);
+  var _active3 = 0;
+  var _waiting3 = [];
+  function pump3() {
+    while (_active3 < CONCURRENCY3 && _waiting3.length) _waiting3.shift()();
   }
-
-  // src/lidar/layer.js
-  var LidarProvider = class {
-    create() {
-      const settings = {
-        survey: "latest",
-        azimuth: 315,
-        altitude: 35,
-        exaggeration: 1,
-        mode: "shade",
-        tracks: false,
-        opacity: 100
+  function request3(query, signal) {
+    return new Promise((resolve, reject) => {
+      let handle = null, running = false, settled = false;
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        if (running) _active3--;
+        fn(value);
+        pump3();
       };
-      const source = createTerrainSource();
-      const bounds = L.latLngBounds([-29.25, 137.8], [-9, 154]);
-      const tiles = /* @__PURE__ */ new Map();
-      let explorer, panel, lookup, observer, paintFrame, map;
-      const pending = /* @__PURE__ */ new Set();
-      function status() {
-        if (!map || explorer) return;
-        const waiting = [...tiles.values()].filter((t) => !t.data && !t.error).length;
-        const failed = [...tiles.values()].some((t) => t.error);
-        const visible = [...tiles.values()].filter((t) => t.covered);
-        let text = "";
-        if (blocked()) text = "Return to the flat map to explore LiDAR.";
-        else if (!bounds.intersects(map.getBounds())) text = "Outside Queensland coverage.";
-        else if (map.getZoom() < 12) text = "Zoom in to level 12 to load terrain.";
-        else if (waiting) text = `Loading terrain · ${waiting} tiles left`;
-        else if (failed) text = "Some tiles failed. Retry or choose another survey.";
-        else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
-        else if (settings.tracks && map.getZoom() < 17) text = "Zoom in to level 17 for possible benches.";
-        else if (visible.length) text = `Grid spacing ≈ ${visible[0].data.step.toFixed(1)} m`;
-        panel.status(text, failed);
+      const onAbort = () => {
+        const at = _waiting3.indexOf(start);
+        if (at >= 0) _waiting3.splice(at, 1);
+        gmCancel(handle);
+        settle(reject, abortError3());
+      };
+      const start = () => {
+        running = true;
+        _active3++;
+        try {
+          handle = gmGet(URL_BASE + "?" + new URLSearchParams(query), { timeout: 3e4 }, (err, r) => {
+            try {
+              if (err) throw fail(err.message);
+              if (r.status !== 200) throw fail("HTTP " + r.status);
+              settle(resolve, parsePage(r.responseText));
+            } catch (error) {
+              settle(reject, error);
+            }
+          });
+        } catch (error) {
+          settle(reject, error);
+        }
+      };
+      if (signal.aborted) {
+        settled = true;
+        reject(abortError3());
+        return;
       }
-      function paint() {
-        paintFrame = null;
-        const start = performance.now();
-        for (const canvas of pending) {
-          pending.delete(canvas);
-          const tile = tiles.get(canvas);
-          if (!tile?.data) continue;
-          try {
-            const rgba = renderTerrain(tile.data, settings);
-            canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
-            tile.covered = rgba.some((v2, i) => i % 4 === 3 && v2);
-            tile.done?.(null, canvas);
-          } catch (err) {
-            tile.error = true;
-            tile.done?.(err, canvas);
+      signal.addEventListener("abort", onAbort);
+      _waiting3.push(start);
+      pump3();
+    });
+  }
+  function parsePage(text) {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      throw fail("unreadable response");
+    }
+    if (data?.error) throw fail(data.error.message || "service error");
+    if (!Array.isArray(data?.features)) throw fail("unexpected response");
+    const sr = data.spatialReference;
+    if (data.features.length && sr?.latestWkid !== 3857 && sr?.wkid !== 3857 && sr?.wkid !== 102100) {
+      throw fail("unexpected projection");
+    }
+    return data;
+  }
+  var latitudeAt = (y) => Math.atan(Math.sinh(y / WORLD2 * Math.PI));
+  async function fetchBlock({ x, y, z }, signal) {
+    const span = 2 * WORLD2 / 2 ** z;
+    const west = -WORLD2 + x * span, north = WORLD2 - y * span;
+    const stretch = 1 / Math.cos(Math.max(Math.abs(latitudeAt(north)), Math.abs(latitudeAt(north - span))));
+    const pad = REACH * stretch + 1;
+    const box = [west - pad, north - span - pad, west + span + pad, north + pad];
+    const segments = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const data = await request3({
+        where: WHERE,
+        geometry: box.join(","),
+        geometryType: "esriGeometryEnvelope",
+        inSR: "3857",
+        outSR: "3857",
+        spatialRel: "esriSpatialRelIntersects",
+        outFields: "objectid",
+        orderByFields: "objectid",
+        returnGeometry: "true",
+        geometryPrecision: "2",
+        resultOffset: String(page * PAGE),
+        resultRecordCount: String(PAGE),
+        f: "json"
+      }, signal);
+      for (const feature of data.features) {
+        const paths = feature?.geometry?.paths;
+        if (!Array.isArray(paths)) throw fail("road without a line");
+        for (const path of paths) {
+          if (!Array.isArray(path) || !path.every((p) => Number.isFinite(p?.[0]) && Number.isFinite(p[1]))) {
+            throw fail("damaged road line");
           }
-          tile.done = null;
-          if (performance.now() - start >= 9) break;
-        }
-        if (pending.size) paintFrame = requestAnimationFrame(paint);
-        status();
-      }
-      function enqueue(canvas) {
-        pending.add(canvas);
-        paintFrame ?? (paintFrame = requestAnimationFrame(paint));
-      }
-      function forget(canvas) {
-        tiles.get(canvas)?.abort.abort();
-        tiles.delete(canvas);
-        pending.delete(canvas);
-      }
-      const Grid = L.GridLayer.extend({
-        createTile(coords, done) {
-          const canvas = document.createElement("canvas");
-          canvas.width = canvas.height = 256;
-          const tile = { abort: new AbortController(), done };
-          tiles.set(canvas, tile);
-          source.load(coords, settings.survey, tile.abort.signal).then((data) => {
-            if (tile.abort.signal.aborted) return;
-            tile.data = data;
-            enqueue(canvas);
-          }).catch((err) => {
-            if (tile.abort.signal.aborted) return;
-            tile.error = true;
-            done(err, canvas);
-            status();
-          });
-          return canvas;
-        }
-      });
-      const grid = new Grid({
-        bounds,
-        noWrap: true,
-        minZoom: 12,
-        maxNativeZoom: 17,
-        updateWhenIdle: true,
-        updateWhenZooming: false,
-        keepBuffer: 1,
-        className: "dw-lidar-grid",
-        zIndex: 2
-      });
-      grid.on("tileunload", (e) => forget(e.tile));
-      grid.on("loading load", status);
-      function blocked() {
-        const classes = map.getContainer().classList;
-        return classes.contains("dw-3d-active") || classes.contains("dw-vex-perspective-active");
-      }
-      function sync() {
-        if (!map) return;
-        const hidden = blocked();
-        if (hidden && explorer) return close3d();
-        panel.block(hidden);
-        if (hidden || explorer) grid.remove();
-        else if (!map.hasLayer(grid)) grid.addTo(map);
-        status();
-      }
-      function close3d() {
-        const old = explorer;
-        explorer = null;
-        old?.destroy(!blocked());
-        panel.set3d(false);
-        sync();
-      }
-      function toggle3d() {
-        if (explorer) return close3d();
-        if (blocked()) return;
-        if (!bounds.contains(map.getCenter())) return panel.status("Centre the map in Queensland first.");
-        grid.remove();
-        try {
-          panel.set3d(true);
-          explorer = openExplorer({
-            map,
-            source,
-            settings: { ...settings },
-            onClose: close3d,
-            onStatus: (text) => panel?.status(text)
-          });
-        } catch (err) {
-          close3d();
-          panel.status(`3D unavailable: ${err.message}`);
+          for (let i = 1; i < path.length; i++) {
+            const [ax, ay] = path[i - 1], [bx, by] = path[i];
+            if (Math.max(ax, bx) >= box[0] && Math.min(ax, bx) <= box[2] && Math.max(ay, by) >= box[1] && Math.min(ay, by) <= box[3]) segments.push(ax, ay, bx, by);
+          }
         }
       }
-      function change(key, value) {
-        settings[key] = value;
-        if (key === "opacity") grid.setOpacity(value / 100);
-        else if (explorer) explorer.update({ ...settings });
-        else if (key === "survey") grid.redraw();
-        else for (const [canvas, tile] of tiles) if (tile.data) enqueue(canvas);
-      }
-      async function listSurveys() {
-        lookup?.abort();
-        lookup = new AbortController();
-        const { signal } = lookup;
-        const centre = explorer?.getCenter() ?? map.getCenter();
-        panel.searching(true);
-        try {
-          const found = await surveysAt(centre.lat, centre.lng, signal);
-          if (!signal.aborted) panel.surveys(found, settings.survey);
-        } catch (_) {
-          if (!signal.aborted) panel.searchError();
-        } finally {
-          if (!signal.aborted) panel.searching(false);
-        }
-      }
-      const Layer = L.Layer.extend({
-        onAdd(m) {
-          map = m;
-          panel = makePanel(map, settings, {
-            change,
-            toggle3d,
-            listSurveys,
-            retry: () => grid.redraw(),
-            remove: () => this.remove()
-          });
-          observer = new MutationObserver(sync);
-          observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
-          map.on("moveend", status);
-          sync();
-        },
-        onRemove(m) {
-          observer.disconnect();
-          m.off("moveend", status);
-          lookup?.abort();
-          map = null;
-          explorer?.destroy(false);
-          explorer = null;
-          grid.remove();
-          for (const canvas of tiles.keys()) forget(canvas);
-          cancelAnimationFrame(paintFrame);
-          paintFrame = null;
-          panel.remove();
-          panel = null;
-          source.clear();
-        }
-      });
-      return new Layer();
+      if (!data.exceededTransferLimit) return new Float64Array(segments);
+      if (data.features.length !== PAGE) throw fail("incomplete response");
     }
-  };
-
-  // src/ui/layer-manager-ui.js
-  var LayerManagerUI = class {
-    constructor(ctrl) {
-      this._ctrl = ctrl;
+    throw fail("too many roads for one tile");
+  }
+  var _blocks = /* @__PURE__ */ new Map();
+  var _jobs = /* @__PURE__ */ new Map();
+  function loadBlock(block, signal) {
+    const key = block.z + "/" + block.x + "/" + block.y;
+    const hit = _blocks.get(key);
+    if (hit) {
+      _blocks.delete(key);
+      _blocks.set(key, hit);
+      return Promise.resolve(hit);
     }
-    // -- Archive persistence ------------------------------------------
-    getArchived() {
-      try {
-        return new Set(
-          JSON.parse(localStorage.getItem(CFG.ARCHIVE_KEY) || "[]")
-        );
-      } catch (e) {
-        return /* @__PURE__ */ new Set();
-      }
-    }
-    saveArchived(set) {
-      localStorage.setItem(CFG.ARCHIVE_KEY, JSON.stringify([...set]));
-    }
-    toggleArchived(name, archive) {
-      const set = this.getArchived();
-      archive ? set.add(name) : set.delete(name);
-      this.saveArchived(set);
-    }
-    // -- Leaflet control helpers --------------------------------------
-    _getBaseLayers() {
-      return this._ctrl._layers.filter((l) => !l.overlay);
-    }
-    _getActiveLayerName() {
-      const m = this._ctrl._map;
-      if (!m) return null;
-      for (const item of this._getBaseLayers()) {
-        if (m.hasLayer(item.layer)) return item.name;
-      }
-      return null;
-    }
-    _getLabelForName(name) {
-      const container = this._ctrl.getContainer();
-      if (!container) return null;
-      const base = container.querySelector(".leaflet-control-layers-base");
-      if (!base) return null;
-      for (const label of base.querySelectorAll("label")) {
-        if (!label.querySelector("input[type=radio]")) continue;
-        if (label.dataset.dwName === name) return label;
-        const span = label.querySelector("span");
-        if (span && span.textContent.trim() === name) return label;
-      }
-      return null;
-    }
-    applyArchived() {
-      const archived = this.getArchived();
-      for (const item of this._getBaseLayers()) {
-        const label = this._getLabelForName(item.name);
-        if (label) label.style.display = archived.has(item.name) ? "none" : "";
-      }
-      const container = this._ctrl.getContainer();
-      if (!container) return;
-      const base = container.querySelector(".leaflet-control-layers-base");
-      if (!base) return;
-      for (const grp of base.querySelectorAll(".dw-layer-group")) {
-        const all = [...grp.querySelectorAll("label")];
-        grp.style.display = all.length && all.every((l) => l.style.display === "none") ? "none" : "";
-      }
-    }
-    // -- Manage-layers button and panel -------------------------------
-    addManageButton() {
-      const container = this._ctrl.getContainer();
-      if (!container) return;
-      const base = container.querySelector(".leaflet-control-layers-base");
-      if (!base || base.querySelector(".dw-manage-btn")) return;
-      const wrap = document.createElement("div");
-      wrap.className = "dw-manage-btn";
-      wrap.innerHTML = '<a href="#" class="dw-manage-link">&#9881;&#160;Manage layers</a>';
-      base.appendChild(wrap);
-      wrap.querySelector("a").addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.openPanel();
-      });
-    }
-    openPanel() {
-      const container = this._ctrl.getContainer();
-      const base = container.querySelector(".leaflet-control-layers-base");
-      const titleBar = container.querySelector(".title-bar");
-      if (!base) return;
-      const archived = this.getArchived();
-      const activeName = this._getActiveLayerName();
-      const items = this._getBaseLayers();
-      for (const child of base.children) {
-        child.dataset.dwDisplay = child.style.display;
-        child.style.display = "none";
-      }
-      const origTitle = titleBar ? titleBar.textContent : null;
-      if (titleBar) titleBar.textContent = "Manage Layers";
-      const buildRow = (item, displayName) => {
-        const isActive = item.name === activeName;
-        const checked = !archived.has(item.name);
-        const chkId = "dw-chk-" + item.name.replace(/[^a-z0-9]/gi, "_");
-        return `<label class="dw-manager-row${isActive ? " dw-manager-row--active" : ""}"><input type="checkbox" id="${_escHtml(chkId)}" data-name="${_escHtml(item.name)}"` + (checked ? " checked" : "") + (isActive ? ' disabled title="Switch to another layer before archiving this one"' : "") + `><span class="dw-manager-name">${_escHtml(displayName || item.name)}</span>` + (isActive ? '<span class="dw-badge">active</span>' : "") + "</label>";
+    let job = _jobs.get(key);
+    if (!job) {
+      const controller = new AbortController();
+      job = { waiters: 0, controller };
+      _jobs.set(key, job);
+      const forget = () => {
+        if (_jobs.get(key) === job) _jobs.delete(key);
       };
-      const usedNames = /* @__PURE__ */ new Set();
-      let rows = "";
-      for (const group of DW_LAYER_GROUPS) {
-        const groupItems = items.filter((it) => group.names.includes(it.name));
-        if (!groupItems.length) continue;
-        rows += `<div class="dw-manager-group-hd">${_escHtml(group.header)}</div>`;
-        rows += `<div class="dw-manager-group">`;
-        for (const item of groupItems) {
-          usedNames.add(item.name);
-          const short = group.shortLabels && group.shortLabels[item.name];
-          rows += buildRow(item, short);
-        }
-        rows += `</div>`;
-      }
-      for (const item of items) {
-        if (!usedNames.has(item.name)) rows += buildRow(item, null);
-      }
-      const panel = document.createElement("div");
-      panel.className = "dw-manager-panel";
-      panel.innerHTML = `<p class="dw-manager-hint">Uncheck a layer to hide it from the map&#8209;type selector.</p><div class="dw-manager-list">${rows}</div><div class="dw-manager-footer"><a href="#" class="dw-back-link">&#8592;&#160;Back</a></div>`;
-      base.appendChild(panel);
-      panel.querySelector(".dw-manager-list").addEventListener("change", (e) => {
-        if (e.target.type !== "checkbox") return;
-        const name = e.target.getAttribute("data-name");
-        if (name) this.toggleArchived(name, !e.target.checked);
+      controller.signal.addEventListener("abort", forget);
+      job.promise = fetchBlock(block, controller.signal).then((segments) => {
+        if (controller.signal.aborted) throw abortError3();
+        _blocks.set(key, segments);
+        if (_blocks.size > CACHE_MAX2) _blocks.delete(_blocks.keys().next().value);
+        return segments;
       });
-      panel.querySelector(".dw-back-link").addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.closePanel(panel, origTitle);
-      });
+      job.promise.then(forget, forget);
     }
-    closePanel(panel, origTitle) {
-      const container = this._ctrl.getContainer();
-      const base = container.querySelector(".leaflet-control-layers-base");
-      const titleBar = container.querySelector(".title-bar");
-      if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
-      if (titleBar && origTitle !== null) titleBar.textContent = origTitle;
-      for (const child of base.children) {
-        if ("dwDisplay" in child.dataset) {
-          child.style.display = child.dataset.dwDisplay;
-          delete child.dataset.dwDisplay;
+    job.waiters++;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        job.waiters--;
+        signal?.removeEventListener("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        finish(reject, abortError3());
+        if (!job.waiters) job.controller.abort();
+      };
+      signal?.addEventListener("abort", onAbort);
+      job.promise.then((value) => finish(resolve, value), (error) => finish(reject, error));
+    });
+  }
+  function drawMask({ x, y, z }, segments) {
+    const mask = new Uint8Array(SIZE3 * SIZE3);
+    const cell = 2 * WORLD2 / 2 ** z / 256;
+    const reach = new Float64Array(SIZE3);
+    for (let row = 0; row < SIZE3; row++) {
+      reach[row] = REACH / Math.cos(latitudeAt(WORLD2 - (y * 256 + row) * cell)) / cell;
+    }
+    const widest = Math.max(reach[0], reach[SIZE3 - 1]);
+    const left = x * 256, top = y * 256;
+    for (let s = 0; s < segments.length; s += 4) {
+      const ax = (segments[s] + WORLD2) / cell - left, ay = (WORLD2 - segments[s + 1]) / cell - top;
+      const dx = (segments[s + 2] + WORLD2) / cell - left - ax, dy = (WORLD2 - segments[s + 3]) / cell - top - ay;
+      const x0 = Math.max(0, Math.ceil(Math.min(ax, ax + dx) - widest));
+      const x1 = Math.min(SIZE3 - 1, Math.floor(Math.max(ax, ax + dx) + widest));
+      const y0 = Math.max(0, Math.ceil(Math.min(ay, ay + dy) - widest));
+      const y1 = Math.min(SIZE3 - 1, Math.floor(Math.max(ay, ay + dy) + widest));
+      const length2 = dx * dx + dy * dy;
+      for (let row = y0; row <= y1; row++) {
+        const limit = reach[row] ** 2;
+        for (let col = x0; col <= x1; col++) {
+          const px = col - ax, py = row - ay;
+          const t = length2 ? Math.max(0, Math.min(1, (px * dx + py * dy) / length2)) : 0;
+          if ((px - t * dx) ** 2 + (py - t * dy) ** 2 <= limit) mask[row * SIZE3 + col] = 1;
         }
       }
-      this.applyArchived();
     }
-    setup() {
-      setTimeout(() => {
-        this.applyArchived();
-        this.addManageButton();
-      }, 0);
+    return mask;
+  }
+  async function loadRoadMask({ x, y, z }, signal) {
+    if (signal?.aborted) throw abortError3();
+    if (![x, y, z].every(Number.isInteger) || z < 0 || z > 24 || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) {
+      throw new RangeError("Invalid road tile " + [z, x, y].join("/"));
     }
-  };
+    const up = 2 ** Math.max(0, z - BLOCK_ZOOM);
+    const block = { x: Math.floor(x / up), y: Math.floor(y / up), z: Math.min(z, BLOCK_ZOOM) };
+    const segments = await loadBlock(block, signal);
+    if (signal?.aborted) throw abortError3();
+    return drawMask({ x, y, z }, segments);
+  }
 
   // src/utils/tile-geometry.js
   function tileToBBox4326(z, x, y) {
@@ -4645,6 +4204,1517 @@ void main() {
     inst._dwMb3DUrl = `${opts.baseUrl}/export?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=${tileSize},${tileSize}&format=png32&transparent=true&f=image${showParam}${opts.extraParams || ""}`;
     return inst;
   }
+
+  // src/providers/qld-historical-maps.js
+  function _adj(m) {
+    return [
+      m[4] * m[8] - m[5] * m[7],
+      m[2] * m[7] - m[1] * m[8],
+      m[1] * m[5] - m[2] * m[4],
+      m[5] * m[6] - m[3] * m[8],
+      m[0] * m[8] - m[2] * m[6],
+      m[2] * m[3] - m[0] * m[5],
+      m[3] * m[7] - m[4] * m[6],
+      m[1] * m[6] - m[0] * m[7],
+      m[0] * m[4] - m[1] * m[3]
+    ];
+  }
+  function _multmm(a, b) {
+    const r = [];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      let s = 0;
+      for (let k = 0; k < 3; k++) s += a[3 * i + k] * b[3 * k + j];
+      r[3 * i + j] = s;
+    }
+    return r;
+  }
+  function _multmv(m, v2) {
+    return [
+      m[0] * v2[0] + m[1] * v2[1] + m[2] * v2[2],
+      m[3] * v2[0] + m[4] * v2[1] + m[5] * v2[2],
+      m[6] * v2[0] + m[7] * v2[1] + m[8] * v2[2]
+    ];
+  }
+  function _basisToPoints(p) {
+    const m = [p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], 1, 1, 1];
+    const v2 = _multmv(_adj(m), [p[3][0], p[3][1], 1]);
+    return _multmm(m, [v2[0], 0, 0, 0, v2[1], 0, 0, 0, v2[2]]);
+  }
+  function _general2DProjection(src, dst) {
+    return _multmm(_basisToPoints(dst), _adj(_basisToPoints(src)));
+  }
+  function _quadToMatrix3d(w, h, dst) {
+    const src = [[0, 0], [w, 0], [w, h], [0, h]];
+    const t = _general2DProjection(src, dst);
+    for (let i = 0; i < 9; i++) t[i] = t[i] / t[8];
+    const m = [
+      t[0],
+      t[3],
+      0,
+      t[6],
+      t[1],
+      t[4],
+      0,
+      t[7],
+      0,
+      0,
+      1,
+      0,
+      t[2],
+      t[5],
+      0,
+      t[8]
+    ];
+    return "matrix3d(" + m.join(",") + ")";
+  }
+  function _triAffine(s, d) {
+    const x0 = s[0][0], y0 = s[0][1], x1 = s[1][0], y1 = s[1][1], x2 = s[2][0], y2 = s[2][1];
+    const det = x0 * (y1 - y2) - x1 * (y0 - y2) + x2 * (y0 - y1);
+    if (!det) return [1, 0, 0, 1, 0, 0];
+    const X0 = d[0][0], X1 = d[1][0], X2 = d[2][0], Y0 = d[0][1], Y1 = d[1][1], Y2 = d[2][1];
+    const a = (X0 * (y1 - y2) + X1 * (y2 - y0) + X2 * (y0 - y1)) / det;
+    const c = (X0 * (x2 - x1) + X1 * (x0 - x2) + X2 * (x1 - x0)) / det;
+    const e = (X0 * (x1 * y2 - x2 * y1) + X1 * (x2 * y0 - x0 * y2) + X2 * (x0 * y1 - x1 * y0)) / det;
+    const b = (Y0 * (y1 - y2) + Y1 * (y2 - y0) + Y2 * (y0 - y1)) / det;
+    const dd = (Y0 * (x2 - x1) + Y1 * (x0 - x2) + Y2 * (x1 - x0)) / det;
+    const f = (Y0 * (x1 * y2 - x2 * y1) + Y1 * (x2 * y0 - x0 * y2) + Y2 * (x0 * y1 - x1 * y0)) / det;
+    return [a, b, c, dd, e, f];
+  }
+  var OVERLAY_PANE = "dwHistMapPane";
+  var _GRID = 2;
+  var _CORNER_IDX = /* @__PURE__ */ new Set([0, 2, 6, 8]);
+  var _HIST_TRIANGLES = [];
+  for (let r = 0; r < _GRID; r++) for (let c = 0; c < _GRID; c++) {
+    const tl = r * (_GRID + 1) + c, tr = tl + 1, bl = tl + (_GRID + 1), br = bl + 1;
+    _HIST_TRIANGLES.push([tl, tr, br], [tl, br, bl]);
+  }
+  var _activeOverlay = null;
+  function activeHistSheet(map) {
+    return _activeOverlay && _activeOverlay.map === map ? _activeOverlay : null;
+  }
+  function _sheetChanged(map) {
+    if (map.fire) map.fire("dw:sheetchange");
+  }
+  var _ALIGN_KEEP = 25;
+  function _alignStore() {
+    try {
+      const all = JSON.parse(GM_getValue(CFG.HIST_MAP_ALIGN_KEY, "{}"));
+      return all && typeof all === "object" && !Array.isArray(all) ? all : {};
+    } catch (_) {
+      return {};
+    }
+  }
+  function _histAlignPoints(entry, count) {
+    const pts = entry && entry.pts;
+    if (!Array.isArray(pts) || pts.length !== count) return null;
+    const ok = pts.every((p) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180);
+    return ok ? pts.map((p) => [p[0], p[1]]) : null;
+  }
+  function _histAlignUpdated(all, url, pts, now) {
+    const next = { ...all };
+    if (pts) next[url] = { t: now, pts: pts.map((p) => [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]) };
+    else delete next[url];
+    const keep = Object.keys(next).sort((a, b) => (next[b].t || 0) - (next[a].t || 0)).slice(0, _ALIGN_KEEP);
+    return Object.fromEntries(keep.map((k) => [k, next[k]]));
+  }
+  function _alignSave(url, pts) {
+    try {
+      GM_setValue(CFG.HIST_MAP_ALIGN_KEY, JSON.stringify(_histAlignUpdated(_alignStore(), url, pts, Date.now())));
+    } catch (_) {
+    }
+  }
+  function makeDistortableMapOverlay(map, opts) {
+    const scanUrl = _histMapScanUrl(opts.url);
+    if (!scanUrl) return null;
+    if (_activeOverlay) _activeOverlay.remove(_activeOverlay.map === map);
+    if (!map.getPane(OVERLAY_PANE)) {
+      map.createPane(OVERLAY_PANE);
+      map.getPane(OVERLAY_PANE).style.zIndex = "350";
+    }
+    const pane = map.getPane(OVERLAY_PANE);
+    pane.style.pointerEvents = "none";
+    const wrap = L.DomUtil.create("div", "dw-histmap-warp", pane);
+    wrap.style.cssText = "position:absolute;left:0;top:0;transform-origin:0 0;opacity:0.7;";
+    const [NW, NE, SE, SW] = opts.corners;
+    const gridLL = [];
+    for (let r = 0; r <= _GRID; r++) for (let cc = 0; cc <= _GRID; cc++) {
+      const u = cc / _GRID, v2 = r / _GRID;
+      const tLat = NW[0] + (NE[0] - NW[0]) * u, tLng = NW[1] + (NE[1] - NW[1]) * u;
+      const bLat = SW[0] + (SE[0] - SW[0]) * u, bLng = SW[1] + (SE[1] - SW[1]) * u;
+      gridLL.push([tLat + (bLat - tLat) * v2, tLng + (bLng - tLng) * v2]);
+    }
+    const cornerIcon = L.divIcon({ className: "dw-histmap-handle", iconSize: [16, 16] });
+    const midIcon = L.divIcon({ className: "dw-histmap-handle dw-histmap-handle--mid", iconSize: [14, 14] });
+    const saved = _histAlignPoints(_alignStore()[scanUrl], gridLL.length);
+    const markers = (saved || gridLL).map((ll, i) => L.marker(ll, {
+      draggable: true,
+      zIndexOffset: 2e3,
+      icon: _CORNER_IDX.has(i) ? cornerIcon : midIcon
+    }).addTo(map));
+    const tris = _HIST_TRIANGLES;
+    let W = 0, H = 0, srcPts = [];
+    const triDivs = [];
+    const dilate = (t, px) => {
+      const cx = (t[0][0] + t[1][0] + t[2][0]) / 3, cy = (t[0][1] + t[1][1] + t[2][1]) / 3;
+      return t.map(([x, y]) => {
+        const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1;
+        return [x + dx / l * px, y + dy / l * px];
+      });
+    };
+    const buildTris = () => {
+      srcPts = [];
+      for (let r = 0; r <= _GRID; r++) for (let cc = 0; cc <= _GRID; cc++) srcPts.push([cc / _GRID * W, r / _GRID * H]);
+      tris.forEach((t) => {
+        const div = L.DomUtil.create("div", "dw-histmap-tri", wrap);
+        div.style.cssText = `position:absolute;left:0;top:0;width:${W}px;height:${H}px;transform-origin:0 0;background-size:${W}px ${H}px;background-repeat:no-repeat;`;
+        div.style.backgroundImage = `url("${scanUrl.replace(/["\\]/g, "\\$&")}")`;
+        const s = dilate([srcPts[t[0]], srcPts[t[1]], srcPts[t[2]]], 1);
+        div.style.clipPath = `polygon(${s[0][0]}px ${s[0][1]}px, ${s[1][0]}px ${s[1][1]}px, ${s[2][0]}px ${s[2][1]}px)`;
+        triDivs.push(div);
+      });
+    };
+    const update = () => {
+      if (!W || !H || !triDivs.length) return;
+      const pts = markers.map((m) => {
+        const p = map.latLngToLayerPoint(m.getLatLng());
+        return [p.x, p.y];
+      });
+      tris.forEach((t, i) => {
+        const s = [srcPts[t[0]], srcPts[t[1]], srcPts[t[2]]];
+        const d = [pts[t[0]], pts[t[1]], pts[t[2]]];
+        triDivs[i].style.transform = "matrix(" + _triAffine(s, d).join(",") + ")";
+      });
+    };
+    const probe = new Image();
+    probe.addEventListener("load", () => {
+      W = probe.naturalWidth;
+      H = probe.naturalHeight;
+      buildTris();
+      update();
+    });
+    probe.addEventListener("error", () => setMsg("Couldn't load the map scan."));
+    probe.src = scanUrl;
+    markers.forEach((m) => m.on("drag", update));
+    const points = () => markers.map((m) => {
+      const ll = m.getLatLng();
+      return [ll.lat, ll.lng];
+    });
+    const settle = () => {
+      handle.points = points();
+      _sheetChanged(map);
+    };
+    const remember = () => {
+      _alignSave(scanUrl, points());
+      setMsg("Alignment saved.", true);
+      settle();
+    };
+    markers.forEach((m) => m.on("dragend", remember));
+    const onMove = () => update();
+    map.on("move zoom viewreset zoomend moveend", onMove);
+    const ctl = L.DomUtil.create("div", "dw-histmap-ctl");
+    ctl.innerHTML = `<div class="dw-histmap-ttl">${_escHtml((opts.title || "Historical map").slice(0, 60))}</div><label>Opacity <input type="range" class="dw-histmap-op" min="0" max="1" step="0.05" value="0.7"></label><div class="dw-histmap-msg"></div><div class="dw-histmap-btns"><button type="button" class="dw-histmap-lock">Hide points</button><button type="button" class="dw-histmap-fit">Reset points</button><button type="button" class="dw-histmap-del">Remove</button></div>`;
+    map.getContainer().appendChild(ctl);
+    L.DomEvent.disableClickPropagation(ctl);
+    L.DomEvent.disableScrollPropagation(ctl);
+    const msgEl = ctl.querySelector(".dw-histmap-msg");
+    const setMsg = (t, ok) => {
+      if (!msgEl) return;
+      msgEl.textContent = t || "";
+      if (msgEl.classList) msgEl.classList.toggle("dw-histmap-msg--ok", !!ok);
+    };
+    if (saved) setMsg("Using your saved alignment.", true);
+    ctl.querySelector(".dw-histmap-op").addEventListener("input", (e) => {
+      wrap.style.opacity = e.target.value;
+    });
+    ctl.querySelector(".dw-histmap-fit").addEventListener("click", () => {
+      markers.forEach((m, i) => m.setLatLng(gridLL[i]));
+      update();
+      _alignSave(scanUrl, null);
+      setMsg("Back to the sheet's own corners.", true);
+      settle();
+    });
+    const box = map.getContainer();
+    const lockBtn = ctl.querySelector(".dw-histmap-lock");
+    lockBtn.addEventListener("click", () => {
+      const hidden = box.classList.toggle("dw-histmap-locked");
+      lockBtn.textContent = hidden ? "Show points" : "Hide points";
+    });
+    const handle = {
+      map,
+      url: scanUrl,
+      points: points(),
+      release: null,
+      remove(replacing) {
+        map.off("move zoom viewreset zoomend moveend", onMove);
+        markers.forEach((m) => m.remove());
+        if (wrap.parentNode) wrap.remove();
+        if (ctl.parentNode) ctl.remove();
+        if (box.classList) box.classList.remove("dw-histmap-locked");
+        if (_activeOverlay !== handle) return;
+        _activeOverlay = null;
+        if (handle.release) handle.release();
+        if (!replacing) _sheetChanged(map);
+      }
+    };
+    ctl.querySelector(".dw-histmap-del").addEventListener("click", () => handle.remove());
+    _activeOverlay = handle;
+    _sheetChanged(map);
+    return handle;
+  }
+  function _pick(a, keys) {
+    for (const k of keys) {
+      const v2 = a[k];
+      if (v2 !== null && v2 !== void 0 && String(v2).trim() && String(v2).trim().toLowerCase() !== "null") {
+        return String(v2).trim();
+      }
+    }
+    return "";
+  }
+  function _yearOf(v2) {
+    const m = String(v2 || "").match(/\b(1[6-9]\d\d|20\d\d)\b/);
+    return m ? m[1] : "";
+  }
+  function _histMapScanUrl(value) {
+    if (typeof value !== "string") return "";
+    const raw = value.trim();
+    if (!/^https:\/\//i.test(raw) || /["\\\x00-\x1f\x7f]/.test(raw)) return "";
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "https:" || !(url.hostname === "qld.gov.au" || url.hostname.endsWith(".qld.gov.au")) || url.username || url.password || url.port) return "";
+      return url.href;
+    } catch (_) {
+      return "";
+    }
+  }
+  function _histMapSheet(attrs) {
+    const a = attrs || {};
+    const title = _pick(a, ["Title", "title"]) || "Untitled sheet";
+    const year = _yearOf(_pick(a, ["Publication date", "publication_date"]));
+    const scale = _pick(a, ["Map scale", "map_scale"]);
+    const link = _histMapScanUrl(_pick(a, ["Download link", "download_link"]));
+    const preview = _pick(a, ["Map preview", "map_preview"]);
+    const w = parseFloat(_pick(a, ["Bounding box west longitude", "boundingboxwestlongitude"]));
+    const e = parseFloat(_pick(a, ["Bounding box east longitude", "boundingboxeastlongitude"]));
+    const n = parseFloat(_pick(a, ["Bounding box north latitude", "boundingboxnorthlatitude"]));
+    const s = parseFloat(_pick(a, ["Bounding box south latitude", "boundingboxsouthlatitude"]));
+    const bbox = [w, s, e, n].every(Number.isFinite) ? { w, s, e, n } : null;
+    return { title, year, scale, link, preview, bbox };
+  }
+  function _histMapsSectionHtml(sheets) {
+    const usable = sheets.map((m) => ({ ...m, link: _histMapScanUrl(m.link) })).filter((m) => m.link);
+    if (!usable.length) return "";
+    const rows = usable.slice(0, 30).map((m) => {
+      const meta = [m.year, m.scale ? "1:" + m.scale : ""].filter(Boolean).join(" · ");
+      const bboxAttr = m.bbox ? ` data-w="${m.bbox.w}" data-s="${m.bbox.s}" data-e="${m.bbox.e}" data-n="${m.bbox.n}"` : "";
+      const overlayBtn = m.bbox ? `<a href="#" class="dw-histmap-overlay-link" data-url="${_escHtml(m.link)}"${bboxAttr} data-title="${_escHtml(m.title)}">Overlay ▦</a>` : "";
+      return `<div class="dw-histmap-row"><div class="dw-histmap-row-t">${esc`<b>${m.title}</b>`}` + (meta ? esc` <span class="dw-cad-sub">${meta}</span>` : "") + `</div><div class="dw-histmap-row-a"><a href="${_escHtml(m.link)}" target="_blank" rel="noreferrer">Open scan ↗</a>` + (overlayBtn ? " &nbsp; " + overlayBtn : "") + `</div></div>`;
+    });
+    return `<div class="dw-histmap-list"><div class="dw-histmap-hd">Historical map sheets here (${usable.length})</div>${rows.join("")}</div>`;
+  }
+  var _HIST_MAX_SCALE = 3e5;
+  function fetchHistMapSheets(map, latlng, cb) {
+    arcgisIdentify(map, latlng, {
+      baseUrl: CFG.QLD_HIST_MAPS_SERVICE,
+      layers: "all:" + CFG.QLD_HIST_MAPS_LAYER_IDS,
+      tolerance: 1
+    }, (err, _feat, raw) => {
+      const results = raw && raw.results || [];
+      const seen = /* @__PURE__ */ new Set();
+      const sheets = results.map((r) => _histMapSheet(r.attributes || {})).filter((m) => {
+        if (!m.link || seen.has(m.link)) return false;
+        seen.add(m.link);
+        const s = parseFloat(m.scale);
+        return !Number.isFinite(s) || s <= _HIST_MAX_SCALE;
+      });
+      sheets.sort((a, b) => (parseFloat(a.scale) || 9e9) - (parseFloat(b.scale) || 9e9) || Number(b.year || 0) - Number(a.year || 0));
+      cb(sheets);
+    });
+  }
+  var _histMapHookInstalled = false;
+  function _ensureHistMapHook(map) {
+    if (_histMapHookInstalled) return;
+    _histMapHookInstalled = true;
+    document.addEventListener("click", (e) => {
+      const a = e.target && e.target.closest && e.target.closest(".dw-histmap-overlay-link");
+      if (!a) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const n = parseFloat(a.dataset.n), s = parseFloat(a.dataset.s);
+      const w = parseFloat(a.dataset.w), ea = parseFloat(a.dataset.e);
+      const url = _histMapScanUrl(a.dataset.url);
+      if (![n, s, w, ea].every(Number.isFinite) || !url) return;
+      makeDistortableMapOverlay(map, {
+        url,
+        title: a.dataset.title || "",
+        corners: [[n, w], [n, ea], [s, ea], [s, w]]
+        // TL,TR,BR,BL
+      });
+    }, true);
+  }
+  var HistoricalMapsIndexProvider = arcgisExportProvider({
+    baseUrl: CFG.QLD_HIST_MAPS_SERVICE,
+    showLayers: CFG.QLD_HIST_MAPS_LAYER_IDS,
+    pane: "dwHistMapIndexPane",
+    paneZIndex: 388,
+    opacity: 0.7,
+    minZoom: 9,
+    maxZoom: 25,
+    attribution: 'Historical maps &copy; <a href="https://www.data.qld.gov.au/" target="_blank" rel="noreferrer">State of Queensland (Resources)</a>',
+    // The sheet chooser lives in the right-click / long-press location popup
+    // (see _injectIdentifyIntoPopup) — no hover panel — so panning never pops
+    // a floating menu. onAdd only wires the delegated Overlay-link click.
+    onAdd: (layer, map) => _ensureHistMapHook(map)
+  });
+
+  // src/lidar/sheet.js
+  var TILE2 = 256;
+  var SIDE = TILE2 + 1;
+  var MAX_PIXELS = 4096 * 4096;
+  var SOURCE = "Historical map: ";
+  function cancelled(message) {
+    const error = new Error(message);
+    error.name = "AbortError";
+    return error;
+  }
+  var makeCanvas = (width, height) => Object.assign(document.createElement("canvas"), { width, height });
+  function shrink(image, width, height) {
+    const canvas = makeCanvas(width, height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error(SOURCE + "not enough memory to open the scan.");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(image, 0, 0, width, height);
+    return canvas;
+  }
+  function decode2(bytes) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(new Blob([bytes]));
+      const image = new Image();
+      image.onload = () => {
+        try {
+          const { naturalWidth: w, naturalHeight: h } = image;
+          const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (w * h)));
+          resolve(shrink(image, Math.max(1, Math.floor(w * scale)), Math.max(1, Math.floor(h * scale))));
+        } catch (error) {
+          reject(error);
+        }
+        URL.revokeObjectURL(url);
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error(SOURCE + "the scan is not a readable image."));
+      };
+      image.src = url;
+    });
+  }
+  var scans = /* @__PURE__ */ new WeakMap();
+  function openScan(sheet) {
+    let scan = scans.get(sheet);
+    if (scan) return scan;
+    scan = new Promise((resolve, reject) => {
+      let levels = null, gone = false;
+      const handle = gmGet(sheet.url, { responseType: "arraybuffer", timeout: 12e4 }, async (err, r) => {
+        try {
+          if (err) throw new Error(SOURCE + "couldn't download the scan (" + err.message + ").");
+          if (r.status !== 200) throw new Error(SOURCE + "couldn't download the scan (HTTP " + r.status + ").");
+          if (!r.response || !r.response.byteLength) throw new Error(SOURCE + "the scan is empty.");
+          const canvas = await decode2(r.response);
+          if (gone) canvas.width = canvas.height = 0;
+          else resolve(levels = [canvas]);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      sheet.release = () => {
+        gone = true;
+        gmCancel(handle);
+        if (levels) for (const canvas of levels) canvas.width = canvas.height = 0;
+        reject(cancelled(SOURCE + "the sheet was removed."));
+      };
+    });
+    scans.set(sheet, scan);
+    scan.catch(() => {
+      if (scans.get(sheet) === scan) scans.delete(sheet);
+    });
+    return scan;
+  }
+  function unlessAborted(promise, signal) {
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(cancelled("Historical map request cancelled"));
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+  }
+  function project(points, z) {
+    const world = TILE2 * 2 ** z;
+    const all = points.map(([lat, lng]) => {
+      const s = Math.sin(Math.max(-85.05112878, Math.min(85.05112878, lat)) * Math.PI / 180);
+      return [(lng + 180) / 360 * world, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * world];
+    });
+    const origin = all[0], across = Math.sqrt(points.length);
+    let area = 0;
+    const triangles = [];
+    for (const corners of _HIST_TRIANGLES) {
+      const [a, b, c] = corners.map((i) => ({
+        x: all[i][0] - origin[0],
+        y: all[i][1] - origin[1],
+        u: i % across / (across - 1),
+        v: Math.floor(i / across) / (across - 1)
+      }));
+      const det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+      if (Math.abs(det) < 1e-9) continue;
+      area += Math.abs(det) / 2;
+      triangles.push({ a, b, c, det });
+    }
+    return { origin, triangles, area };
+  }
+  function locate({ origin, triangles }, x, y) {
+    const west = x * TILE2 - origin[0], north = y * TILE2 - origin[1];
+    const uv = new Float64Array(SIDE * SIDE * 2).fill(NaN);
+    let hit = false;
+    for (const { a, b, c, det } of triangles) {
+      const x0 = Math.max(0, Math.floor(Math.min(a.x, b.x, c.x) - west));
+      const x1 = Math.min(TILE2, Math.ceil(Math.max(a.x, b.x, c.x) - west));
+      const y0 = Math.max(0, Math.floor(Math.min(a.y, b.y, c.y) - north));
+      const y1 = Math.min(TILE2, Math.ceil(Math.max(a.y, b.y, c.y) - north));
+      for (let row = y0; row <= y1; row++) {
+        const py = y * TILE2 + row - origin[1] - a.y;
+        for (let col = x0; col <= x1; col++) {
+          const px = x * TILE2 + col - origin[0] - a.x;
+          const s = (px * (c.y - a.y) - (c.x - a.x) * py) / det;
+          const t = ((b.x - a.x) * py - px * (b.y - a.y)) / det;
+          if (s < -1e-9 || t < -1e-9 || s + t > 1 + 1e-9) continue;
+          const i = (row * SIDE + col) * 2;
+          uv[i] = a.u + s * (b.u - a.u) + t * (c.u - a.u);
+          uv[i + 1] = a.v + s * (b.v - a.v) + t * (c.v - a.v);
+          hit = true;
+        }
+      }
+    }
+    return hit ? uv : null;
+  }
+  function levelFor(levels, area) {
+    const [full] = levels;
+    const wanted = Math.max(0, Math.floor(Math.log2(full.width * full.height / area) / 2));
+    while (levels.length <= wanted) {
+      const last = levels[levels.length - 1];
+      if (last.width < 2 || last.height < 2) break;
+      levels.push(shrink(last, last.width >> 1, last.height >> 1));
+    }
+    return levels[Math.min(wanted, levels.length - 1)];
+  }
+  function sample(canvas, uv, out) {
+    const { width, height } = canvas;
+    const at = (fraction, size) => Math.max(0, Math.min(size - 1, fraction * size - 0.5));
+    let left = width, top = height, right = 0, bottom = 0;
+    for (let i = 0; i < uv.length; i += 2) {
+      if (uv[i] !== uv[i]) continue;
+      const sx = at(uv[i], width), sy = at(uv[i + 1], height);
+      left = Math.min(left, sx);
+      right = Math.max(right, sx);
+      top = Math.min(top, sy);
+      bottom = Math.max(bottom, sy);
+    }
+    left = Math.floor(left);
+    top = Math.floor(top);
+    const w = Math.ceil(right) - left + 1, h = Math.ceil(bottom) - top + 1;
+    const { data } = canvas.getContext("2d").getImageData(left, top, w, h);
+    for (let i = 0; i < uv.length; i += 2) {
+      if (uv[i] !== uv[i]) continue;
+      const sx = at(uv[i], width), sy = at(uv[i + 1], height);
+      const ix = Math.floor(sx), iy = Math.floor(sy), fx = sx - ix, fy = sy - iy;
+      const p = ((iy - top) * w + ix - left) * 4;
+      const dx = fx ? 4 : 0, dy = fy ? w * 4 : 0;
+      for (let k = 0; k < 4; k++) {
+        out[i * 2 + k] = (data[p + k] * (1 - fx) + data[p + dx + k] * fx) * (1 - fy) + (data[p + dy + k] * (1 - fx) + data[p + dy + dx + k] * fx) * fy;
+      }
+    }
+    return out;
+  }
+  function hasSheet(map) {
+    return !!activeHistSheet(map);
+  }
+  async function loadSheet(map, { x, y, z }, signal) {
+    if (signal && signal.aborted) throw cancelled("Historical map request cancelled");
+    const tiles = 2 ** z;
+    if (![x, y, z].every(Number.isInteger) || z < 0 || z > 24 || x < 0 || y < 0 || x >= tiles || y >= tiles) {
+      throw new RangeError("Invalid historical map tile " + [z, x, y].join("/"));
+    }
+    const sheet = activeHistSheet(map);
+    if (!sheet) throw new Error("No historical map is placed. Overlay a map sheet in the flat view and line it up first.");
+    const out = new Uint8ClampedArray(SIDE * SIDE * 4);
+    if (!locate(project(sheet.points, z), x, y)) return out;
+    const levels = await unlessAborted(openScan(sheet), signal);
+    if (activeHistSheet(map) !== sheet) throw cancelled(SOURCE + "the sheet was removed.");
+    const mesh = project(sheet.points, z), uv = locate(mesh, x, y);
+    return uv ? sample(levelFor(levels, mesh.area), uv, out) : out;
+  }
+
+  // src/lidar/comparison.js
+  function syncComparison(map, source, tile, settings, repaint) {
+    const resources = tile.resources ?? (tile.resources = {});
+    function use(name, key, load) {
+      const old = resources[name];
+      if (old?.key === key) return;
+      old?.controller.abort();
+      delete resources[name];
+      if (!key) return;
+      const controller = new AbortController();
+      const item = resources[name] = { key, controller, pending: true };
+      Promise.resolve().then(() => load(controller.signal)).then((data) => {
+        if (controller.signal.aborted) return;
+        item.data = data;
+        item.missing = name === "photo" ? !data.some((v2, i) => i % 4 === 3 && v2) : name === "reference" && !data.heights.some(Number.isFinite);
+      }).catch(() => {
+        item.failed = true;
+      }).finally(() => {
+        item.pending = false;
+        if (!controller.signal.aborted) repaint();
+      });
+    }
+    const { comparison, reference, aerial } = settings;
+    const photo = comparison === "sheet" ? `sheet:${settings.sheetVersion}` : comparison === "aerial" && aerial ? `aerial:${aerial}` : null;
+    use("photo", photo, (signal) => comparison === "sheet" ? loadSheet(map, tile, signal) : loadAerial(tile, aerial, signal));
+    use("reference", comparison === "difference" && reference && settings.survey !== "latest" && settings.survey !== reference ? reference : null, (signal) => source.load(tile, reference, signal));
+    use(
+      "roads",
+      settings.tracks && settings.hideRoads && tile.z === 17 ? "roads" : null,
+      (signal) => loadRoadMask(tile, signal)
+    );
+  }
+  function clearComparison(tile) {
+    for (const item of Object.values(tile.resources || {})) item.controller.abort();
+    tile.resources = null;
+  }
+  function comparisonStatus(tiles) {
+    let pending = false, missing = false;
+    for (const tile of tiles) {
+      for (const [name, item] of Object.entries(tile.resources || {})) {
+        if (item.failed) return name === "roads" ? "Road filter failed · marks withheld on affected tiles" : "Comparison failed · terrain only on affected tiles";
+        pending || (pending = item.pending);
+        missing || (missing = item.missing);
+      }
+    }
+    return pending ? "Loading comparison…" : missing ? "Partial coverage · gaps show terrain only" : "";
+  }
+
+  // src/lidar/explorer.js
+  var DETAIL = 17;
+  var clamp = (x, low, high) => Math.max(low, Math.min(x, high));
+  var distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  function openExplorer({ map, source, settings, onClose, onStatus }) {
+    const container = map.getContainer();
+    const canvas = document.createElement("canvas");
+    canvas.className = "dw-lidar-explorer";
+    canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;z-index:1000;touch-action:none;cursor:grab;outline:none";
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "LiDAR terrain. Drag to orbit, right-drag or arrow keys to pan, plus or minus to zoom, Escape to return.");
+    const renderer = terrainRenderer(canvas);
+    const camera = map.project(map.getCenter(), DETAIL);
+    const extent = L.bounds(map.project([-9, 137.8], DETAIL), map.project([-29.25, 154], DETAIL));
+    let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
+    let bearing = 0, tilt = Math.PI / 4, centre = null;
+    let raf, idle, moving = false, closed = false, dirty = true;
+    let zoom, tiles = /* @__PURE__ */ new Map(), previous = null;
+    const fingers = /* @__PURE__ */ new Map();
+    const scale = (z) => 2 ** (DETAIL - z);
+    const step = () => 4007501668557849e-8 / (256 * 2 ** DETAIL) * Math.cos(map.unproject(camera, DETAIL).lat * Math.PI / 180);
+    const aspect = () => canvas.height / canvas.width;
+    function dispose(tile) {
+      tile.abort.abort();
+      clearComparison(tile);
+      renderer.release(tile);
+    }
+    function discardPrevious() {
+      previous?.tiles.forEach(dispose);
+      previous = null;
+    }
+    function requestDraw() {
+      if (!closed) raf ?? (raf = requestAnimationFrame(draw));
+    }
+    function compare(tile) {
+      syncComparison(map, source, tile, settings, () => {
+        tile.repaint = true;
+        requestDraw();
+      });
+    }
+    function request4(tile) {
+      source.load(tile, settings.survey, tile.abort.signal).then((data) => {
+        if (tile.abort.signal.aborted) return;
+        tile.data = data;
+        tile.empty = !data.heights.some(Number.isFinite);
+        if (!tile.empty) compare(tile);
+        tile.repaint = !tile.empty;
+        requestDraw();
+      }).catch(() => {
+        if (!tile.abort.signal.aborted) {
+          tile.error = true;
+          requestDraw();
+        }
+      });
+    }
+    function refresh() {
+      dirty = false;
+      const cos = Math.abs(Math.cos(bearing)), sin = Math.abs(Math.sin(bearing));
+      const height = span * aspect() / Math.cos(tilt);
+      const w = span * cos + height * sin, h = span * sin + height * cos;
+      const width = Math.max(w, h);
+      const ratio = width / (256 * scale(zoom));
+      const z = ratio >= 1.45 && ratio <= 3.65 ? zoom : clamp(DETAIL - Math.ceil(Math.log2(width / 800)), 12, DETAIL);
+      if (zoom !== z) {
+        if ([...tiles.values()].some((t) => t.tint)) {
+          discardPrevious();
+          previous = { tiles, zoom };
+          for (const t of tiles.values()) if (!t.tint) t.abort.abort();
+        } else tiles.forEach(dispose);
+        zoom = z;
+        tiles = /* @__PURE__ */ new Map();
+      }
+      const size = 256 * scale(z), cx = camera.x / size, cy = camera.y / size;
+      const dx = Math.min(2, w / size / 2 + 0.24), dy = Math.min(2, h / size / 2 + 0.24);
+      const next = /* @__PURE__ */ new Map(), queue = [];
+      for (let y = Math.floor(cy - dy); y <= cy + dy; y++) {
+        for (let x = Math.floor(cx - dx); x <= cx + dx; x++) {
+          const key2 = `${x}/${y}`;
+          const tile = tiles.get(key2) || { x, y, z, abort: new AbortController() };
+          if (!tiles.delete(key2)) queue.push(tile);
+          next.set(key2, tile);
+        }
+      }
+      tiles.forEach(dispose);
+      tiles = next;
+      const dist = (t) => Math.hypot(t.x + 0.5 - cx, t.y + 0.5 - cy);
+      queue.sort((a, b) => dist(a) - dist(b)).forEach(request4);
+    }
+    function centreSample(set, level) {
+      const x = camera.x / scale(level), y = camera.y / scale(level);
+      const tile = set.get(`${Math.floor(x / 256)}/${Math.floor(y / 256)}`);
+      if (!tile?.tint) return null;
+      const { heights, width } = tile.data;
+      const value = heights[(16 + Math.round(y % 256)) * width + 16 + Math.round(x % 256)];
+      return Number.isFinite(value) ? value : null;
+    }
+    function draw() {
+      raf = null;
+      if (closed) return;
+      if (dirty) refresh();
+      const start = performance.now();
+      let pending = 0, failed = 0, ready = 0;
+      for (const tile of tiles.values()) {
+        if (tile.repaint && performance.now() - start < 10) {
+          tile.repaint = false;
+          renderer.upload(tile, renderTerrain(tile.data, settings, true, tile.resources));
+        }
+        if (tile.repaint) requestDraw();
+        if (tile.error) failed++;
+        else if (tile.tint) ready++;
+        else if (!tile.empty) pending++;
+      }
+      if (!pending) discardPrevious();
+      const active = previous ?? { tiles, zoom };
+      const unit = step(), factor = scale(active.zoom);
+      const h = centreSample(active.tiles, active.zoom);
+      if (h != null) centre = h;
+      else if (centre == null) {
+        for (const t of active.tiles.values()) if (t.tint) {
+          centre = t.data.heights.find(Number.isFinite);
+          break;
+        }
+      }
+      renderer.draw(active.tiles.values(), {
+        x: camera.x / factor,
+        y: camera.y / factor,
+        step: unit * factor,
+        span: span * unit,
+        bearing,
+        tilt,
+        centre: centre ?? 0,
+        lift: settings.exaggeration,
+        moving
+      });
+      const metres = Math.round(span * unit);
+      const info = `${metres >= 1e3 ? (metres / 1e3).toFixed(1) + " km" : metres + " m"} across · ${Math.round((bearing * 180 / Math.PI % 360 + 360) % 360)}°`;
+      const state = pending ? `Loading ${pending} tiles` : failed ? `${failed} failed · R to retry` : !ready ? "No heights for this area" : settings.tracks && zoom < DETAIL ? "Zoom in for benches" : h == null ? "No centre height" : `Centre ${h.toFixed(1)} m`;
+      const extra = comparisonStatus(tiles.values());
+      onStatus(`${info} · ${extra || state}`, !!failed || extra.includes("failed"));
+    }
+    function retry() {
+      for (const t of tiles.values()) {
+        if (t.error) {
+          t.error = false;
+          request4(t);
+        } else if (t.resources && Object.values(t.resources).some((r) => r.failed)) {
+          clearComparison(t);
+          compare(t);
+          t.repaint = true;
+        }
+      }
+      requestDraw();
+    }
+    function changed() {
+      moving = dirty = true;
+      clearTimeout(idle);
+      idle = setTimeout(() => {
+        moving = false;
+        requestDraw();
+      }, 160);
+      requestDraw();
+    }
+    function pan(dx, dy) {
+      const metresPerScreenPixel = span / canvas.clientWidth;
+      const x = dx * metresPerScreenPixel, y = dy * metresPerScreenPixel / Math.cos(tilt);
+      camera.x = clamp(camera.x - x * Math.cos(bearing) + y * Math.sin(bearing), extent.min.x, extent.max.x);
+      camera.y = clamp(camera.y - x * Math.sin(bearing) - y * Math.cos(bearing), extent.min.y, extent.max.y);
+    }
+    function magnify(ratio) {
+      span = clamp(span * ratio, 40, 16384);
+    }
+    function resize() {
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+      canvas.height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      dirty = true;
+      requestDraw();
+    }
+    function key(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+      if (event.target !== canvas) return;
+      switch (event.key) {
+        case "ArrowUp":
+          pan(0, 50);
+          break;
+        case "ArrowDown":
+          pan(0, -50);
+          break;
+        case "ArrowLeft":
+          pan(50, 0);
+          break;
+        case "ArrowRight":
+          pan(-50, 0);
+          break;
+        case "+":
+        case "=":
+          magnify(0.75);
+          break;
+        case "-":
+          magnify(1.33);
+          break;
+        case "n":
+        case "N":
+          bearing = 0;
+          break;
+        case "r":
+        case "R":
+          retry();
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      changed();
+    }
+    canvas.onpointerdown = (e) => {
+      canvas.focus({ preventScroll: true });
+      canvas.setPointerCapture(e.pointerId);
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      canvas.style.cursor = "grabbing";
+    };
+    canvas.onpointermove = (e) => {
+      const old = fingers.get(e.pointerId);
+      if (!old) return;
+      const next = { x: e.clientX, y: e.clientY };
+      const dx = next.x - old.x, dy = next.y - old.y;
+      fingers.set(e.pointerId, next);
+      if (fingers.size === 2) {
+        const other = [...fingers.values()].find((p) => p !== next);
+        pan(dx / 2, dy / 2);
+        magnify(Math.max(1, distance(old, other)) / Math.max(1, distance(next, other)));
+      } else if (e.buttons & 6 || e.shiftKey) pan(dx, dy);
+      else {
+        bearing -= dx * 7e-3;
+        tilt = clamp(tilt + dy * 5e-3, 0, 1.12);
+      }
+      changed();
+    };
+    canvas.onlostpointercapture = canvas.onpointercancel = canvas.onpointerup = (e) => {
+      fingers.delete(e.pointerId);
+      if (!fingers.size) canvas.style.cursor = "grab";
+    };
+    canvas.onwheel = (e) => {
+      e.preventDefault();
+      magnify(Math.exp(clamp(e.deltaY * (e.deltaMode ? 0.04 : 15e-4), -1, 1)));
+      changed();
+    };
+    canvas.oncontextmenu = (e) => e.preventDefault();
+    for (const type of [
+      "click",
+      "dblclick",
+      "mousedown",
+      "pointerdown",
+      "pointermove",
+      "touchstart",
+      "touchmove",
+      "touchend",
+      "contextmenu",
+      "wheel",
+      "keydown"
+    ]) canvas.addEventListener(type, (e) => e.stopPropagation());
+    canvas.onwebglcontextlost = () => {
+      if (!closed) onClose();
+    };
+    document.addEventListener("keydown", key, true);
+    container.appendChild(canvas);
+    canvas.focus({ preventScroll: true });
+    map.on("resize", resize);
+    resize();
+    return {
+      retry,
+      getCenter: () => map.unproject(camera, DETAIL),
+      update(next) {
+        if (next.survey !== settings.survey) {
+          discardPrevious();
+          tiles.forEach(dispose);
+          tiles.clear();
+          centre = null;
+          dirty = true;
+        } else {
+          settings = next;
+          discardPrevious();
+          for (const tile of tiles.values()) if (tile.data && !tile.empty) {
+            compare(tile);
+            tile.repaint = true;
+          }
+        }
+        settings = next;
+        requestDraw();
+      },
+      destroy(recentre = true) {
+        if (closed) return;
+        closed = true;
+        cancelAnimationFrame(raf);
+        clearTimeout(idle);
+        document.removeEventListener("keydown", key, true);
+        map.off("resize", resize);
+        tiles.forEach(dispose);
+        discardPrevious();
+        renderer.destroy();
+        canvas.remove();
+        if (recentre && map._loaded) map.setView(
+          map.unproject(camera, DETAIL),
+          clamp(Math.round(DETAIL + Math.log2(440 / span)), 12, 20),
+          { animate: false }
+        );
+      }
+    };
+  }
+
+  // src/lidar/panel.js
+  function makePanel(map, settings, actions) {
+    const host = document.createElement("div");
+    host.className = "dw-lidar-panel leaflet-control";
+    host.style.cssText = "position:absolute;right:10px;bottom:28px;z-index:1002;pointer-events:auto;margin:0";
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = `
+		<style>
+			:host { color-scheme:light; }
+			section { box-sizing:border-box;width:min(298px,calc(100vw - 36px));background:#fcfcf8;
+				color:#233832;border:1px solid #bccbc4;border-radius:12px;box-shadow:0 3px 18px #132a2433;
+				max-width:100%;font:13px/1.4 system-ui,sans-serif;text-align:left;overflow:auto;overscroll-behavior:contain }
+			header,.row,label { display:flex;gap:7px;align-items:center }
+			header { position:sticky;top:0;background:#fcfcf8;padding:7px 10px;z-index:1 }
+			button,select { font:inherit;color:inherit;background:white;border:1px solid #c6d2cb;
+				border-radius:7px;padding:6px 8px;min-width:0;cursor:pointer }
+			button:hover { background:#e2efe8 }
+			button:disabled { opacity:.55;cursor:default }
+			#fold { flex:1;text-align:left;font-size:13px;font-weight:650;background:none;border:none;padding-inline:0 }
+			#view { background:#115e50;color:white;font-weight:600 }
+			#body { padding:0 10px 8px }
+			label,.row { margin:7px 0 }
+			label span { width:64px }
+			select,input[type=range] { flex:1;min-width:0 }
+			input { accent-color:#116858;margin:0;cursor:pointer }
+			output { width:40px;text-align:right;font-variant-numeric:tabular-nums }
+			#notice,small,summary { font-size:11.5px;color:#48615a }
+			small { display:block }
+			summary { cursor:pointer }
+			details { margin-top:8px;border-top:1px solid #dce4df;padding-top:6px }
+			#notice { position:sticky;bottom:0;background:#fcfcf8;padding:5px 10px 8px }
+			#notice:empty,[hidden] { display:none!important }
+			#tracks { width:16px;height:16px }
+			#warning { padding:6px;background:#fcf1d9;color:#714309;border-radius:6px }
+		</style>
+		<section aria-label="Queensland LiDAR">
+			<header>
+				<button id="fold" aria-expanded="true" aria-controls="body">▾ QLD LiDAR</button>
+				<button id="view">3D terrain</button>
+				<button id="close" aria-label="Remove LiDAR layer" title="Remove LiDAR layer">×</button>
+			</header>
+			<div id="body">
+				<label>Surface <select id="mode">
+					<option value="shade">Hillshade</option><option value="relief">Local relief</option>
+					<option value="slope">Slope</option>
+				</select></label>
+				<div class="row"><select aria-label="Elevation survey" id="survey">
+					<option value="latest">Service mosaic</option>
+				</select><button id="find" title="Find surveys at the centre of this view">Years here</button></div>
+				<small id="surveyNote"></small>
+				<label>Compare <select id="comparison">
+					<option value="none">Terrain only</option>
+					<option value="difference">Height difference</option>
+					<option value="aerial">Aerial photo</option>
+					<option value="sheet" disabled>Aligned map sheet</option>
+				</select></label>
+				<label id="referenceRow" hidden>Against <select id="reference">
+					<option value="">Choose survey</option>
+				</select></label>
+				<div class="row" id="photoRow" hidden>
+					<select id="aerial" aria-label="Aerial capture"><option value="">Choose photo</option></select>
+					<button id="findPhotos">Find photos</button>
+				</div>
+				<small id="compareNote"></small>
+				<div id="ranges"></div>
+				<label><input id="tracks" type="checkbox">Lost Tracks · possible benches</label>
+				<label id="roadRow" hidden><input id="hideRoads" type="checkbox">Hide near mapped QLD roads</label>
+				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
+				<small id="hint" hidden>Drag to rotate and tilt · right-drag or two fingers to pan · scroll or pinch to zoom · Esc to exit</small>
+				<button id="retry" hidden>Retry missing tiles</button>
+				<details><summary>© State of Queensland · CC BY-NC</summary>
+					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
+					(Department of Natural Resources and Mines, Manufacturing, and Regional and Rural Development);
+					© Commonwealth of Australia (Geoscience Australia, The Australian Hydrographic Office);
+					© www.deepreef.org ${(/* @__PURE__ */ new Date()).getFullYear()}. Survey coverage and resolution vary.
+					In consideration of the State of Queensland permitting use of this data you acknowledge and agree
+					that the State gives no warranty in relation to the data (including accuracy, reliability, completeness,
+					currency or suitability) and accepts no liability (including without limitation, liability in negligence)
+					for any loss, damage or costs (including consequential damage) relating to any use of the data.</small>
+				</details>
+			</div>
+			<div id="notice" role="status"></div>
+		</section>`;
+    const el = (id) => root.getElementById(id);
+    for (const name of ["pointerdown", "mousedown", "dblclick", "click", "wheel", "touchstart", "contextmenu", "keydown"]) {
+      host.addEventListener(name, (e) => e.stopPropagation());
+    }
+    const resize = () => {
+      root.querySelector("section").style.maxHeight = Math.max(90, map.getSize().y - 50) + "px";
+      host.style.maxWidth = Math.max(140, map.getSize().x - 20) + "px";
+    };
+    map.getContainer().appendChild(host);
+    map.on("resize", resize);
+    resize();
+    el("fold").onclick = () => {
+      const folded = el("body").hidden = !el("body").hidden;
+      el("fold").textContent = `${folded ? "▸" : "▾"} QLD LiDAR`;
+      el("fold").setAttribute("aria-expanded", String(!folded));
+    };
+    el("view").onclick = actions.toggle3d;
+    el("close").onclick = actions.remove;
+    el("find").onclick = actions.listSurveys;
+    el("findPhotos").onclick = actions.listPhotos;
+    el("retry").onclick = actions.retry;
+    function choices(key, list) {
+      const select = el(key), value = settings[key];
+      select.length = 1;
+      for (const item of list) select.add(new Option(item.label, item.id));
+      if (value && value !== "latest" && !list.some((item) => item.id === value))
+        select.add(new Option(settings[key + "Label"] || value, value));
+      select.value = value;
+    }
+    function explain() {
+      const { comparison, survey, reference } = settings;
+      el("referenceRow").hidden = comparison !== "difference";
+      el("photoRow").hidden = comparison !== "aerial";
+      el("blend").parentNode.hidden = comparison === "none";
+      el("compareNote").textContent = comparison === "difference" ? survey === "latest" || !reference || survey === reference ? "Use Years here and choose two different named surveys." : "Selected ground vs Against: orange higher, blue lower. Colour starts at 25 cm, strongest at 2 m. Survey error can look like change." : comparison === "sheet" ? "Uses the active sheet’s control points. Check alignment against landmarks." : comparison === "aerial" ? "Find photos at the view centre. Gaps show terrain." : el("comparison").querySelector('[value="sheet"]').disabled ? "Align a Historic Map Sheet in 2D to compare it here." : "";
+    }
+    for (const key of ["survey", "reference", "aerial"]) choices(key, []);
+    for (const key of ["mode", "survey", "comparison", "reference", "aerial"]) {
+      el(key).value = settings[key];
+      el(key).onchange = () => {
+        settings[key + "Label"] = el(key).selectedOptions[0].textContent;
+        actions.change(key, el(key).value);
+        explain();
+        if (key === "comparison" && settings.comparison === "aerial" && !settings.aerial) actions.listPhotos();
+        if (key === "comparison" && settings.comparison === "difference" && el("survey").length === 1) actions.listSurveys();
+      };
+    }
+    for (const [key, title, min, max, step, unit] of [
+      ["blend", "Blend", 0, 100, 5, "%"],
+      ["azimuth", "Light", 0, 360, 5, "°"],
+      ["altitude", "Sun angle", 5, 85, 5, "°"],
+      ["exaggeration", "Height", 1, 4, 0.25, "×"],
+      ["opacity", "Opacity", 0, 100, 5, "%"]
+    ]) {
+      const label = document.createElement("label");
+      label.innerHTML = `<span>${title}</span><input id="${key}" type="range" min="${min}" max="${max}"
+			step="${step}" value="${settings[key]}"><output>${settings[key]}${unit}</output>`;
+      el("ranges").appendChild(label);
+      el(key).oninput = () => {
+        const value = Number(el(key).value);
+        label.querySelector("output").value = `${value}${unit}`;
+        actions.change(key, value);
+      };
+    }
+    el("hideRoads").checked = settings.hideRoads;
+    el("hideRoads").onchange = () => actions.change("hideRoads", el("hideRoads").checked);
+    el("roadRow").hidden = el("warning").hidden = !(el("tracks").checked = settings.tracks);
+    el("tracks").onchange = () => {
+      el("roadRow").hidden = el("warning").hidden = !el("tracks").checked;
+      actions.change("tracks", el("tracks").checked);
+    };
+    return {
+      sheet(available) {
+        el("comparison").querySelector('[value="sheet"]').disabled = !available;
+        if (!available && settings.comparison === "sheet") {
+          el("comparison").value = "none";
+          actions.change("comparison", "none");
+        }
+        explain();
+      },
+      photoBusy(busy) {
+        el("findPhotos").disabled = busy;
+        el("findPhotos").textContent = busy ? "Finding…" : "Find photos";
+      },
+      photoError() {
+        el("compareNote").textContent = "Photo lookup failed. Try Find photos again.";
+      },
+      photos(list) {
+        choices("aerial", list);
+        if (!list.length) el("compareNote").textContent = "No photos found at this point.";
+        else explain();
+      },
+      status(text, failed = false) {
+        if (el("notice").textContent !== text) el("notice").textContent = text;
+        el("retry").hidden = !failed;
+      },
+      block(hidden) {
+        el("view").disabled = hidden;
+      },
+      set3d(active) {
+        el("view").textContent = active ? "Back to 2D" : "3D terrain";
+        el("opacity").parentNode.hidden = active;
+        el("hint").hidden = !active;
+        el("retry").hidden = true;
+      },
+      searching(busy) {
+        el("find").disabled = busy;
+        el("find").textContent = busy ? "Finding…" : "Years here";
+      },
+      searchError() {
+        el("surveyNote").textContent = "Could not load survey years. Try again.";
+      },
+      surveys(list) {
+        choices("survey", list);
+        choices("reference", list);
+        el("surveyNote").textContent = list.length ? "Named surveys stay pinned. Refresh years after panning." : "No surveys found at this point.";
+      },
+      remove() {
+        map.off("resize", resize);
+        host.remove();
+      }
+    };
+  }
+
+  // src/lidar/layer.js
+  var LidarProvider = class {
+    create() {
+      const settings = {
+        survey: "latest",
+        azimuth: 315,
+        altitude: 35,
+        exaggeration: 1,
+        mode: "shade",
+        tracks: false,
+        opacity: 100,
+        comparison: "none",
+        aerial: "",
+        reference: "",
+        blend: 65,
+        hideRoads: false,
+        sheetVersion: 0
+      };
+      const source = createTerrainSource();
+      const bounds = L.latLngBounds([-29.25, 137.8], [-9, 154]);
+      const tiles = /* @__PURE__ */ new Map();
+      let explorer, panel, lookup, photoLookup, observer, paintFrame, map;
+      const pending = /* @__PURE__ */ new Set();
+      function status() {
+        if (!map || explorer) return;
+        const waiting = [...tiles.values()].filter((t) => !t.data && !t.error).length;
+        const failed = [...tiles.values()].some((t) => t.error);
+        const visible = [...tiles.values()].filter((t) => t.covered);
+        let text = "";
+        if (blocked()) text = "Return to the flat map to explore LiDAR.";
+        else if (!bounds.intersects(map.getBounds())) text = "Outside Queensland coverage.";
+        else if (map.getZoom() < 12) text = "Zoom in to level 12 to load terrain.";
+        else if (waiting) text = `Loading terrain · ${waiting} tiles left`;
+        else if (failed) text = "Some tiles failed. Retry or choose another survey.";
+        else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
+        else if (settings.tracks && map.getZoom() < 17) text = "Zoom in to level 17 for possible benches.";
+        else if (visible.length) text = `Grid spacing ≈ ${visible[0].data.step.toFixed(1)} m`;
+        const extra = comparisonStatus(tiles.values());
+        panel.status(extra || text, failed || extra.includes("failed"));
+      }
+      function paint() {
+        paintFrame = null;
+        const start = performance.now();
+        for (const canvas of pending) {
+          pending.delete(canvas);
+          const tile = tiles.get(canvas);
+          if (!tile?.data) continue;
+          try {
+            const rgba = renderTerrain(tile.data, settings, false, tile.resources);
+            canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
+            tile.covered = rgba.some((v2, i) => i % 4 === 3 && v2);
+            tile.done?.(null, canvas);
+          } catch (err) {
+            tile.error = true;
+            tile.done?.(err, canvas);
+          }
+          tile.done = null;
+          if (performance.now() - start >= 9) break;
+        }
+        if (pending.size) paintFrame = requestAnimationFrame(paint);
+        status();
+      }
+      function enqueue(canvas) {
+        pending.add(canvas);
+        paintFrame ?? (paintFrame = requestAnimationFrame(paint));
+      }
+      function forget(canvas) {
+        const tile = tiles.get(canvas);
+        if (tile) {
+          tile.abort.abort();
+          clearComparison(tile);
+        }
+        tiles.delete(canvas);
+        pending.delete(canvas);
+      }
+      const Grid = L.GridLayer.extend({
+        createTile(coords, done) {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 256;
+          const tile = { x: coords.x, y: coords.y, z: coords.z, abort: new AbortController(), done };
+          tiles.set(canvas, tile);
+          source.load(coords, settings.survey, tile.abort.signal).then((data) => {
+            if (tile.abort.signal.aborted) return;
+            tile.data = data;
+            syncComparison(map, source, tile, settings, () => enqueue(canvas));
+            enqueue(canvas);
+          }).catch((err) => {
+            if (tile.abort.signal.aborted) return;
+            tile.error = true;
+            done(err, canvas);
+            status();
+          });
+          return canvas;
+        }
+      });
+      const grid = new Grid({
+        bounds,
+        noWrap: true,
+        minZoom: 12,
+        maxNativeZoom: 17,
+        updateWhenIdle: true,
+        updateWhenZooming: false,
+        keepBuffer: 1,
+        className: "dw-lidar-grid",
+        zIndex: 2
+      });
+      grid.on("tileunload", (e) => forget(e.tile));
+      grid.on("loading load", status);
+      function blocked() {
+        const classes = map.getContainer().classList;
+        return classes.contains("dw-3d-active") || classes.contains("dw-vex-perspective-active");
+      }
+      function sync() {
+        if (!map) return;
+        const hidden = blocked();
+        if (hidden && explorer) return close3d();
+        map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
+        map.getContainer().classList.toggle("dw-lidar-3d", !!explorer);
+        panel.block(hidden);
+        if (hidden || explorer) grid.remove();
+        else if (!map.hasLayer(grid)) grid.addTo(map);
+        status();
+      }
+      function close3d() {
+        const old = explorer;
+        explorer = null;
+        old?.destroy(!blocked());
+        panel.set3d(false);
+        sync();
+      }
+      function toggle3d() {
+        if (explorer) return close3d();
+        if (blocked()) return;
+        if (!bounds.contains(map.getCenter())) return panel.status("Centre the map in Queensland first.");
+        grid.remove();
+        try {
+          panel.set3d(true);
+          explorer = openExplorer({
+            map,
+            source,
+            settings: { ...settings },
+            onClose: close3d,
+            onStatus: (text, failed) => panel?.status(text, failed)
+          });
+          sync();
+        } catch (err) {
+          close3d();
+          panel.status(`3D unavailable: ${err.message}`);
+        }
+      }
+      function change(key, value) {
+        settings[key] = value;
+        if (key === "comparison") sync();
+        if (key === "opacity") grid.setOpacity(value / 100);
+        else if (explorer) explorer.update({ ...settings });
+        else if (key === "survey") {
+          if (map.hasLayer(grid)) grid.redraw();
+        } else for (const [canvas, tile] of tiles) if (tile.data) {
+          syncComparison(map, source, tile, settings, () => enqueue(canvas));
+          enqueue(canvas);
+        }
+        status();
+      }
+      function sheetChanged() {
+        panel.sheet(hasSheet(map));
+        if (settings.comparison === "sheet") change("sheetVersion", settings.sheetVersion + 1);
+      }
+      async function listPhotos() {
+        photoLookup?.abort();
+        photoLookup = new AbortController();
+        const { signal } = photoLookup;
+        const centre = explorer?.getCenter() ?? map.getCenter();
+        panel.photoBusy(true);
+        try {
+          const found = await aerialsAt(centre.lat, centre.lng, signal);
+          if (!signal.aborted) panel.photos(found);
+        } catch (_) {
+          if (!signal.aborted) panel.photoError();
+        } finally {
+          if (!signal.aborted) panel.photoBusy(false);
+        }
+      }
+      async function listSurveys() {
+        lookup?.abort();
+        lookup = new AbortController();
+        const { signal } = lookup;
+        const centre = explorer?.getCenter() ?? map.getCenter();
+        panel.searching(true);
+        try {
+          const found = await surveysAt(centre.lat, centre.lng, signal);
+          if (!signal.aborted) panel.surveys(found);
+        } catch (_) {
+          if (!signal.aborted) panel.searchError();
+        } finally {
+          if (!signal.aborted) panel.searching(false);
+        }
+      }
+      const Layer = L.Layer.extend({
+        onAdd(m) {
+          map = m;
+          m.getContainer().classList.add("dw-lidar-open");
+          panel = makePanel(map, settings, {
+            change,
+            toggle3d,
+            listSurveys,
+            listPhotos,
+            retry: () => explorer ? explorer.retry() : grid.redraw(),
+            remove: () => this.remove()
+          });
+          map.on("dw:sheetchange", sheetChanged);
+          sheetChanged();
+          observer = new MutationObserver(sync);
+          observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
+          map.on("moveend", status);
+          sync();
+        },
+        onRemove(m) {
+          observer.disconnect();
+          m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet", "dw-lidar-3d");
+          m.off("moveend", status);
+          m.off("dw:sheetchange", sheetChanged);
+          lookup?.abort();
+          photoLookup?.abort();
+          map = null;
+          explorer?.destroy(false);
+          explorer = null;
+          grid.remove();
+          for (const canvas of tiles.keys()) forget(canvas);
+          cancelAnimationFrame(paintFrame);
+          paintFrame = null;
+          panel.remove();
+          panel = null;
+          source.clear();
+        }
+      });
+      return new Layer();
+    }
+  };
+
+  // src/ui/layer-manager-ui.js
+  var LayerManagerUI = class {
+    constructor(ctrl) {
+      this._ctrl = ctrl;
+    }
+    // -- Archive persistence ------------------------------------------
+    getArchived() {
+      try {
+        return new Set(
+          JSON.parse(localStorage.getItem(CFG.ARCHIVE_KEY) || "[]")
+        );
+      } catch (e) {
+        return /* @__PURE__ */ new Set();
+      }
+    }
+    saveArchived(set) {
+      localStorage.setItem(CFG.ARCHIVE_KEY, JSON.stringify([...set]));
+    }
+    toggleArchived(name, archive) {
+      const set = this.getArchived();
+      archive ? set.add(name) : set.delete(name);
+      this.saveArchived(set);
+    }
+    // -- Leaflet control helpers --------------------------------------
+    _getBaseLayers() {
+      return this._ctrl._layers.filter((l) => !l.overlay);
+    }
+    _getActiveLayerName() {
+      const m = this._ctrl._map;
+      if (!m) return null;
+      for (const item of this._getBaseLayers()) {
+        if (m.hasLayer(item.layer)) return item.name;
+      }
+      return null;
+    }
+    _getLabelForName(name) {
+      const container = this._ctrl.getContainer();
+      if (!container) return null;
+      const base = container.querySelector(".leaflet-control-layers-base");
+      if (!base) return null;
+      for (const label of base.querySelectorAll("label")) {
+        if (!label.querySelector("input[type=radio]")) continue;
+        if (label.dataset.dwName === name) return label;
+        const span = label.querySelector("span");
+        if (span && span.textContent.trim() === name) return label;
+      }
+      return null;
+    }
+    applyArchived() {
+      const archived = this.getArchived();
+      for (const item of this._getBaseLayers()) {
+        const label = this._getLabelForName(item.name);
+        if (label) label.style.display = archived.has(item.name) ? "none" : "";
+      }
+      const container = this._ctrl.getContainer();
+      if (!container) return;
+      const base = container.querySelector(".leaflet-control-layers-base");
+      if (!base) return;
+      for (const grp of base.querySelectorAll(".dw-layer-group")) {
+        const all = [...grp.querySelectorAll("label")];
+        grp.style.display = all.length && all.every((l) => l.style.display === "none") ? "none" : "";
+      }
+    }
+    // -- Manage-layers button and panel -------------------------------
+    addManageButton() {
+      const container = this._ctrl.getContainer();
+      if (!container) return;
+      const base = container.querySelector(".leaflet-control-layers-base");
+      if (!base || base.querySelector(".dw-manage-btn")) return;
+      const wrap = document.createElement("div");
+      wrap.className = "dw-manage-btn";
+      wrap.innerHTML = '<a href="#" class="dw-manage-link">&#9881;&#160;Manage layers</a>';
+      base.appendChild(wrap);
+      wrap.querySelector("a").addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.openPanel();
+      });
+    }
+    openPanel() {
+      const container = this._ctrl.getContainer();
+      const base = container.querySelector(".leaflet-control-layers-base");
+      const titleBar = container.querySelector(".title-bar");
+      if (!base) return;
+      const archived = this.getArchived();
+      const activeName = this._getActiveLayerName();
+      const items = this._getBaseLayers();
+      for (const child of base.children) {
+        child.dataset.dwDisplay = child.style.display;
+        child.style.display = "none";
+      }
+      const origTitle = titleBar ? titleBar.textContent : null;
+      if (titleBar) titleBar.textContent = "Manage Layers";
+      const buildRow = (item, displayName) => {
+        const isActive = item.name === activeName;
+        const checked = !archived.has(item.name);
+        const chkId = "dw-chk-" + item.name.replace(/[^a-z0-9]/gi, "_");
+        return `<label class="dw-manager-row${isActive ? " dw-manager-row--active" : ""}"><input type="checkbox" id="${_escHtml(chkId)}" data-name="${_escHtml(item.name)}"` + (checked ? " checked" : "") + (isActive ? ' disabled title="Switch to another layer before archiving this one"' : "") + `><span class="dw-manager-name">${_escHtml(displayName || item.name)}</span>` + (isActive ? '<span class="dw-badge">active</span>' : "") + "</label>";
+      };
+      const usedNames = /* @__PURE__ */ new Set();
+      let rows = "";
+      for (const group of DW_LAYER_GROUPS) {
+        const groupItems = items.filter((it) => group.names.includes(it.name));
+        if (!groupItems.length) continue;
+        rows += `<div class="dw-manager-group-hd">${_escHtml(group.header)}</div>`;
+        rows += `<div class="dw-manager-group">`;
+        for (const item of groupItems) {
+          usedNames.add(item.name);
+          const short = group.shortLabels && group.shortLabels[item.name];
+          rows += buildRow(item, short);
+        }
+        rows += `</div>`;
+      }
+      for (const item of items) {
+        if (!usedNames.has(item.name)) rows += buildRow(item, null);
+      }
+      const panel = document.createElement("div");
+      panel.className = "dw-manager-panel";
+      panel.innerHTML = `<p class="dw-manager-hint">Uncheck a layer to hide it from the map&#8209;type selector.</p><div class="dw-manager-list">${rows}</div><div class="dw-manager-footer"><a href="#" class="dw-back-link">&#8592;&#160;Back</a></div>`;
+      base.appendChild(panel);
+      panel.querySelector(".dw-manager-list").addEventListener("change", (e) => {
+        if (e.target.type !== "checkbox") return;
+        const name = e.target.getAttribute("data-name");
+        if (name) this.toggleArchived(name, !e.target.checked);
+      });
+      panel.querySelector(".dw-back-link").addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closePanel(panel, origTitle);
+      });
+    }
+    closePanel(panel, origTitle) {
+      const container = this._ctrl.getContainer();
+      const base = container.querySelector(".leaflet-control-layers-base");
+      const titleBar = container.querySelector(".title-bar");
+      if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
+      if (titleBar && origTitle !== null) titleBar.textContent = origTitle;
+      for (const child of base.children) {
+        if ("dwDisplay" in child.dataset) {
+          child.style.display = child.dataset.dwDisplay;
+          delete child.dataset.dwDisplay;
+        }
+      }
+      this.applyArchived();
+    }
+    setup() {
+      setTimeout(() => {
+        this.applyArchived();
+        this.addManageButton();
+      }, 0);
+    }
+  };
 
   // src/providers/raster-providers.js
   var QldGlobeLayerProvider = tokenTileProvider(
@@ -6189,14 +7259,14 @@ void main() {
       },
       _pumpPixelProjection() {
         if (this._interactionHandle || !this._interactionQueue.length) return;
-        const request2 = this._interactionQueue.shift();
-        if (request2.generation !== this._generation || !this._frameIsLive(request2.frame)) {
-          if (request2.generation === this._generation && request2.onError && (!request2.isCurrent || request2.isCurrent())) request2.onError();
+        const request4 = this._interactionQueue.shift();
+        if (request4.generation !== this._generation || !this._frameIsLive(request4.frame)) {
+          if (request4.generation === this._generation && request4.onError && (!request4.isCurrent || request4.isCurrent())) request4.onError();
           this._pumpPixelProjection();
           return;
         }
-        if (request2.action) {
-          if (!request2.isCurrent || request2.isCurrent()) request2.action();
+        if (request4.action) {
+          if (!request4.isCurrent || request4.isCurrent()) request4.action();
           this._pumpPixelProjection();
           return;
         }
@@ -6210,16 +7280,16 @@ void main() {
           if (this._interactionHandle === handle || this._interactionHandle === pending) {
             this._interactionHandle = null;
           }
-          const active = request2.generation === this._generation && (!request2.isCurrent || request2.isCurrent());
+          const active = request4.generation === this._generation && (!request4.isCurrent || request4.isCurrent());
           if (active) {
-            const exact = this._frameIsLive(request2.frame) && points && points[0];
+            const exact = this._frameIsLive(request4.frame) && points && points[0];
             if (exact && Number.isFinite(exact[0]) && Number.isFinite(exact[1])) {
-              request2.callback(exact);
-            } else if (request2.onError) request2.onError();
+              request4.callback(exact);
+            } else if (request4.onError) request4.onError();
           }
           if (handle !== null) this._pumpPixelProjection();
         };
-        handle = options.transformPoints(request2.frame, [request2.pixel], "pixel-2-world", finish);
+        handle = options.transformPoints(request4.frame, [request4.pixel], "pixel-2-world", finish);
         if (settled || handle && handle.completed) {
           this._interactionHandle = null;
           this._pumpPixelProjection();
@@ -7221,11 +8291,11 @@ void main() {
           this._lookups.set(best.key, "none");
           return;
         }
-        const generation = this._generation, request2 = { cancelled: false };
+        const generation = this._generation, request4 = { cancelled: false };
         this._lookups.set(best.key, "pending");
-        this._lookupHandle = request2;
+        this._lookupHandle = request4;
         options.findNeighbour(frame, ground[0], ground[1], (found) => {
-          if (request2.cancelled || generation !== this._generation || frame !== this._frame) return;
+          if (request4.cancelled || generation !== this._generation || frame !== this._frame) return;
           this._lookupHandle = null;
           this._lookups.set(best.key, found ? "found" : "none");
           if (found) this.addNeighbour(found);
@@ -7360,10 +8430,10 @@ void main() {
             draw();
             continue;
           }
-          const generation = this._generation, request2 = { handle: null };
-          this._neighbourRouteHandle = request2;
-          request2.handle = options.transformPoints(neighbour.frame, flat, "world-2-pixel", (pixels) => {
-            if (this._neighbourRouteHandle === request2) this._neighbourRouteHandle = null;
+          const generation = this._generation, request4 = { handle: null };
+          this._neighbourRouteHandle = request4;
+          request4.handle = options.transformPoints(neighbour.frame, flat, "world-2-pixel", (pixels) => {
+            if (this._neighbourRouteHandle === request4) this._neighbourRouteHandle = null;
             if (generation !== this._generation || !neighbour.routeSvg || this._neighbours.get(neighbour.frame.name) !== neighbour) return;
             if (key !== this._currentRouteKey()) {
               this._requestNeighbourRoutes();
@@ -7951,7 +9021,7 @@ void main() {
       cb(null);
       return;
     }
-    const request2 = {
+    const request4 = {
       aborted: false,
       completed: false,
       handles: [],
@@ -7962,9 +9032,9 @@ void main() {
       }
     };
     _ensureQueryAuth((token, session) => {
-      if (request2.aborted) return;
+      if (request4.aborted) return;
       if (!token) {
-        request2.completed = true;
+        request4.completed = true;
         cb(null);
         return;
       }
@@ -7983,9 +9053,9 @@ void main() {
       let remaining = chunks.length;
       let nextChunk = 0, active = 0;
       let successfulChunks = 0, failedChunks = 0;
-      const pump2 = () => {
+      const pump4 = () => {
         const maxConcurrent = operation === "world-2-pixel" && groundDem === "untried" ? 2 : 4;
-        while (!request2.aborted && active < maxConcurrent && nextChunk < chunks.length) {
+        while (!request4.aborted && active < maxConcurrent && nextChunk < chunks.length) {
           const chunk = chunks[nextChunk++];
           active++;
           const coords = chunk.points.map((p) => `${Number(p[0])} ${Number(p[1])}`);
@@ -8007,8 +9077,8 @@ void main() {
                 headers: _vexcelOriginHeaders({ "Content-Type": "application/json" })
               },
               (err, data, raw) => {
-                if (request2.aborted) return;
-                request2.handles = request2.handles.filter((item) => item !== handle);
+                if (request4.aborted) return;
+                request4.handles = request4.handles.filter((item) => item !== handle);
                 const answered = !err && data && Array.isArray(data.points);
                 const status = raw && raw.status || 0;
                 if (ground && answered) groundDem = "accepted";
@@ -8036,22 +9106,22 @@ void main() {
                       chunkResult[i] = result[chunk.start + i] = [x, y];
                     }
                   }
-                  if (onProgress && !request2.aborted) onProgress(chunkResult, chunk.start);
+                  if (onProgress && !request4.aborted) onProgress(chunkResult, chunk.start);
                 } else failedChunks++;
                 if (--remaining === 0) {
-                  request2.completed = true;
+                  request4.completed = true;
                   cb(result, { successfulChunks, failedChunks });
-                } else pump2();
+                } else pump4();
               }
             );
-            request2.handles.push(handle);
+            request4.handles.push(handle);
           };
           send(groundDem !== "refused");
         }
       };
-      pump2();
+      pump4();
     });
-    return request2;
+    return request4;
   }
   var _vexCtl = null;
   var _vexLayer = null;
@@ -9896,10 +10966,10 @@ void main() {
           iconSize: [size, size],
           iconAnchor: [size / 2, size / 2]
         });
-        const sample = vessels.slice(0, 5).map((v2) => _escHtml(v2.name)).join("<br>");
+        const sample2 = vessels.slice(0, 5).map((v2) => _escHtml(v2.name)).join("<br>");
         const more = vessels.length > 5 ? `<br><i>+${vessels.length - 5} more</i>` : "";
         L.marker([lat, lon], { icon, pane: "dwMarinePane", interactive: true }).bindTooltip(
-          `<b>${count} vessels</b><br><span class="dw-cad-sub">${sample}${more}</span>`,
+          `<b>${count} vessels</b><br><span class="dw-cad-sub">${sample2}${more}</span>`,
           { className: "dw-marine-tip", sticky: true }
         ).on("click", () => {
           const zoom = Math.min(map.getZoom() + 2, map.getMaxZoom());
@@ -13152,10 +14222,10 @@ void main() {
         this._fetch();
       },
       _cancel(keep) {
-        for (const [key, request2] of this._inflight) {
+        for (const [key, request4] of this._inflight) {
           if (keep?.has(key)) continue;
           this._inflight.delete(key);
-          gmCancel(request2.handle);
+          gmCancel(request4.handle);
         }
       },
       _fetch() {
@@ -13243,19 +14313,19 @@ void main() {
             previous.complete = complete;
             continue;
           }
-          const request2 = { complete };
-          this._inflight.set(tk, request2);
+          const request4 = { complete };
+          this._inflight.set(tk, request4);
           const fetchTile2 = opts.fetchTile || ((z, tx, ty, cb) => gmGet(
             opts.tileUrl(z, tx, ty),
             { responseType: "arraybuffer", timeout: timeoutMs },
             cb
           ));
-          request2.handle = fetchTile2(
+          request4.handle = fetchTile2(
             tz,
             x,
             y,
             (err, r) => {
-              if (this._inflight.get(tk) !== request2 || !this._group) return;
+              if (this._inflight.get(tk) !== request4 || !this._group) return;
               this._inflight.delete(tk);
               let failed = false;
               if (!err && r && r.status === 200 && r.response) {
@@ -13286,7 +14356,7 @@ void main() {
                 failed = true;
                 if (opts.onTileError && !err && r) opts.onTileError(r.status);
               }
-              request2.complete(failed);
+              request4.complete(failed);
             }
           );
         }
@@ -14367,7 +15437,7 @@ void main() {
   // src/providers/qld-survey.js
   var FIELD = "sirpub.prop.qld_surveycontrol_scdb.mrkcnd_de";
   var LAYERS = [3, 4, 16];
-  var WHERE = `${FIELD} <> 'Destroyed'`;
+  var WHERE2 = `${FIELD} <> 'Destroyed'`;
   var SURVEY_CONDITIONS = [
     { value: "Good", rgb: [22, 163, 74] },
     { value: "Not Found", rgb: [234, 88, 12] },
@@ -14394,7 +15464,7 @@ void main() {
     return JSON.stringify(LAYERS.map((id) => ({
       id,
       source: { type: "mapLayer", mapLayerId: id },
-      definitionExpression: WHERE,
+      definitionExpression: WHERE2,
       drawingInfo: { renderer }
     })));
   }
@@ -14444,7 +15514,7 @@ void main() {
     if (report) lines.push(esc`<a href="${report}" target="_blank" rel="noopener noreferrer">Survey report (PDF) ↗</a>`);
     return lines.join("<br>");
   }
-  var LAYER_DEFS = Object.fromEntries(LAYERS.map((id) => [id, WHERE]));
+  var LAYER_DEFS = Object.fromEntries(LAYERS.map((id) => [id, WHERE2]));
   function surveyIdentifySource() {
     return {
       layerName: CFG.LAYER_SURVEY_MARKS,
@@ -15595,17 +16665,17 @@ void main() {
         maxTiles: 24,
         attribution: 'UXO areas &copy; <a href="https://www.defence.gov.au/about/locations-property/unexploded-ordnance-australia" target="_blank" rel="noreferrer">Department of Defence</a>',
         fetchTile: (z, x, y, cb) => {
-          let cancelled = false;
+          let cancelled2 = false;
           uxoReader().tile(z, x, y).then(
             (buf) => {
-              if (!cancelled) cb(null, buf ? { status: 200, response: buf } : { status: 204, response: null });
+              if (!cancelled2) cb(null, buf ? { status: 200, response: buf } : { status: 204, response: null });
             },
             (e) => {
-              if (!cancelled) cb(e, null);
+              if (!cancelled2) cb(e, null);
             }
           );
           return { aborted: false, _xhr: { abort() {
-            cancelled = true;
+            cancelled2 = true;
           } } };
         },
         missingIsEmpty: true,
@@ -16119,7 +17189,7 @@ void main() {
         return;
       }
       let next = 0, active = 0, finished = false;
-      const pump2 = () => {
+      const pump4 = () => {
         if (finished) return;
         if (next >= urls.length && !active) {
           finished = true;
@@ -16137,11 +17207,11 @@ void main() {
               done(tok);
               return;
             }
-            pump2();
+            pump4();
           });
         }
       };
-      pump2();
+      pump4();
     });
   }
   var NOTES = {
@@ -16730,7 +17800,7 @@ void main() {
   }
 
   // src/providers/route-elevation.js
-  var TILE2 = 256;
+  var TILE3 = 256;
   var _tiles = /* @__PURE__ */ new Map();
   var TILE_CACHE_MAX = 48;
   function decodeTerrarium(rgba) {
@@ -16746,21 +17816,21 @@ void main() {
     return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
   }
   function sampleTile(heights, px, py) {
-    const x = Math.max(0, Math.min(TILE2 - 1.001, px - 0.5));
-    const y = Math.max(0, Math.min(TILE2 - 1.001, py - 0.5));
+    const x = Math.max(0, Math.min(TILE3 - 1.001, px - 0.5));
+    const y = Math.max(0, Math.min(TILE3 - 1.001, py - 0.5));
     const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-    const at = (cx, cy) => heights[cy * TILE2 + cx];
+    const at = (cx, cy) => heights[cy * TILE3 + cx];
     const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
     const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
     return top * (1 - fy) + bottom * fy;
   }
   async function decodePng(buffer) {
     const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/png" }));
-    const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(TILE2, TILE2) : Object.assign(document.createElement("canvas"), { width: TILE2, height: TILE2 });
+    const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(TILE3, TILE3) : Object.assign(document.createElement("canvas"), { width: TILE3, height: TILE3 });
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(bitmap, 0, 0);
     if (bitmap.close) bitmap.close();
-    return ctx.getImageData(0, 0, TILE2, TILE2).data;
+    return ctx.getImageData(0, 0, TILE3, TILE3).data;
   }
   function gmFetchTile(url, cb) {
     const handle = gmGet(url, { responseType: "arraybuffer", timeout: 2e4 }, (err, r) => {
@@ -16778,13 +17848,13 @@ void main() {
     opts = opts || {};
     const z = opts.zoom || CFG.ROUTE_ELEVATION_ZOOM;
     const fetchTile2 = opts.fetchTile || gmFetchTile;
-    const decode = opts.decode || ((buffer) => decodePng(buffer).then(decodeTerrarium));
+    const decode3 = opts.decode || ((buffer) => decodePng(buffer).then(decodeTerrarium));
     const byTile = /* @__PURE__ */ new Map();
     samples.forEach((s, i) => {
       const [fx, fy] = tilePosition(s.lng, s.lat, z);
       const key = z + "/" + Math.floor(fx) + "/" + Math.floor(fy);
       if (!byTile.has(key)) byTile.set(key, []);
-      byTile.get(key).push([i, (fx - Math.floor(fx)) * TILE2, (fy - Math.floor(fy)) * TILE2]);
+      byTile.get(key).push([i, (fx - Math.floor(fx)) * TILE3, (fy - Math.floor(fy)) * TILE3]);
     });
     if (byTile.size > CFG.ROUTE_ELEVATION_MAX_TILES) {
       cb(new Error("too many elevation tiles"));
@@ -16794,18 +17864,18 @@ void main() {
     const values = new Float64Array(samples.length).fill(NaN);
     const keys = [...byTile.keys()];
     const inflight = /* @__PURE__ */ new Set();
-    let next = 0, done = 0, failed = 0, cancelled = false;
+    let next = 0, done = 0, failed = 0, cancelled2 = false;
     const fill = (key, heights) => {
       for (const [i, px, py] of byTile.get(key)) values[i] = sampleTile(heights, px, py);
     };
     const finish = () => {
-      if (cancelled || done < keys.length) return;
-      cancelled = true;
+      if (cancelled2 || done < keys.length) return;
+      cancelled2 = true;
       if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
       else cb(null, values);
     };
-    const pump2 = () => {
-      while (!cancelled && inflight.size < 4 && next < keys.length) {
+    const pump4 = () => {
+      while (!cancelled2 && inflight.size < 4 && next < keys.length) {
         const key = keys[next++];
         const cached = _tiles.get(key);
         if (cached) {
@@ -16819,29 +17889,29 @@ void main() {
         inflight.add(slot);
         slot.request = fetchTile2(url, (err, buffer) => {
           inflight.delete(slot);
-          if (cancelled) return;
+          if (cancelled2) return;
           const settle = (heights) => {
-            if (cancelled) return;
-            if (heights && heights.length === TILE2 * TILE2) {
+            if (cancelled2) return;
+            if (heights && heights.length === TILE3 * TILE3) {
               cacheTile(key, heights);
               fill(key, heights);
             } else failed++;
             done++;
-            pump2();
+            pump4();
           };
           if (err || !buffer) {
             settle(null);
             return;
           }
-          Promise.resolve().then(() => decode(buffer)).then(settle, () => settle(null));
+          Promise.resolve().then(() => decode3(buffer)).then(settle, () => settle(null));
         });
       }
       finish();
     };
-    pump2();
+    pump4();
     return {
       cancel() {
-        cancelled = true;
+        cancelled2 = true;
         for (const slot of inflight) {
           try {
             slot.request && slot.request.abort();
@@ -17280,17 +18350,17 @@ void main() {
   function loadPoiTiles(tiles, { template, z, fetchTile: fetchTile2 = gmFetchTile2, concurrency = 6, onProgress }, cb) {
     const results = new Array(tiles.length);
     const inflight = /* @__PURE__ */ new Set();
-    let next = 0, completed = 0, failed = 0, cancelled = false, finished = false;
+    let next = 0, completed = 0, failed = 0, cancelled2 = false, finished = false;
     const progress = () => {
       if (onProgress) onProgress(completed, tiles.length);
     };
     const finish = () => {
-      if (finished || cancelled || completed < tiles.length) return;
+      if (finished || cancelled2 || completed < tiles.length) return;
       finished = true;
       cb(null, { tiles: results.filter(Boolean), failed });
     };
-    const pump2 = () => {
-      while (!cancelled && inflight.size < concurrency && next < tiles.length) {
+    const pump4 = () => {
+      while (!cancelled2 && inflight.size < concurrency && next < tiles.length) {
         const i = next++;
         const [x, y] = tiles[i];
         const key = template + "|" + z + "/" + x + "/" + y;
@@ -17307,7 +18377,7 @@ void main() {
           inflight.add(slot);
           slot.request = fetchTile2(url, (err, buffer) => {
             inflight.delete(slot);
-            if (cancelled) return;
+            if (cancelled2) return;
             let decoded = null;
             if (!err && buffer) {
               try {
@@ -17325,17 +18395,17 @@ void main() {
             } else failed++;
             completed++;
             progress();
-            pump2();
+            pump4();
           });
         };
         attempt(false);
       }
       finish();
     };
-    pump2();
+    pump4();
     return {
       cancel() {
-        cancelled = true;
+        cancelled2 = true;
         for (const slot of inflight) {
           try {
             slot.request && slot.request.abort && slot.request.abort();
@@ -17445,23 +18515,23 @@ void main() {
       } };
     }
     const samples = resampleRoute(route);
-    let cancelled = false, inner = null, elevationJob = null, tileResult = null, elevation = null;
+    let cancelled2 = false, inner = null, elevationJob = null, tileResult = null, elevation = null;
     let marks = null, marksJob = null;
     const stop = () => {
-      cancelled = true;
+      cancelled2 = true;
       if (inner) inner.cancel();
       if (elevationJob && elevationJob.cancel) elevationJob.cancel();
       if (marksJob && marksJob.cancel) marksJob.cancel();
     };
-    const fail = (error) => {
-      if (!cancelled) {
+    const fail2 = (error) => {
+      if (!cancelled2) {
         stop();
         cb(error);
       }
     };
     const finish = () => {
-      if (cancelled || !tileResult || !elevation || !marks) return;
-      cancelled = true;
+      if (cancelled2 || !tileResult || !elevation || !marks) return;
+      cancelled2 = true;
       const lines = tileResult.tiles.flatMap(tileLines);
       const features = courseFeatures({ route, samples, elevations: elevation.values, lines, metric: opts.metric !== false });
       const pois = selectRoutePois(tileResult.tiles.concat([{ pois: marks, busStops: [] }]), route, radius).concat(features).sort((a, b) => a.along - b.along || a.offset - b.offset);
@@ -17493,9 +18563,9 @@ void main() {
       marks = [];
     }
     (opts.resolveTemplate || resolveTileTemplate)((err, template) => {
-      if (cancelled) return;
+      if (cancelled2) return;
       if (err || !template) {
-        fail(poiError("tiles", "Couldn't reach the OpenFreeMap map-data index. Try again shortly."));
+        fail2(poiError("tiles", "Couldn't reach the OpenFreeMap map-data index. Try again shortly."));
         return;
       }
       inner = loadPoiTiles(tiles, {
@@ -17504,9 +18574,9 @@ void main() {
         fetchTile: opts.fetchTile,
         onProgress: opts.onProgress
       }, (_err, result) => {
-        if (cancelled) return;
+        if (cancelled2) return;
         if (tiles.length && result.failed === tiles.length) {
-          fail(poiError("tiles", "Couldn't load map data for this route. Try again shortly."));
+          fail2(poiError("tiles", "Couldn't load map data for this route. Try again shortly."));
           return;
         }
         tileResult = result;
@@ -18305,345 +19375,6 @@ void main() {
       this.search();
     }
   };
-
-  // src/providers/qld-historical-maps.js
-  function _adj(m) {
-    return [
-      m[4] * m[8] - m[5] * m[7],
-      m[2] * m[7] - m[1] * m[8],
-      m[1] * m[5] - m[2] * m[4],
-      m[5] * m[6] - m[3] * m[8],
-      m[0] * m[8] - m[2] * m[6],
-      m[2] * m[3] - m[0] * m[5],
-      m[3] * m[7] - m[4] * m[6],
-      m[1] * m[6] - m[0] * m[7],
-      m[0] * m[4] - m[1] * m[3]
-    ];
-  }
-  function _multmm(a, b) {
-    const r = [];
-    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
-      let s = 0;
-      for (let k = 0; k < 3; k++) s += a[3 * i + k] * b[3 * k + j];
-      r[3 * i + j] = s;
-    }
-    return r;
-  }
-  function _multmv(m, v2) {
-    return [
-      m[0] * v2[0] + m[1] * v2[1] + m[2] * v2[2],
-      m[3] * v2[0] + m[4] * v2[1] + m[5] * v2[2],
-      m[6] * v2[0] + m[7] * v2[1] + m[8] * v2[2]
-    ];
-  }
-  function _basisToPoints(p) {
-    const m = [p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], 1, 1, 1];
-    const v2 = _multmv(_adj(m), [p[3][0], p[3][1], 1]);
-    return _multmm(m, [v2[0], 0, 0, 0, v2[1], 0, 0, 0, v2[2]]);
-  }
-  function _general2DProjection(src, dst) {
-    return _multmm(_basisToPoints(dst), _adj(_basisToPoints(src)));
-  }
-  function _quadToMatrix3d(w, h, dst) {
-    const src = [[0, 0], [w, 0], [w, h], [0, h]];
-    const t = _general2DProjection(src, dst);
-    for (let i = 0; i < 9; i++) t[i] = t[i] / t[8];
-    const m = [
-      t[0],
-      t[3],
-      0,
-      t[6],
-      t[1],
-      t[4],
-      0,
-      t[7],
-      0,
-      0,
-      1,
-      0,
-      t[2],
-      t[5],
-      0,
-      t[8]
-    ];
-    return "matrix3d(" + m.join(",") + ")";
-  }
-  function _triAffine(s, d) {
-    const x0 = s[0][0], y0 = s[0][1], x1 = s[1][0], y1 = s[1][1], x2 = s[2][0], y2 = s[2][1];
-    const det = x0 * (y1 - y2) - x1 * (y0 - y2) + x2 * (y0 - y1);
-    if (!det) return [1, 0, 0, 1, 0, 0];
-    const X0 = d[0][0], X1 = d[1][0], X2 = d[2][0], Y0 = d[0][1], Y1 = d[1][1], Y2 = d[2][1];
-    const a = (X0 * (y1 - y2) + X1 * (y2 - y0) + X2 * (y0 - y1)) / det;
-    const c = (X0 * (x2 - x1) + X1 * (x0 - x2) + X2 * (x1 - x0)) / det;
-    const e = (X0 * (x1 * y2 - x2 * y1) + X1 * (x2 * y0 - x0 * y2) + X2 * (x0 * y1 - x1 * y0)) / det;
-    const b = (Y0 * (y1 - y2) + Y1 * (y2 - y0) + Y2 * (y0 - y1)) / det;
-    const dd = (Y0 * (x2 - x1) + Y1 * (x0 - x2) + Y2 * (x1 - x0)) / det;
-    const f = (Y0 * (x1 * y2 - x2 * y1) + Y1 * (x2 * y0 - x0 * y2) + Y2 * (x0 * y1 - x1 * y0)) / det;
-    return [a, b, c, dd, e, f];
-  }
-  var OVERLAY_PANE = "dwHistMapPane";
-  var _GRID = 2;
-  var _CORNER_IDX = /* @__PURE__ */ new Set([0, 2, 6, 8]);
-  var _activeOverlay = null;
-  var _ALIGN_KEEP = 25;
-  function _alignStore() {
-    try {
-      const all = JSON.parse(GM_getValue(CFG.HIST_MAP_ALIGN_KEY, "{}"));
-      return all && typeof all === "object" && !Array.isArray(all) ? all : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  function _histAlignPoints(entry, count) {
-    const pts = entry && entry.pts;
-    if (!Array.isArray(pts) || pts.length !== count) return null;
-    const ok = pts.every((p) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180);
-    return ok ? pts.map((p) => [p[0], p[1]]) : null;
-  }
-  function _histAlignUpdated(all, url, pts, now) {
-    const next = { ...all };
-    if (pts) next[url] = { t: now, pts: pts.map((p) => [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]) };
-    else delete next[url];
-    const keep = Object.keys(next).sort((a, b) => (next[b].t || 0) - (next[a].t || 0)).slice(0, _ALIGN_KEEP);
-    return Object.fromEntries(keep.map((k) => [k, next[k]]));
-  }
-  function _alignSave(url, pts) {
-    try {
-      GM_setValue(CFG.HIST_MAP_ALIGN_KEY, JSON.stringify(_histAlignUpdated(_alignStore(), url, pts, Date.now())));
-    } catch (_) {
-    }
-  }
-  function makeDistortableMapOverlay(map, opts) {
-    const scanUrl = _histMapScanUrl(opts.url);
-    if (!scanUrl) return null;
-    if (_activeOverlay) _activeOverlay.remove();
-    if (!map.getPane(OVERLAY_PANE)) {
-      map.createPane(OVERLAY_PANE);
-      map.getPane(OVERLAY_PANE).style.zIndex = "350";
-    }
-    const pane = map.getPane(OVERLAY_PANE);
-    pane.style.pointerEvents = "none";
-    const wrap = L.DomUtil.create("div", "dw-histmap-warp", pane);
-    wrap.style.cssText = "position:absolute;left:0;top:0;transform-origin:0 0;opacity:0.7;";
-    const [NW, NE, SE, SW] = opts.corners;
-    const gridLL = [];
-    for (let r = 0; r <= _GRID; r++) for (let cc = 0; cc <= _GRID; cc++) {
-      const u = cc / _GRID, v2 = r / _GRID;
-      const tLat = NW[0] + (NE[0] - NW[0]) * u, tLng = NW[1] + (NE[1] - NW[1]) * u;
-      const bLat = SW[0] + (SE[0] - SW[0]) * u, bLng = SW[1] + (SE[1] - SW[1]) * u;
-      gridLL.push([tLat + (bLat - tLat) * v2, tLng + (bLng - tLng) * v2]);
-    }
-    const cornerIcon = L.divIcon({ className: "dw-histmap-handle", iconSize: [16, 16] });
-    const midIcon = L.divIcon({ className: "dw-histmap-handle dw-histmap-handle--mid", iconSize: [14, 14] });
-    const saved = _histAlignPoints(_alignStore()[scanUrl], gridLL.length);
-    const markers = (saved || gridLL).map((ll, i) => L.marker(ll, {
-      draggable: true,
-      zIndexOffset: 2e3,
-      icon: _CORNER_IDX.has(i) ? cornerIcon : midIcon
-    }).addTo(map));
-    const tris = [];
-    for (let r = 0; r < _GRID; r++) for (let cc = 0; cc < _GRID; cc++) {
-      const tl = r * (_GRID + 1) + cc, tr = tl + 1, bl = tl + (_GRID + 1), br = bl + 1;
-      tris.push([tl, tr, br], [tl, br, bl]);
-    }
-    let W = 0, H = 0, srcPts = [];
-    const triDivs = [];
-    const dilate = (t, px) => {
-      const cx = (t[0][0] + t[1][0] + t[2][0]) / 3, cy = (t[0][1] + t[1][1] + t[2][1]) / 3;
-      return t.map(([x, y]) => {
-        const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1;
-        return [x + dx / l * px, y + dy / l * px];
-      });
-    };
-    const buildTris = () => {
-      srcPts = [];
-      for (let r = 0; r <= _GRID; r++) for (let cc = 0; cc <= _GRID; cc++) srcPts.push([cc / _GRID * W, r / _GRID * H]);
-      tris.forEach((t) => {
-        const div = L.DomUtil.create("div", "dw-histmap-tri", wrap);
-        div.style.cssText = `position:absolute;left:0;top:0;width:${W}px;height:${H}px;transform-origin:0 0;background-size:${W}px ${H}px;background-repeat:no-repeat;`;
-        div.style.backgroundImage = `url("${scanUrl.replace(/["\\]/g, "\\$&")}")`;
-        const s = dilate([srcPts[t[0]], srcPts[t[1]], srcPts[t[2]]], 1);
-        div.style.clipPath = `polygon(${s[0][0]}px ${s[0][1]}px, ${s[1][0]}px ${s[1][1]}px, ${s[2][0]}px ${s[2][1]}px)`;
-        triDivs.push(div);
-      });
-    };
-    const update = () => {
-      if (!W || !H || !triDivs.length) return;
-      const pts = markers.map((m) => {
-        const p = map.latLngToLayerPoint(m.getLatLng());
-        return [p.x, p.y];
-      });
-      tris.forEach((t, i) => {
-        const s = [srcPts[t[0]], srcPts[t[1]], srcPts[t[2]]];
-        const d = [pts[t[0]], pts[t[1]], pts[t[2]]];
-        triDivs[i].style.transform = "matrix(" + _triAffine(s, d).join(",") + ")";
-      });
-    };
-    const probe = new Image();
-    probe.addEventListener("load", () => {
-      W = probe.naturalWidth;
-      H = probe.naturalHeight;
-      buildTris();
-      update();
-    });
-    probe.addEventListener("error", () => setMsg("Couldn't load the map scan."));
-    probe.src = scanUrl;
-    markers.forEach((m) => m.on("drag", update));
-    const remember = () => {
-      _alignSave(scanUrl, markers.map((m) => {
-        const ll = m.getLatLng();
-        return [ll.lat, ll.lng];
-      }));
-      setMsg("Alignment saved.", true);
-    };
-    markers.forEach((m) => m.on("dragend", remember));
-    const onMove = () => update();
-    map.on("move zoom viewreset zoomend moveend", onMove);
-    const ctl = L.DomUtil.create("div", "dw-histmap-ctl");
-    ctl.innerHTML = `<div class="dw-histmap-ttl">${_escHtml((opts.title || "Historical map").slice(0, 60))}</div><label>Opacity <input type="range" class="dw-histmap-op" min="0" max="1" step="0.05" value="0.7"></label><div class="dw-histmap-msg"></div><div class="dw-histmap-btns"><button type="button" class="dw-histmap-lock">Hide points</button><button type="button" class="dw-histmap-fit">Reset points</button><button type="button" class="dw-histmap-del">Remove</button></div>`;
-    map.getContainer().appendChild(ctl);
-    L.DomEvent.disableClickPropagation(ctl);
-    L.DomEvent.disableScrollPropagation(ctl);
-    const msgEl = ctl.querySelector(".dw-histmap-msg");
-    const setMsg = (t, ok) => {
-      if (!msgEl) return;
-      msgEl.textContent = t || "";
-      if (msgEl.classList) msgEl.classList.toggle("dw-histmap-msg--ok", !!ok);
-    };
-    if (saved) setMsg("Using your saved alignment.", true);
-    ctl.querySelector(".dw-histmap-op").addEventListener("input", (e) => {
-      wrap.style.opacity = e.target.value;
-    });
-    ctl.querySelector(".dw-histmap-fit").addEventListener("click", () => {
-      markers.forEach((m, i) => m.setLatLng(gridLL[i]));
-      update();
-      _alignSave(scanUrl, null);
-      setMsg("Back to the sheet's own corners.", true);
-    });
-    const box = map.getContainer();
-    const lockBtn = ctl.querySelector(".dw-histmap-lock");
-    lockBtn.addEventListener("click", () => {
-      const hidden = box.classList.toggle("dw-histmap-locked");
-      lockBtn.textContent = hidden ? "Show points" : "Hide points";
-    });
-    const handle = {
-      remove() {
-        map.off("move zoom viewreset zoomend moveend", onMove);
-        markers.forEach((m) => m.remove());
-        if (wrap.parentNode) wrap.remove();
-        if (ctl.parentNode) ctl.remove();
-        if (box.classList) box.classList.remove("dw-histmap-locked");
-        if (_activeOverlay === handle) _activeOverlay = null;
-      }
-    };
-    ctl.querySelector(".dw-histmap-del").addEventListener("click", () => handle.remove());
-    _activeOverlay = handle;
-    return handle;
-  }
-  function _pick(a, keys) {
-    for (const k of keys) {
-      const v2 = a[k];
-      if (v2 !== null && v2 !== void 0 && String(v2).trim() && String(v2).trim().toLowerCase() !== "null") {
-        return String(v2).trim();
-      }
-    }
-    return "";
-  }
-  function _yearOf(v2) {
-    const m = String(v2 || "").match(/\b(1[6-9]\d\d|20\d\d)\b/);
-    return m ? m[1] : "";
-  }
-  function _histMapScanUrl(value) {
-    if (typeof value !== "string") return "";
-    const raw = value.trim();
-    if (!/^https:\/\//i.test(raw) || /["\\\x00-\x1f\x7f]/.test(raw)) return "";
-    try {
-      const url = new URL(raw);
-      if (url.protocol !== "https:" || !(url.hostname === "qld.gov.au" || url.hostname.endsWith(".qld.gov.au")) || url.username || url.password || url.port) return "";
-      return url.href;
-    } catch (_) {
-      return "";
-    }
-  }
-  function _histMapSheet(attrs) {
-    const a = attrs || {};
-    const title = _pick(a, ["Title", "title"]) || "Untitled sheet";
-    const year = _yearOf(_pick(a, ["Publication date", "publication_date"]));
-    const scale = _pick(a, ["Map scale", "map_scale"]);
-    const link = _histMapScanUrl(_pick(a, ["Download link", "download_link"]));
-    const preview = _pick(a, ["Map preview", "map_preview"]);
-    const w = parseFloat(_pick(a, ["Bounding box west longitude", "boundingboxwestlongitude"]));
-    const e = parseFloat(_pick(a, ["Bounding box east longitude", "boundingboxeastlongitude"]));
-    const n = parseFloat(_pick(a, ["Bounding box north latitude", "boundingboxnorthlatitude"]));
-    const s = parseFloat(_pick(a, ["Bounding box south latitude", "boundingboxsouthlatitude"]));
-    const bbox = [w, s, e, n].every(Number.isFinite) ? { w, s, e, n } : null;
-    return { title, year, scale, link, preview, bbox };
-  }
-  function _histMapsSectionHtml(sheets) {
-    const usable = sheets.map((m) => ({ ...m, link: _histMapScanUrl(m.link) })).filter((m) => m.link);
-    if (!usable.length) return "";
-    const rows = usable.slice(0, 30).map((m) => {
-      const meta = [m.year, m.scale ? "1:" + m.scale : ""].filter(Boolean).join(" · ");
-      const bboxAttr = m.bbox ? ` data-w="${m.bbox.w}" data-s="${m.bbox.s}" data-e="${m.bbox.e}" data-n="${m.bbox.n}"` : "";
-      const overlayBtn = m.bbox ? `<a href="#" class="dw-histmap-overlay-link" data-url="${_escHtml(m.link)}"${bboxAttr} data-title="${_escHtml(m.title)}">Overlay ▦</a>` : "";
-      return `<div class="dw-histmap-row"><div class="dw-histmap-row-t">${esc`<b>${m.title}</b>`}` + (meta ? esc` <span class="dw-cad-sub">${meta}</span>` : "") + `</div><div class="dw-histmap-row-a"><a href="${_escHtml(m.link)}" target="_blank" rel="noreferrer">Open scan ↗</a>` + (overlayBtn ? " &nbsp; " + overlayBtn : "") + `</div></div>`;
-    });
-    return `<div class="dw-histmap-list"><div class="dw-histmap-hd">Historical map sheets here (${usable.length})</div>${rows.join("")}</div>`;
-  }
-  var _HIST_MAX_SCALE = 3e5;
-  function fetchHistMapSheets(map, latlng, cb) {
-    arcgisIdentify(map, latlng, {
-      baseUrl: CFG.QLD_HIST_MAPS_SERVICE,
-      layers: "all:" + CFG.QLD_HIST_MAPS_LAYER_IDS,
-      tolerance: 1
-    }, (err, _feat, raw) => {
-      const results = raw && raw.results || [];
-      const seen = /* @__PURE__ */ new Set();
-      const sheets = results.map((r) => _histMapSheet(r.attributes || {})).filter((m) => {
-        if (!m.link || seen.has(m.link)) return false;
-        seen.add(m.link);
-        const s = parseFloat(m.scale);
-        return !Number.isFinite(s) || s <= _HIST_MAX_SCALE;
-      });
-      sheets.sort((a, b) => (parseFloat(a.scale) || 9e9) - (parseFloat(b.scale) || 9e9) || Number(b.year || 0) - Number(a.year || 0));
-      cb(sheets);
-    });
-  }
-  var _histMapHookInstalled = false;
-  function _ensureHistMapHook(map) {
-    if (_histMapHookInstalled) return;
-    _histMapHookInstalled = true;
-    document.addEventListener("click", (e) => {
-      const a = e.target && e.target.closest && e.target.closest(".dw-histmap-overlay-link");
-      if (!a) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const n = parseFloat(a.dataset.n), s = parseFloat(a.dataset.s);
-      const w = parseFloat(a.dataset.w), ea = parseFloat(a.dataset.e);
-      const url = _histMapScanUrl(a.dataset.url);
-      if (![n, s, w, ea].every(Number.isFinite) || !url) return;
-      makeDistortableMapOverlay(map, {
-        url,
-        title: a.dataset.title || "",
-        corners: [[n, w], [n, ea], [s, ea], [s, w]]
-        // TL,TR,BR,BL
-      });
-    }, true);
-  }
-  var HistoricalMapsIndexProvider = arcgisExportProvider({
-    baseUrl: CFG.QLD_HIST_MAPS_SERVICE,
-    showLayers: CFG.QLD_HIST_MAPS_LAYER_IDS,
-    pane: "dwHistMapIndexPane",
-    paneZIndex: 388,
-    opacity: 0.7,
-    minZoom: 9,
-    maxZoom: 25,
-    attribution: 'Historical maps &copy; <a href="https://www.data.qld.gov.au/" target="_blank" rel="noreferrer">State of Queensland (Resources)</a>',
-    // The sheet chooser lives in the right-click / long-press location popup
-    // (see _injectIdentifyIntoPopup) — no hover panel — so panning never pops
-    // a floating menu. onAdd only wires the delegated Overlay-link click.
-    onAdd: (layer, map) => _ensureHistMapHook(map)
-  });
 
   // src/tokens.js
   var TokenManagerBase = class {
@@ -19862,6 +20593,9 @@ void main() {
         ".dw-histmap-tri { pointer-events: none; }",
         ".dw-histmap-locked .dw-histmap-handle { display: none; }",
         ".dw-histmap-ctl .dw-histmap-msg.dw-histmap-msg--ok { color: #15803d; }",
+        ".dw-lidar-sheet .dw-histmap-warp { visibility:hidden; }",
+        ".dw-lidar-open .dw-histmap-ctl { left:12px;right:auto; }",
+        ".dw-lidar-3d .dw-histmap-ctl { display:none; }",
         ".dw-popup-ident-mining .dw-mine-hd { font-weight: 700; margin-bottom: 3px; }",
         ".dw-popup-ident-mining .dw-mine-row { margin: 4px 0; padding-top: 4px; border-top: 1px solid rgba(0,0,0,.12); }",
         ".dw-popup-ident-mining .dw-mine-list { max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }",

@@ -1,5 +1,6 @@
 import { terrainRenderer } from "./gl.js";
 import { renderTerrain } from "./relief.js";
+import { syncComparison, clearComparison, comparisonStatus } from "./comparison.js";
 
 const DETAIL = 17;
 const clamp = (x, low, high) => Math.max(low, Math.min(x, high));
@@ -28,6 +29,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	const aspect = () => canvas.height / canvas.width;
 	function dispose(tile) {
 		tile.abort.abort();
+		clearComparison(tile);
 		renderer.release(tile);
 	}
 	function discardPrevious() {
@@ -37,11 +39,18 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	function requestDraw() {
 		if (!closed) raf ??= requestAnimationFrame(draw);
 	}
+	function compare(tile) {
+		syncComparison(map, source, tile, settings, () => {
+			tile.repaint = true;
+			requestDraw();
+		});
+	}
 	function request(tile) {
 		source.load(tile, settings.survey, tile.abort.signal).then(data => {
 			if (tile.abort.signal.aborted) return;
 			tile.data = data;
 			tile.empty = !data.heights.some(Number.isFinite);
+			if (!tile.empty) compare(tile);
 			tile.repaint = !tile.empty;
 			requestDraw();
 		}).catch(() => {
@@ -104,7 +113,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		for (const tile of tiles.values()) {
 			if (tile.repaint && performance.now() - start < 10) {
 				tile.repaint = false;
-				renderer.upload(tile, renderTerrain(tile.data, settings, true));
+				renderer.upload(tile, renderTerrain(tile.data, settings, true, tile.resources));
 			}
 			if (tile.repaint) requestDraw();
 			if (tile.error) failed++;
@@ -132,7 +141,19 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		const state = pending ? `Loading ${pending} tiles` : failed ? `${failed} failed · R to retry` :
 			!ready ? "No heights for this area" : settings.tracks && zoom < DETAIL ? "Zoom in for benches" :
 				h == null ? "No centre height" : `Centre ${h.toFixed(1)} m`;
-		onStatus(`${info} · ${state}`);
+		const extra = comparisonStatus(tiles.values());
+		onStatus(`${info} · ${extra || state}`, !!failed || extra.includes("failed"));
+	}
+	function retry() {
+		for (const t of tiles.values()) {
+			if (t.error) { t.error = false; request(t); }
+			else if (t.resources && Object.values(t.resources).some(r => r.failed)) {
+				clearComparison(t);
+				compare(t);
+				t.repaint = true;
+			}
+		}
+		requestDraw();
 	}
 	function changed() {
 		moving = dirty = true;
@@ -165,9 +186,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 			case "+": case "=": magnify(0.75); break;
 			case "-": magnify(1.33); break;
 			case "n": case "N": bearing = 0; break;
-			case "r": case "R":
-				for (const t of tiles.values()) if (t.error) { t.error = false; request(t); }
-				break;
+			case "r": case "R": retry(); break;
 			default: return;
 		}
 		event.preventDefault();
@@ -215,6 +234,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	map.on("resize", resize);
 	resize();
 	return {
+		retry,
 		getCenter: () => map.unproject(camera, DETAIL),
 		update(next) {
 			if (next.survey !== settings.survey) {
@@ -224,7 +244,12 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 				centre = null;
 				dirty = true;
 			} else {
-				for (const tile of tiles.values()) if (tile.tint) tile.repaint = true;
+				settings = next;
+				discardPrevious();
+				for (const tile of tiles.values()) if (tile.data && !tile.empty) {
+					compare(tile);
+					tile.repaint = true;
+				}
 			}
 			settings = next;
 			requestDraw();

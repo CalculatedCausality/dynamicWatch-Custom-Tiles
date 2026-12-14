@@ -78,7 +78,7 @@ const finite = (v, fallback) => v != null && Number.isFinite(+v) ? +v : fallback
  *   caller's cache key and does not affect drawing.
  * @returns {Uint8ClampedArray} 256x256 RGBA, or 257x257 for the shared mesh edges
  */
-export function renderTerrain({ heights, width, step }, settings = {}, mesh = false) {
+export function renderTerrain({ heights, width, step }, settings = {}, mesh = false, resources = {}) {
 	if (width !== SIZE + 2 * PAD || heights?.length !== width * width || !(step > 0)) {
 		throw new RangeError("renderTerrain needs 288x288 heights and a positive step");
 	}
@@ -92,7 +92,11 @@ export function renderTerrain({ heights, width, step }, settings = {}, mesh = fa
 
 	const relief = mode === "relief" ? localRelief(h, n, Math.min(PAD - 1, Math.max(2, Math.round(10 / step)))) : null;
 	const reliefScale = lift / Math.max(1, step / 2);
-	const benches = tracks ? findBenches(h, n, step) : null;
+	const roads = resources?.roads?.data;
+	const photo = resources?.photo?.data;
+	const reference = resources?.reference?.data?.heights;
+	const mix = (settings.blend ?? 65) / 100;
+	const benches = tracks && (!settings.hideRoads || roads) ? findBenches(h, n, step) : null;
 
 	// Light vectors: the chosen one, plus one each side for relief so that
 	// features lying along the light still show.
@@ -133,8 +137,22 @@ export function renderTerrain({ heights, width, step }, settings = {}, mesh = fa
 					blue = tone * (t < 0 ? 1 : 1 - 0.85 * s);
 				} else red = green = blue = 255 * light;
 			}
+			const vertex = y * 257 + x;
+			if (photo) {
+				const j = vertex * 4, alpha = mix * photo[j + 3] / 255;
+				red += (photo[j] - red) * alpha;
+				green += (photo[j + 1] - green) * alpha;
+				blue += (photo[j + 2] - blue) * alpha;
+			} else if (reference && Number.isFinite(reference[i])) {
+				// Compare raw metres, independent of display exaggeration.
+				const difference = heights[i] - reference[i];
+				const strength = mix * Math.min(1, Math.max(0, Math.abs(difference) - 0.25) / 1.75);
+				red += ((difference > 0 ? 245 : 15) - red) * strength;
+				green += (125 - green) * strength;
+				blue += ((difference > 0 ? 20 : 240) - blue) * strength;
+			}
 			// One sample wider than the detected bed, so it reads at map scale.
-			if (benches && (benches[i] || benches[i - 1] || benches[i + 1] || benches[i - n] || benches[i + n])) {
+			if (benches && !roads?.[vertex] && (benches[i] || benches[i - 1] || benches[i + 1] || benches[i - n] || benches[i + n])) {
 				[red, green, blue] = TRACK_COLOUR;
 			}
 			out[o] = red; out[o + 1] = green; out[o + 2] = blue; out[o + 3] = 255;

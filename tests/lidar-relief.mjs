@@ -61,6 +61,37 @@ test("flat and evenly sloping ground shade correctly", () => {
 	assert.equal(turned, faceNW);
 });
 
+test("terrain differences compare unscaled heights, leave gaps alone and keep the direction", () => {
+	const surface = tile(() => 50, 1, 0);
+	const reference = tile(() => 50, 1, 0);
+	const row = 16 * N + 16;
+	reference.heights.set([48, 52, NaN, 50.2], row);
+	const result = renderTerrain(surface, { blend: 100, exaggeration: 4 }, false, { reference: { data: reference } });
+	assert.deepEqual([...result.slice(0, 16)], [245,125,20,255, 15,125,240,255, 146,146,146,255, 146,146,146,255]);
+});
+
+test("both terrain views use the same image vertices, preserving transparent gaps", () => {
+	const surface = tile(() => 50, 1, 0);
+	const photo = new Uint8ClampedArray(257 * 257 * 4);
+	photo.set([23, 89, 108, 255], 257 * 4);
+	for (const mesh of [false, true]) {
+		const result = renderTerrain(surface, { blend: 100 }, mesh, { photo: { data: photo } });
+		const at = (mesh ? 257 : 256) * 4;
+		assert.deepEqual([...result.slice(at, at + 8)], [23,89,108,255, 146,146,146,255]);
+	}
+});
+
+test("road filtering withholds marks on failure and excludes only mapped samples on success", () => {
+	const surface = tile(bench(22, 4, wavy));
+	const settings = { tracks: true, hideRoads: true };
+	const roads = new Uint8Array(257 * 257);
+	for (let y = 0; y < 257; y++) roads.fill(1, y * 257, y * 257 + 128);
+	assert.equal(marked(renderTerrain(surface, settings, false, { roads: { failed: true } })), 0);
+	const result = renderTerrain(surface, settings, false, { roads: { data: roads } });
+	assert.ok(marked(result) > 0);
+	for (let i = 0; i < result.length; i += 4) if (isTrack(result, i)) assert.ok((i / 4) % 256 >= 128);
+});
+
 test("slope colours follow metres, whatever the zoom", () => {
 	for (const step of [0.53, 1.06, 4.2]) {
 		const t = tile(x => TAN(20) * x, step, 0);

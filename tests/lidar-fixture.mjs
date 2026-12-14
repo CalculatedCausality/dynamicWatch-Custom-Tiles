@@ -2,7 +2,7 @@
 export function terrainTiff(url) {
 	const query = new URL(url).searchParams;
 	const [west, , east, north] = query.get("bbox").split(",").map(Number);
-	const base = query.has("mosaicRule") ? 500 : 350;
+	const base = query.has("mosaicRule") ? (JSON.parse(query.get("mosaicRule")).lockRasterIds[0] === 41 ? 495 : 500) : 350;
 	const cell = (east - west) / 288;
 	const bytes = new ArrayBuffer(256 + 288 * 288 * 4);
 	const view = new DataView(bytes);

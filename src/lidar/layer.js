@@ -2,6 +2,9 @@ import { createTerrainSource, surveysAt } from "./source.js";
 import { renderTerrain } from "./relief.js";
 import { openExplorer } from "./explorer.js";
 import { makePanel } from "./panel.js";
+import { aerialsAt } from "./aerial.js";
+import { hasSheet } from "./sheet.js";
+import { syncComparison, clearComparison, comparisonStatus } from "./comparison.js";
 
 // A single layer owns both views. In the explorer the flat grid is removed,
 // so it cannot compete for requests or show a different survey underneath.
@@ -10,11 +13,12 @@ export class LidarProvider {
 		const settings = {
 			survey: "latest", azimuth: 315, altitude: 35, exaggeration: 1,
 			mode: "shade", tracks: false, opacity: 100,
+			comparison: "none", aerial: "", reference: "", blend: 65, hideRoads: false, sheetVersion: 0,
 		};
 		const source = createTerrainSource();
 		const bounds = L.latLngBounds([-29.25, 137.8], [-9, 154]);
 		const tiles = new Map();
-		let explorer, panel, lookup, observer, paintFrame, map;
+		let explorer, panel, lookup, photoLookup, observer, paintFrame, map;
 		const pending = new Set();
 
 		function status() {
@@ -31,7 +35,8 @@ export class LidarProvider {
 			else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
 			else if (settings.tracks && map.getZoom() < 17) text = "Zoom in to level 17 for possible benches.";
 			else if (visible.length) text = `Grid spacing ≈ ${visible[0].data.step.toFixed(1)} m`;
-			panel.status(text, failed);
+			const extra = comparisonStatus(tiles.values());
+			panel.status(extra || text, failed || extra.includes("failed"));
 		}
 
 		// Changing sunlight or relief should not reload a single height tile.
@@ -44,7 +49,7 @@ export class LidarProvider {
 				const tile = tiles.get(canvas);
 				if (!tile?.data) continue;
 				try {
-					const rgba = renderTerrain(tile.data, settings);
+					const rgba = renderTerrain(tile.data, settings, false, tile.resources);
 					canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
 					tile.covered = rgba.some((v, i) => i % 4 === 3 && v);
 					tile.done?.(null, canvas);
@@ -63,7 +68,11 @@ export class LidarProvider {
 			paintFrame ??= requestAnimationFrame(paint);
 		}
 		function forget(canvas) {
-			tiles.get(canvas)?.abort.abort();
+			const tile = tiles.get(canvas);
+			if (tile) {
+				tile.abort.abort();
+				clearComparison(tile);
+			}
 			tiles.delete(canvas);
 			pending.delete(canvas);
 		}
@@ -71,11 +80,12 @@ export class LidarProvider {
 			createTile(coords, done) {
 				const canvas = document.createElement("canvas");
 				canvas.width = canvas.height = 256;
-				const tile = { abort: new AbortController(), done };
+				const tile = { x: coords.x, y: coords.y, z: coords.z, abort: new AbortController(), done };
 				tiles.set(canvas, tile);
 				source.load(coords, settings.survey, tile.abort.signal).then(data => {
 					if (tile.abort.signal.aborted) return;
 					tile.data = data;
+					syncComparison(map, source, tile, settings, () => enqueue(canvas));
 					enqueue(canvas);
 				}).catch(err => {
 					if (tile.abort.signal.aborted) return;
@@ -102,6 +112,8 @@ export class LidarProvider {
 			if (!map) return;
 			const hidden = blocked();
 			if (hidden && explorer) return close3d();
+			map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
+			map.getContainer().classList.toggle("dw-lidar-3d", !!explorer);
 			panel.block(hidden);
 			if (hidden || explorer) grid.remove();
 			else if (!map.hasLayer(grid)) grid.addTo(map);
@@ -123,8 +135,9 @@ export class LidarProvider {
 				panel.set3d(true);
 				explorer = openExplorer({
 					map, source, settings: { ...settings }, onClose: close3d,
-					onStatus: text => panel?.status(text),
+					onStatus: (text, failed) => panel?.status(text, failed),
 				});
+				sync();
 			} catch (err) {
 				close3d();
 				panel.status(`3D unavailable: ${err.message}`);
@@ -132,10 +145,35 @@ export class LidarProvider {
 		}
 		function change(key, value) {
 			settings[key] = value;
+			if (key === "comparison") sync();
 			if (key === "opacity") grid.setOpacity(value / 100);
 			else if (explorer) explorer.update({ ...settings });
-			else if (key === "survey") grid.redraw();
-			else for (const [canvas, tile] of tiles) if (tile.data) enqueue(canvas);
+			else if (key === "survey") {
+				if (map.hasLayer(grid)) grid.redraw();
+			} else for (const [canvas, tile] of tiles) if (tile.data) {
+				syncComparison(map, source, tile, settings, () => enqueue(canvas));
+				enqueue(canvas);
+			}
+			status();
+		}
+		function sheetChanged() {
+			panel.sheet(hasSheet(map));
+			if (settings.comparison === "sheet") change("sheetVersion", settings.sheetVersion + 1);
+		}
+		async function listPhotos() {
+			photoLookup?.abort();
+			photoLookup = new AbortController();
+			const { signal } = photoLookup;
+			const centre = explorer?.getCenter() ?? map.getCenter();
+			panel.photoBusy(true);
+			try {
+				const found = await aerialsAt(centre.lat, centre.lng, signal);
+				if (!signal.aborted) panel.photos(found);
+			} catch (_) {
+				if (!signal.aborted) panel.photoError();
+			} finally {
+				if (!signal.aborted) panel.photoBusy(false);
+			}
 		}
 		async function listSurveys() {
 			lookup?.abort();
@@ -145,7 +183,7 @@ export class LidarProvider {
 			panel.searching(true);
 			try {
 				const found = await surveysAt(centre.lat, centre.lng, signal);
-				if (!signal.aborted) panel.surveys(found, settings.survey);
+				if (!signal.aborted) panel.surveys(found);
 			} catch (_) {
 				if (!signal.aborted) panel.searchError();
 			} finally {
@@ -155,9 +193,13 @@ export class LidarProvider {
 		const Layer = L.Layer.extend({
 			onAdd(m) {
 				map = m;
+				m.getContainer().classList.add("dw-lidar-open");
 				panel = makePanel(map, settings, {
-					change, toggle3d, listSurveys, retry: () => grid.redraw(), remove: () => this.remove(),
+					change, toggle3d, listSurveys, listPhotos, retry: () => explorer ? explorer.retry() : grid.redraw(),
+					remove: () => this.remove(),
 				});
+				map.on("dw:sheetchange", sheetChanged);
+				sheetChanged();
 				observer = new MutationObserver(sync);
 				observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
 				map.on("moveend", status);
@@ -165,8 +207,11 @@ export class LidarProvider {
 			},
 			onRemove(m) {
 				observer.disconnect();
+				m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet", "dw-lidar-3d");
 				m.off("moveend", status);
+				m.off("dw:sheetchange", sheetChanged);
 				lookup?.abort();
+				photoLookup?.abort();
 				map = null;
 				explorer?.destroy(false);
 				explorer = null;

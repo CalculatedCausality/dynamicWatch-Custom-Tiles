@@ -1,0 +1,56 @@
+import { loadAerial } from "./aerial.js";
+import { loadRoadMask } from "./roads.js";
+import { loadSheet } from "./sheet.js";
+
+// Optional layers belong to a displayed tile, never the cached height array.
+// Change a capture without starting another height request, or vice versa.
+export function syncComparison(map, source, tile, settings, repaint) {
+	const resources = tile.resources ??= {};
+	function use(name, key, load) {
+		const old = resources[name];
+		if (old?.key === key) return;
+		old?.controller.abort();
+		delete resources[name];
+		if (!key) return;
+		const controller = new AbortController();
+		const item = resources[name] = { key, controller, pending: true };
+		Promise.resolve().then(() => load(controller.signal)).then(data => {
+			if (controller.signal.aborted) return;
+			item.data = data;
+			item.missing = name === "photo" ? !data.some((v, i) => i % 4 === 3 && v)
+				: name === "reference" && !data.heights.some(Number.isFinite);
+		}).catch(() => {
+			item.failed = true;
+		}).finally(() => {
+			item.pending = false;
+			if (!controller.signal.aborted) repaint();
+		});
+	}
+	const { comparison, reference, aerial } = settings;
+	const photo = comparison === "sheet" ? `sheet:${settings.sheetVersion}` :
+		comparison === "aerial" && aerial ? `aerial:${aerial}` : null;
+	use("photo", photo, signal => comparison === "sheet"
+		? loadSheet(map, tile, signal) : loadAerial(tile, aerial, signal));
+	use("reference", comparison === "difference" && reference && settings.survey !== "latest" &&
+		settings.survey !== reference ? reference : null, signal => source.load(tile, reference, signal));
+	use("roads", settings.tracks && settings.hideRoads && tile.z === 17 ? "roads" : null,
+		signal => loadRoadMask(tile, signal));
+}
+
+export function clearComparison(tile) {
+	for (const item of Object.values(tile.resources || {})) item.controller.abort();
+	tile.resources = null;
+}
+
+export function comparisonStatus(tiles) {
+	let pending = false, missing = false;
+	for (const tile of tiles) {
+		for (const [name, item] of Object.entries(tile.resources || {})) {
+			if (item.failed) return name === "roads" ? "Road filter failed · marks withheld on affected tiles" :
+				"Comparison failed · terrain only on affected tiles";
+			pending ||= item.pending;
+			missing ||= item.missing;
+		}
+	}
+	return pending ? "Loading comparison…" : missing ? "Partial coverage · gaps show terrain only" : "";
+}

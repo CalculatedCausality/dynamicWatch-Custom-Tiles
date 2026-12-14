@@ -6,7 +6,11 @@ import { chromium } from "playwright";
 import { terrainTiff } from "../lidar-fixture.mjs";
 
 const { outputFiles: [bundle] } = await build({
-	entryPoints: [new URL("../../src/lidar/layer.js", import.meta.url).pathname],
+	stdin: {
+		contents: `export { LidarProvider } from "./lidar/layer.js";
+			export { makeDistortableMapOverlay } from "./providers/qld-historical-maps.js";`,
+		resolveDir: new URL("../../src/", import.meta.url).pathname,
+	},
 	bundle: true, globalName: "terrain", write: false,
 });
 const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
@@ -23,13 +27,23 @@ try {
 	await page.addScriptTag({ content: terrainTiff.toString() });
 	await page.evaluate(() => {
 		window.calls = [];
+		const image = document.createElement("canvas");
+		image.width = image.height = 32;
+		const pen = image.getContext("2d");
+		pen.fillStyle = "#2277bb";
+		pen.fillRect(0, 0, 32, 32);
+		const png = Uint8Array.from(atob(image.toDataURL().split(",")[1]), c => c.charCodeAt(0)).buffer;
 		window.GM_xmlhttpRequest = req => {
 			const q = new URL(req.url).searchParams;
 			calls.push(q);
-			const timer = setTimeout(() => req.onload(q.has("bbox")
+			const timer = setTimeout(() => req.onload(req.url.includes("apps.information.qld.gov.au")
+				? { status: 200, response: png }
+				: req.url.includes("/RoadsAndTracks/")
+				? { status: 200, responseText: JSON.stringify({ features: [] }) }
+				: q.has("bbox")
 				? { status: 200, response: terrainTiff(req.url) }
-				: { status: 200, responseText: JSON.stringify(q.has("returnIdsOnly") ? { objectIds: [42] }
-					: { features: [{ attributes: { name: "Forest_2022", year: 2022 } }] }) }), 5);
+				: { status: 200, responseText: JSON.stringify(q.has("returnIdsOnly") ? { objectIds: [q.get("where").includes("2014") ? 41 : 42] }
+					: { features: [2022, 2014].map(year => ({ attributes: { name: `Forest_${year}`, year } })) }) }), 5);
 			return { abort: () => clearTimeout(timer) };
 		};
 		window.m = L.map("map", { zoomAnimation: false, fadeAnimation: false }).setView([-26.63, 152.87], 17);
@@ -67,6 +81,28 @@ try {
 	await page.locator("#survey").selectOption("Forest_2022");
 	await flat();
 	assert.ok(await page.evaluate(() => calls.at(-1).has("mosaicRule")));
+	await page.locator("#comparison").selectOption("difference");
+	await page.locator("#reference").selectOption("Forest_2014");
+	await page.locator("#blend").press("End");
+	await page.waitForFunction(() => document.querySelector(".dw-lidar-grid canvas").getContext("2d")
+		.getImageData(127, 127, 1, 1).data.join() === "245,125,20,255");
+	await page.locator("#hideRoads").check();
+	await page.waitForFunction(() => calls.some(q => q.has("resultRecordCount")));
+	await flat();
+	await page.locator("#comparison").selectOption("none");
+	await page.locator("#hideRoads").uncheck();
+	await page.evaluate(() => {
+		const b = m.getBounds().pad(1);
+		window.sheet = terrain.makeDistortableMapOverlay(m, {
+			url: "https://apps.information.qld.gov.au/data/v2/HistoricalMaps/StaticMap/test/original",
+			corners: [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(p => [p.lat, p.lng]),
+		});
+	});
+	await page.locator("#comparison").selectOption("sheet");
+	await page.waitForFunction(() => document.querySelector(".dw-lidar-grid canvas").getContext("2d")
+		.getImageData(127, 127, 1, 1).data.join() === "34,119,187,255");
+	await page.evaluate(() => sheet.remove());
+	assert.equal(await page.locator("#comparison").inputValue(), "none");
 	const start = await page.evaluate(() => m.getCenter().lng);
 	await page.locator("#view").click();
 	await ready();
