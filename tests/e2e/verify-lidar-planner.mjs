@@ -6,6 +6,22 @@ import assert from "node:assert/strict";
 
 const script = readFileSync(new URL("../../dynamicwatch-custom-tiles.user.js", import.meta.url), "utf8");
 const bootstrap = readFileSync(new URL("lib/bootstrap.js", import.meta.url), "utf8");
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+
+// One anonymous point read, made outside the page, gives a height the test does not take from its own tiles.
+async function surveyedHeight({ lat, lng }, survey) {
+	const query = new URLSearchParams({
+		geometry: JSON.stringify({ x: lng, y: lat, spatialReference: { wkid: 4326 } }), geometryType: "esriGeometryPoint",
+		mosaicRule: JSON.stringify({ mosaicMethod: "esriMosaicAttribute", where: `name='${survey.replace(/'/g, "''")}'` }),
+		interpolation: "RSP_BilinearInterpolation", returnFirstValueOnly: "true", f: "json",
+	});
+	const response = await fetch("https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/" +
+		"DEM_TimeSeries_AllUsers/ImageServer/getSamples?" + query, { signal: AbortSignal.timeout(30000) });
+	const height = Number.parseFloat((await response.json()).samples?.[0]?.value);
+	assert.ok(Number.isFinite(height), "The survey has no reference height at the map centre");
+	return height;
+}
+
 const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
 try {
 	const context = await browser.newContext({
@@ -14,15 +30,18 @@ try {
 	const page = await context.newPage();
 	page.on("pageerror", error => console.log("Planner page error:", error.name));
 	await page.routeWebSocket("**/*", socket => socket.close());
-	let downloads = 0;
+	let downloads = 0, downloadLimit = 85, mapboxTiles = 0;
 	const times = new Map();
 	await page.route("**/*", async route => {
 		const req = route.request();
 		const url = new URL(req.url());
 		if (req.method() !== "GET") return route.abort();
+		if (["blob:", "data:"].includes(url.protocol)) return route.continue();
+		// The 3D library, its terrain and its fonts. Never log these addresses: they carry a token.
+		if (url.hostname === "api.mapbox.com" || /^[a-d]\.tiles\.mapbox\.com$/.test(url.hostname)) return route.continue();
 		if (["spatial-img.information.qld.gov.au", "spatial-gis.information.qld.gov.au"].includes(url.hostname) &&
 			/\/(DEM_TimeSeries_AllUsers|AerialOrtho_AllUsers|RoadsAndTracks)\//.test(url.pathname)) {
-			if (++downloads > 85) return route.abort();
+			if (++downloads > downloadLimit) return route.abort();
 			// Emulate GM's cross-origin read permission only on the public services.
 			try {
 				const start = performance.now();
@@ -42,7 +61,15 @@ try {
 			contentType: "image/svg+xml",
 			body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><path fill="#f0f" d="M0 0h256v256H0z"/></svg>',
 		});
+		// Mapbox fetches basemap tiles instead of using <img>, and cannot decode SVG.
+		if (req.resourceType() === "fetch" && url.hostname !== "dynamic.watch" &&
+			req.headers().accept?.startsWith("image/")) return route.fulfill({
+			contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body: PIXEL,
+		});
 		return route.abort();
+	});
+	page.on("response", response => {
+		if (response.ok() && /^https:\/\/([a-d]\.tiles|api)\.mapbox\.com\/[^?]*mapbox-terrain-dem-v1\/\d/.test(response.url())) mapboxTiles++;
 	});
 	const hosts = Array.from(script.matchAll(/^\/\/ @connect\s+(\S+)/gm), m => m[1]);
 	await page.addInitScript({ content: `if (window.top === window && location.origin === "https://dynamic.watch") {
@@ -145,13 +172,96 @@ try {
 		for (let i = 0; i < px.length; i += 4) if (px[i] !== px[i + 1] && px[i] !== 255) hits++;
 		return hits > 1000;
 	}));
-	await press("view");
-	await page.waitForFunction(() => terrainMessage().includes("Centre "), null, { timeout: 60000 });
-	assert.ok(await page.locator(".dw-lidar-explorer").count());
-	console.log("Planner: aerial, road filter and 3D ready:", await page.evaluate(() => terrainMessage()));
-	await press("view");
+	console.log("Planner: aerial and road filter ready:", await page.evaluate(() => terrainMessage()));
+
+	// 3D is the planner's own map and toolbar button; the LiDAR panel has no separate view.
+	assert.equal(await panel.locator("#view").count(), 0, "The LiDAR panel still has its own 3D button");
+	// Compare bare heights only, so 3D does not also download photos and roads.
+	await press("hideRoads");
+	await press("tracks");
+	await page.evaluate(() => selectTerrain("comparison", "none"));
+	await waitFlat();
+	const survey = await page.evaluate(() =>
+		document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("survey").value);
+	const flatDownloads = downloads;
+	downloadLimit = downloads + 150;
+	// The welcome dialog would otherwise catch the real mouse input below.
+	await page.addStyleTag({ content: ".modal,.modal-backdrop{display:none!important}" });
+	await page.waitForSelector(".dw-3d-btn", { state: "attached", timeout: 15000 });
+	const toggle3d = () => page.evaluate(() => document.querySelector(".dw-3d-btn").click());
+
+	// Wait for the named terrain, then compare its true height at the centre with the expected one.
+	async function checkTerrain(source, tolerance, label) {
+		const read = () => page.evaluate(() => {
+			const mb = window._dwMb, id = mb?.getTerrain?.()?.source;
+			if (!id) return { source: null };
+			const { lat, lng } = mb.getCenter();
+			return {
+				source: id, loaded: !!mb.getSource(id) && mb.isSourceLoaded(id), lat, lng, zoom: mb.getZoom(),
+				height: mb.queryTerrainElevation([lng, lat], { exaggerated: false }),
+			};
+		});
+		try {
+			await page.waitForFunction(id => {
+				const mb = window._dwMb;
+				return mb?.getTerrain?.()?.source === id && mb.getSource(id) && !mb.isMoving() && mb.isSourceLoaded(id) &&
+					Number.isFinite(mb.queryTerrainElevation(mb.getCenter(), { exaggerated: false }));
+			}, source, { timeout: 90000 });
+		} catch (error) {
+			console.log("Last 3D terrain:", label, JSON.stringify(await read()), downloads);
+			throw error;
+		}
+		const state = await read();
+		const expected = await surveyedHeight(state, survey);
+		assert.ok(Math.abs(state.height - expected) <= tolerance,
+			`${label}: ${state.height.toFixed(1)} m on the map, ${expected.toFixed(1)} m surveyed`);
+		console.log(`Planner 3D: ${label}; ${source}; ${state.height.toFixed(1)} m on the map, ${expected.toFixed(1)} m surveyed`);
+		return state;
+	}
+
+	await toggle3d();
+	// Mapbox's own heights are about 4 m out at this point, so a tighter limit tells the two apart.
+	const start = await checkTerrain("dw-terrain-dem", 2, "LiDAR terrain");
+	assert.equal(await page.locator(".dw-lidar-explorer").count(), 0, "A separate LiDAR explorer opened");
+	assert.equal(await page.locator("#dw-mb-container canvas.mapboxgl-canvas").count(), 1);
+	assert.equal(await page.locator(".dw-3d-btn").getAttribute("aria-pressed"), "true");
+
+	const box = await page.locator("#dw-mb-container").boundingBox();
+	const x = box.x + box.width * 0.4, y = box.y + box.height * 0.5;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + 100, y + 60, { steps: 6 });
+	await page.mouse.up();
+	await page.waitForFunction(({ lat, lng }) => {
+		const centre = window._dwMb.getCenter();
+		return !window._dwMb.isMoving() && window._dwMap.distance([lat, lng], [centre.lat, centre.lng]) > 10;
+	}, start, { timeout: 30000 });
+	await page.mouse.wheel(0, 300);
+	await page.waitForFunction(zoom => !window._dwMb.isMoving() && window._dwMb.getZoom() < zoom - 0.2,
+		start.zoom, { timeout: 30000 });
+	await checkTerrain("dw-terrain-dem", 3, "after pan and zoom");
+
+	// Mapbox's global heights are coarser, so only a gross mismatch is a fault.
 	await press("close");
 	assert.equal(await panel.count(), 0);
+	const last = await checkTerrain("mapbox-dem", 40, "LiDAR off");
+	assert.ok(mapboxTiles > 0, "No Mapbox terrain tiles loaded");
+
+	await toggle3d();
+	await page.waitForFunction(() => !document.getElementById("dw-mb-container") &&
+		!window._dwMap.getContainer().classList.contains("dw-3d-active"), null, { timeout: 15000 });
+	const flat = await page.evaluate(({ lat, lng }) => ({
+		pressed: document.querySelector(".dw-3d-btn").getAttribute("aria-pressed"),
+		opacity: getComputedStyle(window._dwMap.getPane("tilePane")).opacity,
+		zoom: window._dwMap.getZoom(), moved: window._dwMap.distance(window._dwMap.getCenter(), [lat, lng]),
+	}), last);
+	assert.equal(flat.pressed, "false");
+	assert.equal(flat.opacity, "1", "The flat basemap is still hidden");
+	// Only meaningful after leaving: in 3D the planner's getCenter() is answered by Mapbox.
+	assert.equal(flat.zoom, Math.round(last.zoom + 1), "The flat map did not follow the 3D zoom");
+	assert.ok(flat.moved < 25, `The flat map is ${flat.moved.toFixed(1)} m from where 3D was looking`);
+	assert.ok(downloads <= downloadLimit, `3D made too many Queensland requests: ${downloads - flatDownloads}`);
+	console.log("Planner: back to 2D;", downloads - flatDownloads, "Queensland requests and", mapboxTiles, "Mapbox terrain tiles in 3D");
 	for (const [kind, samples] of times) {
 		samples.sort((a, b) => a - b);
 		console.log(kind, samples.length, "downloads; median / slowest ms:", samples[Math.floor(samples.length / 2)], samples.at(-1));
