@@ -72,7 +72,109 @@ try {
 	});
 	const flat = () => page.waitForFunction(() => statusText().includes("Grid spacing"));
 	const count = () => page.evaluate(() => calls.length);
+	// Every control is reached the way a person would: tabs are clicked, sliders
+	// take arrow keys, and the panel is folded away before the map is sampled.
+	const tabs = {
+		lightTab: ["azimuth", "altitude", "exaggeration"],
+		compareTab: ["survey", "find", "comparison"],
+		tracksTab: ["tracks"],
+	};
+	const folded = () => page.locator("#body").isHidden();
+	async function showTab(id) {
+		if (await folded()) await page.locator("#fold").click();
+		await page.locator(`#${id}`).click();
+	}
+	async function fold() {
+		if (!await folded()) await page.locator("#fold").click();
+		assert.ok(await folded());
+	}
+	async function slide(id, value) {
+		const slider = page.locator(`#${id}`);
+		const steps = await slider.evaluate((e, to) => (to - e.value) / e.step, value);
+		for (let i = 0; i < Math.abs(steps); i++) await slider.press(steps < 0 ? "ArrowLeft" : "ArrowRight");
+		assert.equal(await slider.inputValue(), String(value));
+	}
+	async function checkTab(id) {
+		for (const [tab, controls] of Object.entries(tabs)) {
+			for (const control of controls)
+				assert.equal(await page.locator(`#${control}`).isVisible(), tab === id, `#${control} with #${id} selected`);
+		}
+	}
+	// The whole panel must be on screen, with nothing cut off at its edges and
+	// the bar's own controls on top and reachable.
+	async function checkFit() {
+		const result = await page.locator(".dw-lidar-panel").evaluate(host => {
+			const root = host.shadowRoot, section = root.querySelector("section"), body = root.getElementById("body");
+			const box = section.getBoundingClientRect(), bodyBox = body.getBoundingClientRect();
+			const inside = (a, b) => a.width > 0 && a.height > 0 && a.left >= b.left - 1 && a.right <= b.right + 1 &&
+				a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+			const problems = [];
+			if (!inside(box, { left: 0, top: 0, right: innerWidth, bottom: innerHeight })) problems.push("panel off screen");
+			if (section.scrollWidth > section.clientWidth + 1 || section.scrollHeight > section.clientHeight + 1)
+				problems.push("panel clipped");
+			for (const id of ["fold", "mode", "opacity", "close"]) {
+				const r = root.getElementById(id).getBoundingClientRect();
+				const hit = root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+				if (!inside(r, box)) problems.push(`#${id} clipped`);
+				if (!hit?.closest(`#${id}`)) problems.push(`#${id} covered`);
+			}
+			if (!body.hidden) {
+				if (!inside(bodyBox, box)) problems.push("body clipped");
+				if (body.scrollWidth > body.clientWidth) problems.push("body scrolls sideways");
+				// The body may scroll vertically, so only its sides can cut a control off.
+				for (const e of body.querySelectorAll("input,select,button")) {
+					const r = e.getBoundingClientRect();
+					if (r.width && (r.left < bodyBox.left - 1 || r.right > bodyBox.right + 1)) problems.push(`#${e.id} cut off`);
+				}
+			}
+			return { problems, left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+				width: innerWidth, height: innerHeight };
+		});
+		assert.deepEqual(result.problems, []);
+		return result;
+	}
+	async function checkCompact() {
+		assert.ok(await folded());
+		assert.equal(await page.locator("#fold").getAttribute("aria-expanded"), "false");
+		const b = await checkFit();
+		assert.ok(Math.abs((b.left + b.right) / 2 - b.width / 2) <= 2 && b.top <= b.height / 4,
+			`Expected a top-centre bar, saw ${JSON.stringify(b)}`);
+		const share = (b.right - b.left) * (b.bottom - b.top) / (b.width * b.height);
+		assert.ok(share <= (b.width < 500 ? 0.3 : 0.1), `Compact bar covers ${Math.round(share * 100)}% of the map`);
+	}
+	async function checkPanel() {
+		await checkCompact();
+		await page.locator("#fold").click();
+		assert.equal(await page.locator("#fold").getAttribute("aria-expanded"), "true");
+		for (const id of ["compareTab", "tracksTab", "lightTab"]) {
+			await page.locator(`#${id}`).click();
+			await checkTab(id);
+			await checkFit();
+		}
+		await page.locator("#fold").click();
+		await checkCompact();
+		await showTab("lightTab");
+		await page.locator("#azimuth").press("Escape");
+		await checkCompact();
+		assert.equal(await page.evaluate(() => panel.activeElement?.id), "fold");
+		// Press on bare map. Folding must not wait for the click to finish.
+		await page.locator("#fold").click();
+		const { left, right, bottom, height } = await checkFit();
+		const x = 20, y = height - 20;
+		assert.ok(y > bottom || x < left || x > right, "No bare map beside the open panel");
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.waitForFunction(() => panel.getElementById("body").hidden);
+		await page.mouse.up();
+		await checkCompact();
+		// That press was meant for the map; only leaks from the panel count later.
+		await page.evaluate(() => { clicks = 0; });
+	}
 	async function checkStack(opacity, route = false) {
+		assert.ok(await page.locator(".dw-lidar-panel").evaluate(host => {
+			const r = host.shadowRoot.querySelector("section").getBoundingClientRect();
+			return 200 < r.left || 200 > r.right || 250 < r.top || 250 > r.bottom;
+		}), "The panel covers the sampled pixel");
 		// Sample the composited screen, not the underlying LiDAR canvas.
 		const png = await page.screenshot({ clip: { x: 200, y: 250, width: 1, height: 1 } });
 		const [r, g, b] = await page.evaluate(async bytes => {
@@ -88,32 +190,25 @@ try {
 	}
 	// Report timing, but assert work counts rather than frame rates.
 	async function relight() {
-		const result = await page.evaluate(async () => {
-			const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-			const slider = panel.getElementById("azimuth");
-			const requests = calls.length;
-			async function settle() {
-				const deadline = performance.now() + 30000;
-				do {
-					const n = stats.paints;
-					await frame();
-					if (n === stats.paints) return;
-				} while (performance.now() < deadline);
-				throw Error("Relighting did not settle");
+		// Lost Tracks marks repaint a tile once its worker replies, so wait for
+		// a quiet half second rather than a single idle frame.
+		const settle = () => page.evaluate(async () => {
+			const begin = performance.now();
+			let last = begin, paints = stats.paints;
+			while (performance.now() - begin < 30000) {
+				await new Promise(resolve => requestAnimationFrame(resolve));
+				const now = performance.now();
+				if (paints !== stats.paints) [paints, last] = [stats.paints, now];
+				else if (now - last >= 500) return { paints, requests: calls.length, last, now,
+					tiles: document.querySelectorAll(".dw-lidar-grid canvas").length };
 			}
-			await settle();
-			const tiles = document.querySelectorAll(".dw-lidar-grid canvas").length;
-			const before = stats.paints;
-			const start = performance.now();
-			for (let i = 1; i <= 8; i++) {
-				slider.value = i * 15;
-				slider.dispatchEvent(new Event("input"));
-				await frame();
-			}
-			await settle();
-			return { tiles, updates: stats.paints - before, requests: calls.length - requests,
-				ms: Math.round(performance.now() - start) };
+			throw Error("Relighting did not settle");
 		});
+		const start = await settle();
+		for (let i = 0; i < 8; i++) await page.locator("#azimuth").press("ArrowRight");
+		const end = await settle();
+		const result = { tiles: start.tiles, updates: end.paints - start.paints,
+			requests: end.requests - start.requests, ms: Math.round(end.last - start.now) };
 		console.log("relight", result);
 		assert.equal(result.requests, 0);
 		assert.ok(result.tiles > 0 && result.updates >= result.tiles && result.updates <= 8 * result.tiles);
@@ -123,16 +218,15 @@ try {
 		document.querySelectorAll(".dw-lidar-grid .leaflet-tile-loaded").length ===
 		document.querySelectorAll(".dw-lidar-grid canvas").length);
 	await checkStack(1);
+	// The first opening lands on the light controls.
+	await checkCompact();
+	await page.locator("#fold").click();
+	await checkTab("lightTab");
+	await page.locator("#fold").click();
+	await checkPanel();
 	await page.setViewportSize({ width: 320, height: 360 });
 	await page.evaluate(() => m.invalidateSize({ animate: false }));
-	assert.ok(await page.evaluate(() => {
-		const body = panel.getElementById("body");
-		return body.clientHeight > 0 && body.scrollWidth <= body.clientWidth &&
-			panel.querySelector("section").getBoundingClientRect().left >= 0;
-	}));
-	await page.locator("#fold").click();
-	assert.ok(await page.locator("#body").isHidden());
-	await page.locator("#fold").click();
+	await checkPanel();
 	await page.setViewportSize({ width: 820, height: 550 });
 	await page.evaluate(() => m.invalidateSize({ animate: false }));
 	await flat();
@@ -149,11 +243,7 @@ try {
 	await page.waitForFunction(() => !base.isLoading());
 	await checkStack(1);
 	for (const opacity of [50, 100]) {
-		await page.evaluate(value => {
-			const slider = panel.getElementById("opacity");
-			slider.value = value;
-			slider.dispatchEvent(new Event("input"));
-		}, opacity);
+		await slide("opacity", opacity);
 		await checkStack(opacity / 100);
 	}
 	const initial = await count();
@@ -174,11 +264,16 @@ try {
 	assert.equal(await count(), moved);
 	const sample = () => document.querySelector(".dw-lidar-grid canvas").toDataURL();
 	const before = await page.evaluate(sample);
+	await showTab("lightTab");
 	await page.locator("#azimuth").press("Home");
 	await page.waitForFunction(old => document.querySelector(".dw-lidar-grid canvas").toDataURL() !== old, before);
+	await showTab("tracksTab");
 	await page.locator("#tracks").check();
+	assert.ok(await page.locator("#hideRoads").isVisible());
+	await showTab("lightTab");
 	await relight();
 	assert.equal(await count(), moved);
+	await showTab("compareTab");
 	await page.locator("#find").click();
 	await page.locator("#survey").selectOption("Forest_2022");
 	await flat();
@@ -188,10 +283,35 @@ try {
 	await page.locator("#blend").press("End");
 	await page.waitForFunction(() => document.querySelector(".dw-lidar-grid canvas").getContext("2d")
 		.getImageData(127, 127, 1, 1).data.join() === "245,125,20,255");
+	await showTab("tracksTab");
 	await page.locator("#hideRoads").check();
 	await page.waitForFunction(() => calls.some(q => q.has("resultRecordCount")));
 	await flat();
+	// Changing tabs, folding and narrowing the map must keep every choice.
+	const choices = () => page.evaluate(() => Object.fromEntries(
+		["mode", "opacity", "azimuth", "altitude", "exaggeration", "survey", "comparison", "reference", "blend", "tracks", "hideRoads"]
+			.map(id => [id, panel.getElementById(id)]).map(([id, e]) => [id, e.type === "checkbox" ? e.checked : e.value])));
+	const chosen = await choices();
+	assert.deepEqual([chosen.azimuth, chosen.survey, chosen.comparison, chosen.reference, chosen.blend, chosen.tracks, chosen.hideRoads],
+		["40", "Forest_2022", "difference", "Forest_2014", "100", true, true]);
+	for (const size of [{ width: 320, height: 360 }, { width: 820, height: 550 }]) {
+		await page.setViewportSize(size);
+		await page.evaluate(() => m.invalidateSize({ animate: false }));
+		for (const id of ["lightTab", "compareTab", "tracksTab"]) {
+			await showTab(id);
+			await checkTab(id);
+			await checkFit();
+			for (const extra of ["reference", "blend"])
+				assert.equal(await page.locator(`#${extra}`).isVisible(), id === "compareTab", `#${extra} with #${id} selected`);
+			assert.equal(await page.locator("#hideRoads").isVisible(), id === "tracksTab");
+			await fold();
+			assert.deepEqual(await choices(), chosen);
+		}
+	}
+	await flat();
+	await showTab("compareTab");
 	await page.locator("#comparison").selectOption("none");
+	await showTab("tracksTab");
 	await page.locator("#hideRoads").uncheck();
 	await page.evaluate(() => {
 		const b = m.getBounds().pad(1);
@@ -200,12 +320,15 @@ try {
 			corners: [b.getNorthWest(), b.getNorthEast(), b.getSouthEast(), b.getSouthWest()].map(p => [p.lat, p.lng]),
 		});
 	});
+	await showTab("compareTab");
 	await page.locator("#comparison").selectOption("sheet");
 	await page.waitForFunction(() => document.querySelector(".dw-lidar-grid canvas").getContext("2d")
 		.getImageData(127, 127, 1, 1).data.join() === "34,119,187,255");
 	await page.evaluate(() => sheet.remove());
 	assert.equal(await page.locator("#comparison").inputValue(), "none");
+	await showTab("tracksTab");
 	await page.locator("#tracks").uncheck();
+	await fold();
 
 	// Standard 3D: the real controller against a stand-in for the Mapbox GL
 	// source/layer API. Tile contents are covered by the offline checks.
@@ -331,11 +454,8 @@ try {
 		return scene();
 	}), first);
 	// The panel drives the scene by itself, with no sync from the test.
-	await page.evaluate(() => {
-		const slider = panel.getElementById("opacity");
-		slider.value = 50;
-		slider.dispatchEvent(new Event("input"));
-	});
+	await checkCompact();
+	await slide("opacity", 50);
 	await page.waitForFunction(() => scene().colours === 1 && scene().opacity === 0.5);
 	// A new survey must replace the heights as well as the picture, whether
 	// the controller swaps tile addresses or rebuilds the sources.
@@ -346,7 +466,9 @@ try {
 			if (id === "dw-terrain-dem" || source.type === "raster") old[id] = { source, tiles: String(source.tiles) };
 	});
 	assert.equal(await page.evaluate(() => Object.keys(old).length), 2);
+	await showTab("compareTab");
 	await page.locator("#survey").selectOption("latest");
+	await fold();
 	await page.waitForFunction(() => Object.entries(old).every(([id, { source, tiles }]) => {
 		const now = mode3d._mbMap.sources[id];
 		return now !== source || String(now.tiles) !== tiles;
@@ -374,6 +496,7 @@ try {
 	await page.waitForFunction(() => scene().terrain === "dw-terrain-dem" && scene().colours === 1);
 	assert.ok(await page.evaluate(() => originalMap === mode3d._mbMap));
 	assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
+	await checkCompact(); // a panel added in 3D starts folded too
 	await page.locator("#close").click();
 	await page.waitForFunction(() => scene().terrain === "mapbox-dem" && !scene().colours);
 	assert.ok(await leave3d());
@@ -381,7 +504,7 @@ try {
 	assert.equal(await page.evaluate(() => clicks), 0);
 	assert.deepEqual(await page.evaluate(() => faults), []);
 	assert.deepEqual(errors, []);
-	console.log("PASS: Leaflet streaming, relighting, surveys, Lost Tracks, comparison, standard 3D handover, Vexcel isolation and teardown");
+	console.log("PASS: compact tabbed panel, Leaflet streaming, relighting, surveys, Lost Tracks, comparison, standard 3D handover, Vexcel isolation and teardown");
 } finally {
 	await browser.close();
 }
