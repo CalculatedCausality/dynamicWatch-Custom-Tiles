@@ -8,12 +8,13 @@ import { terrainTiff } from "../lidar-fixture.mjs";
 const { outputFiles: [bundle] } = await build({
 	stdin: {
 		contents: `export { LidarProvider } from "./lidar/layer.js";
+			export { Mode3DController } from "./runtime/mode-3d.js";
 			export { makeDistortableMapOverlay } from "./providers/qld-historical-maps.js";`,
 		resolveDir: process.env.LIDAR_SRC || new URL("../../src/", import.meta.url).pathname,
 	},
 	bundle: true, globalName: "terrain", write: false,
 });
-const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+const browser = await chromium.launch();
 try {
 	const page = await browser.newPage({ viewport: { width: 820, height: 550 } });
 	const errors = [];
@@ -27,16 +28,11 @@ try {
 	await page.addScriptTag({ content: terrainTiff.toString() });
 	await page.evaluate(() => {
 		window.calls = [];
-		window.stats = { paints: 0, uploads: 0, indices: 0 };
+		window.stats = { paints: 0 };
 		const put = CanvasRenderingContext2D.prototype.putImageData;
 		CanvasRenderingContext2D.prototype.putImageData = function (...args) {
 			if (this.canvas.closest(".dw-lidar-grid")) stats.paints++;
 			return put.apply(this, args);
-		};
-		const upload = WebGL2RenderingContext.prototype.texImage2D;
-		WebGL2RenderingContext.prototype.texImage2D = function (...args) {
-			if (args[2] === this.RGBA8) stats.uploads++;
-			return upload.apply(this, args);
 		};
 		const image = document.createElement("canvas");
 		image.width = image.height = 32;
@@ -73,21 +69,8 @@ try {
 		window.overlay = new terrain.LidarProvider().create().addTo(m);
 		window.panel = document.querySelector(".dw-lidar-panel").shadowRoot;
 		window.statusText = () => panel.getElementById("notice").textContent;
-		// Read the actual framebuffer before the compositor clears it.
-		const draw = WebGL2RenderingContext.prototype.drawElements;
-		WebGL2RenderingContext.prototype.drawElements = function (...args) {
-			stats.indices += args[1];
-			// Full-detail draws may submit only a visible subset of the grid.
-			stats.lastGrid = this.getParameter(this.ELEMENT_ARRAY_BUFFER_BINDING);
-			draw.apply(this, args);
-			if (window.painted) return;
-			const pixels = new Uint8Array(64 * 64 * 4);
-			this.readPixels(378, 243, 64, 64, this.RGBA, this.UNSIGNED_BYTE, pixels);
-			window.painted = new Set(pixels.filter((_, i) => i % 4 === 0)).size > 5;
-		};
 	});
 	const flat = () => page.waitForFunction(() => statusText().includes("Grid spacing"));
-	const ready = () => page.waitForFunction(() => statusText().includes("Centre "));
 	const count = () => page.evaluate(() => calls.length);
 	async function checkStack(opacity, route = false) {
 		// Sample the composited screen, not the underlying LiDAR canvas.
@@ -103,25 +86,24 @@ try {
 		assert.ok(g === b && Math.abs(r - g - 255 * (1 - opacity)) <= 2,
 			`Expected grey terrain over red basemap at opacity ${opacity}, saw ${r},${g},${b}`);
 	}
-	// Same cached heights and slider sequence in both views. Report timing,
-	// but assert work counts rather than machine-dependent frame rates.
-	async function relight(counter) {
-		const result = await page.evaluate(async counter => {
+	// Report timing, but assert work counts rather than frame rates.
+	async function relight() {
+		const result = await page.evaluate(async () => {
 			const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 			const slider = panel.getElementById("azimuth");
 			const requests = calls.length;
 			async function settle() {
 				const deadline = performance.now() + 30000;
 				do {
-					const n = stats[counter];
+					const n = stats.paints;
 					await frame();
-					if (n === stats[counter]) return;
+					if (n === stats.paints) return;
 				} while (performance.now() < deadline);
 				throw Error("Relighting did not settle");
 			}
 			await settle();
-			const tiles = counter === "paints" ? document.querySelectorAll(".dw-lidar-grid canvas").length : stats.uploads;
-			const before = { ...stats };
+			const tiles = document.querySelectorAll(".dw-lidar-grid canvas").length;
+			const before = stats.paints;
 			const start = performance.now();
 			for (let i = 1; i <= 8; i++) {
 				slider.value = i * 15;
@@ -129,18 +111,10 @@ try {
 				await frame();
 			}
 			await settle();
-			const ms = Math.round(performance.now() - start);
-			if (counter === "uploads") {
-				const deadline = performance.now() + 5000;
-				while (stats.lastGrid !== before.lastGrid) {
-					if (performance.now() > deadline) throw Error("Full terrain detail did not return");
-					await frame();
-				}
-			}
-			return { tiles, updates: stats[counter] - before[counter], requests: calls.length - requests,
-				indices: stats.indices - before.indices, ms };
-		}, counter);
-		console.log(counter, result);
+			return { tiles, updates: stats.paints - before, requests: calls.length - requests,
+				ms: Math.round(performance.now() - start) };
+		});
+		console.log("relight", result);
 		assert.equal(result.requests, 0);
 		assert.ok(result.tiles > 0 && result.updates >= result.tiles && result.updates <= 8 * result.tiles);
 	}
@@ -203,7 +177,7 @@ try {
 	await page.locator("#azimuth").press("Home");
 	await page.waitForFunction(old => document.querySelector(".dw-lidar-grid canvas").toDataURL() !== old, before);
 	await page.locator("#tracks").check();
-	await relight("paints");
+	await relight();
 	assert.equal(await count(), moved);
 	await page.locator("#find").click();
 	await page.locator("#survey").selectOption("Forest_2022");
@@ -231,105 +205,165 @@ try {
 		.getImageData(127, 127, 1, 1).data.join() === "34,119,187,255");
 	await page.evaluate(() => sheet.remove());
 	assert.equal(await page.locator("#comparison").inputValue(), "none");
-	const start = await page.evaluate(() => m.getCenter().lng);
-	await page.locator("#view").click();
-	await ready();
-	assert.ok(await page.evaluate(() => window.painted));
-	assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
-	await relight("uploads");
-	// Feed the explorer 50 ms frames however fast this machine is. Its clock
-	// only advances when it draws, so waiting between events can't skew it.
-	async function slowOrbit() {
-		const full = await page.evaluate(() => {
-			const canvas = document.querySelector(".dw-lidar-explorer");
-			const size = () => [canvas.width, canvas.height, canvas.clientWidth, canvas.clientHeight].join();
-			const ratio = Math.min(2, devicePixelRatio);
-			const native = window.requestAnimationFrame;
-			let clock = performance.now();
-			window.slow = { frames: [], grid: stats.lastGrid, requests: calls.length, native,
-				full: [canvas.clientWidth * ratio, canvas.clientHeight * ratio, canvas.clientWidth, canvas.clientHeight].map(Math.round).join() };
-			window.requestAnimationFrame = callback => native.call(window, () => {
-				callback(clock += 50);
-				slow.frames.push({ size: size(), grid: stats.lastGrid });
-			});
-			return size() === slow.full && slow.full;
-		});
-		assert.ok(full, "Explorer should start at full resolution");
-		await page.mouse.move(460, 240);
-		await page.mouse.down();
-		for (let i = 1; i <= 30; i++) {
-			await page.mouse.move(460 + (i % 4 < 2 ? 3 : -3) + i % 2, 240);
-			await page.evaluate(() => new Promise(resolve => slow.native.call(window, resolve)));
-		}
-		const gesture = await page.evaluate(() => slow.frames.slice());
-		await page.mouse.up();
-		// Full size alone isn't enough: resizing clears the canvas, so the
-		// last frame must also have been drawn at full size and mesh detail.
-		await page.waitForFunction(() => {
-			const last = slow.frames.at(-1);
-			return last.size === slow.full && last.grid === slow.grid;
-		}, null, { polling: 50 });
-		const requests = await page.evaluate(() => {
-			window.requestAnimationFrame = slow.native;
-			return calls.length - slow.requests;
-		});
-		const [width, height, ...css] = full.split(",").map(Number);
-		const sizes = gesture.map(f => f.size.split(",").map(Number));
-		const smallest = sizes.reduce((a, b) => b[0] * b[1] < a[0] * a[1] ? b : a);
-		console.log("slow orbit", { frames: gesture.length, full: [width, height], smallest: smallest.slice(0, 2), requests });
-		assert.ok(gesture.length >= 25, `Expected a sustained gesture, saw ${gesture.length} frames`);
-		assert.ok(smallest[0] < width && smallest[1] < height, "Slow frames should shrink the drawing buffer");
-		for (const size of sizes) assert.deepEqual(size.slice(2), css, "CSS size must not change");
-		assert.equal(requests, 0, "A small orbit must not request tiles");
-	}
-	await slowOrbit();
-	const drag = async button => {
-		await page.mouse.move(460, 240);
-		await page.mouse.down({ button });
-		await page.mouse.move(50, 290, { steps: 4 });
-		await page.mouse.up({ button });
-	};
-	await drag("left");
-	await page.waitForFunction(() => !statusText().includes("· 0°"));
-	await page.keyboard.press("n");
-	await drag("right");
-	await page.locator("#find").click();
-	await page.waitForFunction(lng => JSON.parse(calls.filter(q => q.has("geometry")).at(-1).get("geometry")).x !== lng, start);
-	await page.mouse.move(180, 200);
-	await page.mouse.wheel(0, 650);
-	await page.waitForFunction(() => statusText().includes("Zoom in for benches"));
-	const cdp = await page.context().newCDPSession(page);
-	const touch = (type, xs) => cdp.send("Input.dispatchTouchEvent", {
-		type, touchPoints: xs.map((x, id) => ({ x, y: 250, id })),
-	});
-	await touch("touchStart", [220, 285]);
-	await touch("touchMove", [100, 395]);
-	await touch("touchEnd", []);
-	await ready();
-	assert.match(await page.locator("#notice").innerText(), /Centre [45]\d\d\./);
-	await page.locator("#survey").selectOption("latest");
-	// Cached mosaic heights may switch in without a new request.
-	await page.waitForFunction(() => /Centre 3\d\d\./.test(statusText()));
-	await page.keyboard.press("Escape");
-	await page.locator(".dw-lidar-grid canvas.leaflet-tile-loaded").first().waitFor();
 	await page.locator("#tracks").uncheck();
-	await page.waitForFunction(() => !base.isLoading() && !document.querySelector(".dw-lidar-grid canvas:not(.leaflet-tile-loaded)"));
-	await checkStack(1);
-	assert.notEqual(await page.evaluate(() => m.getCenter().lng), start);
-	assert.equal(await page.evaluate(() => clicks), 0);
-	for (const mode of ["dw-3d-active", "dw-vex-perspective-active"]) {
-		await page.locator("#view").click();
-		await page.locator(".dw-lidar-explorer").waitFor();
-		await page.evaluate(name => m.getContainer().classList.add(name), mode);
-		await page.locator(".dw-lidar-explorer").waitFor({ state: "detached" });
-		assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
-		await page.evaluate(name => m.getContainer().classList.remove(name), mode);
+
+	// Standard 3D: the real controller against a stand-in for the Mapbox GL
+	// source/layer API. Tile contents are covered by the offline checks.
+	await page.evaluate(() => {
+		window.faults = [];
+		class FakeMap {
+			constructor({ style, center, zoom }) {
+				Object.assign(this, { center, zoom, terrain: null, loads: {}, sources: {}, layers: [] });
+				for (const [id, spec] of Object.entries(style.sources)) this.addSource(id, spec);
+				for (const spec of style.layers) this.addLayer(spec);
+				this.events = new L.Evented();
+				setTimeout(() => this.events.fire("style.load"));
+			}
+			// Delegated (per-layer) pointer events never happen here.
+			on(type, fn) { if (typeof fn === "function") this.events.on(type, fn); return this; }
+			once(type, fn) { this.events.once(type, fn); return this; }
+			off(type, fn) { this.events.off(type, fn); return this; }
+			// Mapbox reports most misuse as an error event and carries on.
+			fail(text) { faults.push(text); }
+			addSource(id, spec) {
+				if (this.sources[id]) throw Error(`Duplicate source ${id}`);
+				const changed = () => { this.loads[id] = (this.loads[id] || 0) + 1; };
+				this.sources[id] = { ...spec,
+					setTiles(tiles) { this.tiles = tiles; changed(); },
+					setData(data) { this.data = data; },
+				};
+				changed();
+			}
+			getSource(id) { return this.sources[id]; }
+			removeSource(id) {
+				if (!this.sources[id]) throw Error(`No source ${id}`);
+				if (this.terrain?.source === id) return this.fail(`Terrain still uses ${id}`);
+				if (this.layers.some(l => l.source === id)) return this.fail(`A layer still uses ${id}`);
+				delete this.sources[id];
+			}
+			index(id) {
+				const i = this.layers.findIndex(l => l.id === id);
+				if (i < 0) this.fail(`No layer ${id}`);
+				return i;
+			}
+			addLayer(spec, before) {
+				if (this.getLayer(spec.id)) return this.fail(`Duplicate layer ${spec.id}`);
+				if (spec.source && !this.sources[spec.source]) return this.fail(`No source ${spec.source}`);
+				const at = before ? this.index(before) : this.layers.length;
+				if (at >= 0) this.layers.splice(at, 0, { ...spec, paint: { ...spec.paint } });
+			}
+			getLayer(id) { return this.layers.find(l => l.id === id); }
+			removeLayer(id) { const i = this.index(id); if (i >= 0) this.layers.splice(i, 1); }
+			moveLayer(id, before) {
+				const i = this.index(id);
+				if (i < 0) return;
+				const [layer] = this.layers.splice(i, 1);
+				this.layers.splice(before ? this.index(before) : this.layers.length, 0, layer);
+			}
+			setPaintProperty(id, name, value) { const i = this.index(id); if (i >= 0) this.layers[i].paint[name] = value; }
+			setTerrain(spec) {
+				if (spec && this.sources[spec.source]?.type !== "raster-dem") return this.fail(`No DEM ${spec.source}`);
+				this.terrain = spec ? { ...spec } : null;
+			}
+			getTerrain() { return this.terrain; }
+			getStyle() { return { sources: this.sources, layers: this.layers, terrain: this.terrain }; }
+			isStyleLoaded() { return true; }
+			getCenter() { return { lng: this.center[0], lat: this.center[1] }; }
+			getZoom() { return this.zoom; }
+			getCanvas() { return m.getContainer(); }
+			project(lnglat) { return m.latLngToContainerPoint([lnglat[1], lnglat[0]]); }
+			unproject() { return null; } // falls back to Leaflet's own projection
+			resize() {}
+			remove() { this.removed = true; }
+		}
+		window.mapboxgl = { Map: FakeMap, Popup: class { remove() {} } };
+		window.mode3d = new terrain.Mode3DController({});
+		// The only mirrored raster is LiDAR: the fixture's basemap has no URL.
+		window.scene = () => {
+			const mb = mode3d._mbMap;
+			const colour = mb.layers.filter(l => l.type === "raster" && l.id !== "active-base");
+			return { terrain: mb.terrain?.source, dem: mb.sources["dw-terrain-dem"]?.type,
+				colours: colour.length, opacity: colour[0]?.paint["raster-opacity"],
+				order: mb.layers.map(l => l.type), loads: JSON.stringify(mb.loads) };
+		};
+	});
+	const enter3d = async () => {
+		await page.evaluate(() => mode3d.enable(m));
+		await page.waitForFunction(() => mode3d._active && mode3d._mbMap.terrain?.source === "dw-terrain-dem");
+		await page.locator(".dw-lidar-grid").waitFor({ state: "detached" });
+	};
+	const leave3d = () => page.evaluate(() => {
+		const mb = mode3d._mbMap;
+		mode3d.disable(m);
+		return mb.removed && !m.getContainer().classList.contains("dw-3d-active") &&
+			!document.getElementById("dw-mb-container");
+	});
+	const flatShown = async opacity => {
 		await page.locator(".dw-lidar-grid canvas.leaflet-tile-loaded").first().waitFor();
-	}
+		await page.waitForFunction(() => !base.isLoading() &&
+			!document.querySelector(".dw-lidar-grid canvas:not(.leaflet-tile-loaded)"));
+		await checkStack(opacity);
+	};
+	const noExplorer = async () => assert.equal(await page.locator("#view,.dw-lidar-explorer").count(), 0);
+	await noExplorer();
+	await enter3d();
+	await noExplorer();
+	assert.ok(await page.evaluate(() => m.getContainer().classList.contains("dw-3d-active")));
+	const first = await page.evaluate(() => scene());
+	assert.equal(first.dem, "raster-dem");
+	assert.equal(first.colours, 1);
+	assert.equal(first.opacity, 1);
+	assert.deepEqual(first.order, ["background", "raster", "line", "sky"]); // route above LiDAR
+	// An unrelated sync must leave both LiDAR sources and the terrain alone.
+	assert.deepEqual(await page.evaluate(() => {
+		mode3d._syncOverlaysImpl(m, mode3d._mbMap);
+		return scene();
+	}), first);
+	// The panel drives the scene by itself, with no sync from the test.
+	await page.evaluate(() => {
+		const slider = panel.getElementById("opacity");
+		slider.value = 50;
+		slider.dispatchEvent(new Event("input"));
+	});
+	await page.waitForFunction(() => scene().colours === 1 && scene().opacity === 0.5);
+	// A new survey must replace the heights as well as the picture, whether
+	// the controller swaps tile addresses or rebuilds the sources.
+	await page.evaluate(() => {
+		const mb = mode3d._mbMap;
+		window.old = {};
+		for (const [id, source] of Object.entries(mb.sources))
+			if (id === "dw-terrain-dem" || source.type === "raster") old[id] = { source, tiles: String(source.tiles) };
+	});
+	assert.equal(await page.evaluate(() => Object.keys(old).length), 2);
+	await page.locator("#survey").selectOption("latest");
+	await page.waitForFunction(() => Object.entries(old).every(([id, { source, tiles }]) => {
+		const now = mode3d._mbMap.sources[id];
+		return now !== source || String(now.tiles) !== tiles;
+	}));
+	const changed = await page.evaluate(() => scene());
+	assert.deepEqual([changed.terrain, changed.dem, changed.colours, changed.opacity],
+		["dw-terrain-dem", "raster-dem", 1, 0.5]);
+	// Leaving 3D brings back the flat grid with the choices made there.
+	assert.ok(await leave3d());
+	await flatShown(0.5);
+	assert.equal(await page.locator("#survey").inputValue(), "latest");
+
+	// Vexcel's perspective view also owns the map while it is open.
+	await page.evaluate(() => m.getContainer().classList.add("dw-vex-perspective-active"));
+	await page.locator(".dw-lidar-grid").waitFor({ state: "detached" });
+	await page.evaluate(() => m.getContainer().classList.remove("dw-vex-perspective-active"));
+	await flatShown(0.5);
+
+	// Removing LiDAR in 3D hands the ground back to Mapbox's own heights.
+	await enter3d();
 	await page.locator("#close").click();
-	assert.equal(await page.locator(".dw-lidar-panel,.dw-lidar-grid,.dw-lidar-explorer").count(), 0);
+	await page.waitForFunction(() => scene().terrain === "mapbox-dem" && !scene().colours);
+	assert.ok(await leave3d());
+	assert.equal(await page.locator(".dw-lidar-panel,.dw-lidar-grid").count(), 0);
+	assert.equal(await page.evaluate(() => clicks), 0);
+	assert.deepEqual(await page.evaluate(() => faults), []);
 	assert.deepEqual(errors, []);
-	console.log("PASS: Leaflet streaming, relighting, surveys, Lost Tracks, WebGL, orbit, pan, zoom, isolation and teardown");
+	console.log("PASS: Leaflet streaming, relighting, surveys, Lost Tracks, comparison, standard 3D handover, Vexcel isolation and teardown");
 } finally {
 	await browser.close();
 }
