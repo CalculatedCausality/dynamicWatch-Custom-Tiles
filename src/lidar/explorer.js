@@ -82,19 +82,27 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		}
 		const size = 256 * scale(z), cx = camera.x / size, cy = camera.y / size;
 		const dx = Math.min(2, w / size / 2 + 0.24), dy = Math.min(2, h / size / 2 + 0.24);
-		const next = new Map(), queue = [];
+		const next = new Map(), visible = [];
 		for (let y = Math.floor(cy - dy); y <= cy + dy; y++) {
 			for (let x = Math.floor(cx - dx); x <= cx + dx; x++) {
 				const key = `${x}/${y}`;
 				const tile = tiles.get(key) || { x, y, z, abort: new AbortController() };
-				if (!tiles.delete(key)) queue.push(tile);
-				next.set(key, tile);
+				tiles.delete(key);
+				visible.push(tile);
 			}
 		}
 		tiles.forEach(dispose);
-		tiles = next;
+		// Paint from the centre out, even when all heights arrive together
+		// from cache. Preserve the request order for newly exposed ground.
 		const dist = t => Math.hypot(t.x + 0.5 - cx, t.y + 0.5 - cy);
-		queue.sort((a, b) => dist(a) - dist(b)).forEach(request);
+		for (const tile of visible.sort((a, b) => dist(a) - dist(b))) {
+			next.set(`${tile.x}/${tile.y}`, tile);
+			if (!tile.requested) {
+				tile.requested = true;
+				request(tile);
+			}
+		}
+		tiles = next;
 	}
 	function centreSample(set, level) {
 		const x = camera.x / scale(level), y = camera.y / scale(level);
@@ -111,7 +119,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		const start = performance.now();
 		let pending = 0, failed = 0, ready = 0;
 		for (const tile of tiles.values()) {
-			if (tile.repaint && performance.now() - start < 10) {
+			if (tile.repaint && performance.now() - start < (moving ? 5 : 9)) {
 				tile.repaint = false;
 				renderer.upload(tile, renderTerrain(tile.data, settings, true, tile.resources));
 			}
@@ -133,7 +141,9 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		}
 		renderer.draw(active.tiles.values(), {
 			x: camera.x / factor, y: camera.y / factor, step: unit * factor,
-			span: span * unit, bearing, tilt, centre: centre ?? 0, lift: settings.exaggeration, moving,
+			span: span * unit, bearing, tilt, centre: centre ?? 0, lift: settings.exaggeration,
+			// A queued repaint guarantees a later frame at full resolution.
+			moving: moving || raf != null,
 		});
 		const metres = Math.round(span * unit);
 		const info = `${metres >= 1000 ? (metres / 1000).toFixed(1) + " km" : metres + " m"} across` +
@@ -155,8 +165,9 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		}
 		requestDraw();
 	}
-	function changed() {
-		moving = dirty = true;
+	function changed(cameraChanged = true) {
+		dirty ||= cameraChanged;
+		moving = true;
 		clearTimeout(idle);
 		idle = setTimeout(() => { moving = false; requestDraw(); }, 160);
 		requestDraw();
@@ -252,7 +263,9 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 				}
 			}
 			settings = next;
-			requestDraw();
+			// Sliders can send dozens of updates per second. Use the motion
+			// mesh until input settles without rebuilding the viewport.
+			changed(false);
 		},
 		destroy(recentre = true) {
 			if (closed) return;

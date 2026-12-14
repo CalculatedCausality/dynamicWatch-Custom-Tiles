@@ -15,6 +15,7 @@ try {
 	page.on("pageerror", error => console.log("Planner page error:", error.name));
 	await page.routeWebSocket("**/*", socket => socket.close());
 	let downloads = 0;
+	const times = new Map();
 	await page.route("**/*", async route => {
 		const req = route.request();
 		const url = new URL(req.url());
@@ -24,7 +25,13 @@ try {
 			if (++downloads > 85) return route.abort();
 			// Emulate GM's cross-origin read permission only on the public services.
 			try {
+				const start = performance.now();
 				const response = await route.fetch({ maxRedirects: 0, headers: { cookie: "", authorization: "" } });
+				if (url.pathname.endsWith("/exportImage") && response.ok()) {
+					const kind = url.pathname.includes("AerialOrtho") ? "aerial" : "terrain";
+					if (!times.has(kind)) times.set(kind, []);
+					times.get(kind).push(Math.round(performance.now() - start));
+				}
 				return await route.fulfill({ response, headers: { ...response.headers(), "access-control-allow-origin": "*" } });
 			} catch { return route.abort(); }
 		}
@@ -94,6 +101,10 @@ try {
 	await press("view");
 	await press("close");
 	assert.equal(await panel.count(), 0);
+	for (const [kind, samples] of times) {
+		samples.sort((a, b) => a - b);
+		console.log(kind, samples.length, "downloads; median / slowest ms:", samples[Math.floor(samples.length / 2)], samples.at(-1));
+	}
 	console.log("PASS: live planner, read-only;", downloads, "public requests");
 } finally {
 	await browser.close();

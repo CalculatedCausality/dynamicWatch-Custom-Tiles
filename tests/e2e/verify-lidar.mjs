@@ -9,7 +9,7 @@ const { outputFiles: [bundle] } = await build({
 	stdin: {
 		contents: `export { LidarProvider } from "./lidar/layer.js";
 			export { makeDistortableMapOverlay } from "./providers/qld-historical-maps.js";`,
-		resolveDir: new URL("../../src/", import.meta.url).pathname,
+		resolveDir: process.env.LIDAR_SRC || new URL("../../src/", import.meta.url).pathname,
 	},
 	bundle: true, globalName: "terrain", write: false,
 });
@@ -27,6 +27,17 @@ try {
 	await page.addScriptTag({ content: terrainTiff.toString() });
 	await page.evaluate(() => {
 		window.calls = [];
+		window.stats = { paints: 0, uploads: 0, indices: 0 };
+		const put = CanvasRenderingContext2D.prototype.putImageData;
+		CanvasRenderingContext2D.prototype.putImageData = function (...args) {
+			if (this.canvas.closest(".dw-lidar-grid")) stats.paints++;
+			return put.apply(this, args);
+		};
+		const upload = WebGL2RenderingContext.prototype.texImage2D;
+		WebGL2RenderingContext.prototype.texImage2D = function (...args) {
+			if (args[2] === this.RGBA8) stats.uploads++;
+			return upload.apply(this, args);
+		};
 		const image = document.createElement("canvas");
 		image.width = image.height = 32;
 		const pen = image.getContext("2d");
@@ -55,6 +66,7 @@ try {
 		// Read the actual framebuffer before the compositor clears it.
 		const draw = WebGL2RenderingContext.prototype.drawElements;
 		WebGL2RenderingContext.prototype.drawElements = function (...args) {
+			stats.indices += args[1];
 			draw.apply(this, args);
 			if (window.painted) return;
 			const pixels = new Uint8Array(64 * 64 * 4);
@@ -65,6 +77,36 @@ try {
 	const flat = () => page.waitForFunction(() => statusText().includes("Grid spacing"));
 	const ready = () => page.waitForFunction(() => statusText().includes("Centre "));
 	const count = () => page.evaluate(() => calls.length);
+	// Same cached heights and slider sequence in both views. Report timing,
+	// but assert work counts rather than machine-dependent frame rates.
+	async function relight(counter) {
+		const result = await page.evaluate(async counter => {
+			const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+			const slider = panel.getElementById("azimuth");
+			const requests = calls.length;
+			let last = -1;
+			while (last !== stats[counter]) { last = stats[counter]; await frame(); }
+			const tiles = counter === "paints" ? document.querySelectorAll(".dw-lidar-grid canvas").length : stats.uploads;
+			const before = { ...stats };
+			const start = performance.now();
+			for (let i = 1; i <= 8; i++) {
+				slider.value = i * 15;
+				slider.dispatchEvent(new Event("input"));
+				await frame();
+			}
+			while (true) {
+				const n = stats[counter];
+				await frame();
+				if (n === stats[counter]) break;
+				if (performance.now() - start > 10000) throw Error("Relighting did not settle");
+			}
+			return { tiles, updates: stats[counter] - before[counter], requests: calls.length - requests,
+				indices: stats.indices - before.indices, ms: Math.round(performance.now() - start) };
+		}, counter);
+		console.log(counter, result);
+		assert.equal(result.requests, 0);
+		assert.ok(result.tiles > 0 && result.updates >= result.tiles && result.updates <= 8 * result.tiles);
+	}
 	await flat();
 	const initial = await count();
 	await page.evaluate(() => m.panBy([1150, 0], { animate: false }));
@@ -76,6 +118,7 @@ try {
 	await page.locator("#azimuth").press("Home");
 	await page.waitForFunction(old => document.querySelector(".dw-lidar-grid canvas").toDataURL() !== old, before);
 	await page.locator("#tracks").check();
+	await relight("paints");
 	assert.equal(await count(), moved);
 	await page.locator("#find").click();
 	await page.locator("#survey").selectOption("Forest_2022");
@@ -108,6 +151,7 @@ try {
 	await ready();
 	assert.ok(await page.evaluate(() => window.painted));
 	assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
+	await relight("uploads");
 	const drag = async button => {
 		await page.mouse.move(460, 240);
 		await page.mouse.down({ button });

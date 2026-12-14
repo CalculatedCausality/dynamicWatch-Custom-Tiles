@@ -51,7 +51,8 @@ export class LidarProvider {
 				try {
 					const rgba = renderTerrain(tile.data, settings, false, tile.resources);
 					canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
-					tile.covered = rgba.some((v, i) => i % 4 === 3 && v);
+					// Coverage depends on the height tile, never the lighting.
+					tile.covered ??= rgba.some((v, i) => i % 4 === 3 && v);
 					tile.done?.(null, canvas);
 				} catch (err) {
 					tile.error = true;
@@ -60,7 +61,7 @@ export class LidarProvider {
 				tile.done = null;
 				if (performance.now() - start >= 9) break;
 			}
-			if (pending.size) paintFrame = requestAnimationFrame(paint);
+			if (pending.size) paintFrame ??= requestAnimationFrame(paint);
 			status();
 		}
 		function enqueue(canvas) {
