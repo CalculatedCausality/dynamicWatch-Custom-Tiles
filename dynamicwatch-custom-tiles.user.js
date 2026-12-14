@@ -3383,11 +3383,21 @@
     return { gx, gy };
   }
   function findBenches(h, n, step) {
+    if (!(step >= TRACK_STEP.min && step <= TRACK_STEP.max)) return new Uint8Array(n * n);
+    return detect(h, n, step, TRACK_LIMITS, ANGLES, planeGradient);
+  }
+  function detectorScript() {
+    return `const detect = ${detect}, gradient = ${planeGradient};
+		const limits = ${JSON.stringify(TRACK_LIMITS)}, angles = ${JSON.stringify(ANGLES)};
+		self.onmessage = ({data}) => {
+			const mask = detect(data.h, data.n, data.step, limits, angles, gradient);
+			self.postMessage(mask, [mask.buffer]);
+		};`;
+  }
+  function detect(h, n, step, L2, angles, gradient) {
     const out = new Uint8Array(n * n);
-    if (!(step >= TRACK_STEP.min && step <= TRACK_STEP.max)) return out;
-    const L2 = TRACK_LIMITS;
     const r = Math.min(Math.round(7 / step), 12);
-    const { gx, gy } = planeGradient(h, n, r);
+    const { gx, gy } = gradient(h, n, r);
     const at = (x, y) => {
       const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * n + x0;
       return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + n] * (1 - fx) + h[i + n + 1] * fx) * fy;
@@ -3422,7 +3432,7 @@
         if (!bed[i]) continue;
         const g = Math.hypot(gx[i], gy[i]);
         const cx = -gy[i] / g, cy = gx[i] / g;
-        for (const [c, s] of ANGLES) {
+        for (const [c, s] of angles) {
           const tx = cx * c - cy * s, ty = cx * s + cy * c;
           let hit = 1, seen = 1, left = 0, right = 0;
           for (let k = 1; k <= steps; k++) {
@@ -3557,8 +3567,8 @@
     }
     return out;
   }
-  function benchMarks(h, n, step) {
-    const benches = findBenches(h, n, step), out = new Uint8Array(VERTS * VERTS);
+  function benchMarks(benches, n) {
+    const out = new Uint8Array(VERTS * VERTS);
     let any = 0;
     for (let y = 0, v2 = 0; y < VERTS; y++) {
       for (let x = 0, i = (y + PAD) * n + PAD; x < VERTS; x++, i++, v2++) {
@@ -3568,6 +3578,55 @@
     return any ? out : null;
   }
   var grounds = /* @__PURE__ */ new WeakMap();
+  var worker;
+  var idle;
+  var unavailable = false;
+  var queue = Promise.resolve();
+  function stopWorker() {
+    worker?.terminate();
+    worker = null;
+  }
+  async function analyse(ground, n, step) {
+    clearTimeout(idle);
+    let timeout;
+    try {
+      if (!worker) {
+        const url = URL.createObjectURL(new Blob([detectorScript()], { type: "text/javascript" }));
+        try {
+          worker = new Worker(url, { name: "Lost Tracks" });
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      const mask = await new Promise((resolve, reject) => {
+        timeout = setTimeout(reject, 1e4);
+        worker.onmessage = (e) => resolve(e.data);
+        worker.onerror = worker.onmessageerror = reject;
+        worker.postMessage({ h: ground.h, n, step });
+      });
+      ground.marks = benchMarks(mask, n);
+      idle = setTimeout(stopWorker, 15e3);
+    } catch {
+      stopWorker();
+      unavailable = true;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  function showTracks(settings, resources) {
+    return settings.tracks && (!settings.hideRoads || resources?.roads?.data);
+  }
+  function prepareTracks({ heights, width, step }, signal) {
+    if (unavailable || signal.aborted || step < TRACK_STEP.min || step > TRACK_STEP.max) return;
+    const ground = groundOf(heights, width, step);
+    if (ground.marks !== void 0) return;
+    const job = queue.then(() => {
+      if (!unavailable && !signal.aborted && ground.marks === void 0)
+        return analyse(ground, width, step);
+    });
+    queue = job;
+    return job;
+  }
   function groundOf(heights, n, step) {
     let ground = grounds.get(heights);
     if (ground?.step !== step) {
@@ -3608,7 +3667,7 @@
     }
     const size = mesh ? VERTS : SIZE;
     const n = width, out = new Uint8ClampedArray(size * size * 4);
-    const { mode = "shade", tracks = false } = settings;
+    const { mode = "shade" } = settings;
     const azimuth = finite(settings.azimuth, 315) * RAD;
     const altitude = Math.min(90, Math.max(0, finite(settings.altitude, 35))) * RAD;
     const lift = Math.max(0, finite(settings.exaggeration, 1));
@@ -3620,8 +3679,8 @@
     const reference = resources?.reference?.data?.heights;
     const mix = (settings.blend ?? 65) / 100;
     let marks = null;
-    if (tracks && (!settings.hideRoads || roads)) {
-      if (ground.marks === void 0) ground.marks = benchMarks(h, n, step);
+    if (showTracks(settings, resources)) {
+      if (ground.marks === void 0) ground.marks = benchMarks(findBenches(h, n, step), n);
       marks = ground.marks;
     }
     const slopes = mode === "slope" ? ground.slopes ?? (ground.slopes = new Uint8Array(VERTS * VERTS)) : null;
@@ -4845,19 +4904,19 @@
   }
   function fillGaps({ heights, width }) {
     if (!heights.includes(NaN)) return heights;
-    const filled = heights.slice(), queue = new Int32Array(heights.length);
+    const filled = heights.slice(), queue2 = new Int32Array(heights.length);
     let end = 0;
     for (let i = 0; i < filled.length; i++) {
-      if (Number.isFinite(filled[i])) queue[end++] = i;
+      if (Number.isFinite(filled[i])) queue2[end++] = i;
       else filled[i] = NaN;
     }
     if (end === filled.length) return filled;
     for (let at = 0; at < end; at++) {
-      const i = queue[at], x = i % width;
+      const i = queue2[at], x = i % width;
       const spread = (j) => {
         if (filled[j] === filled[j]) return;
         filled[j] = filled[i];
-        queue[end++] = j;
+        queue2[end++] = j;
       };
       if (x) spread(i - 1);
       if (x < width - 1) spread(i + 1);
@@ -4901,6 +4960,10 @@
       if (hasGround(data)) await loadComparison(map, source, tile, chosen, signal);
       const text = comparisonStatus([tile]);
       if (text) onStatus(text, text.includes("failed"));
+      if (showTracks(chosen, tile.resources)) {
+        await prepareTracks(data, signal);
+        signal.throwIfAborted();
+      }
       const png = await encodePng(renderTerrain(data, chosen, false, tile.resources));
       signal.throwIfAborted();
       return png;
@@ -5177,7 +5240,15 @@
           const tile = tiles.get(canvas);
           if (!tile?.data) continue;
           try {
-            const rgba = renderTerrain(tile.data, settings, false, tile.resources);
+            if (!tile.analysis && showTracks(settings, tile.resources)) {
+              tile.analysis = prepareTracks(tile.data, tile.abort.signal);
+              tile.analysis?.then(() => {
+                tile.analysis = null;
+                if (!tile.abort.signal.aborted && settings.tracks) enqueue(canvas);
+              });
+            }
+            const draw = tile.analysis ? { ...settings, tracks: false } : settings;
+            const rgba = renderTerrain(tile.data, draw, false, tile.resources);
             canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
             tile.covered ?? (tile.covered = rgba.some((v2, i) => i % 4 === 3 && v2));
             tile.done?.(null, canvas);

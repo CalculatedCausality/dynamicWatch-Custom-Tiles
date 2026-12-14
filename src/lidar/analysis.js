@@ -60,11 +60,25 @@ function planeGradient(h, n, r) {
  * @returns {Uint8Array} 1 where a sample belongs to a candidate
  */
 export function findBenches(h, n, step) {
+	if (!(step >= TRACK_STEP.min && step <= TRACK_STEP.max)) return new Uint8Array(n * n);
+	return detect(h, n, step, TRACK_LIMITS, ANGLES, planeGradient);
+}
+
+// Keep the kernel self-contained: the single-file userscript runs exactly
+// these functions in the worker and on browsers that block blob workers.
+export function detectorScript() {
+	return `const detect = ${detect}, gradient = ${planeGradient};
+		const limits = ${JSON.stringify(TRACK_LIMITS)}, angles = ${JSON.stringify(ANGLES)};
+		self.onmessage = ({data}) => {
+			const mask = detect(data.h, data.n, data.step, limits, angles, gradient);
+			self.postMessage(mask, [mask.buffer]);
+		};`;
+}
+
+function detect(h, n, step, L, angles, gradient) {
 	const out = new Uint8Array(n * n);
-	if (!(step >= TRACK_STEP.min && step <= TRACK_STEP.max)) return out;
-	const L = TRACK_LIMITS;
 	const r = Math.min(Math.round(7 / step), 12);
-	const { gx, gy } = planeGradient(h, n, r);
+	const { gx, gy } = gradient(h, n, r);
 	const at = (x, y) => { // bilinear; callers stay inside the grid
 		const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * n + x0;
 		return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + n] * (1 - fx) + h[i + n + 1] * fx) * fy;
@@ -104,7 +118,7 @@ export function findBenches(h, n, step) {
 			if (!bed[i]) continue;
 			const g = Math.hypot(gx[i], gy[i]);
 			const cx = -gy[i] / g, cy = gx[i] / g; // along the contour
-			for (const [c, s] of ANGLES) {
+			for (const [c, s] of angles) {
 				const tx = cx * c - cy * s, ty = cx * s + cy * c;
 				let hit = 1, seen = 1, left = 0, right = 0;
 				for (let k = 1; k <= steps; k++) {

@@ -1,5 +1,5 @@
 import { TERRAIN_PAD as PAD } from "./source.js";
-import { renderTerrain } from "./relief.js";
+import { prepareTracks, renderTerrain, showTracks } from "./relief.js";
 import { syncComparison, clearComparison, comparisonStatus } from "./comparison.js";
 
 // PNG tiles for the standard (Mapbox GL) 3D view.
@@ -97,6 +97,10 @@ export async function reliefPng(map, source, { x, y, z }, settings, signal, onSt
 		if (hasGround(data)) await loadComparison(map, source, tile, chosen, signal);
 		const text = comparisonStatus([tile]);
 		if (text) onStatus(text, text.includes("failed"));
+		if (showTracks(chosen, tile.resources)) {
+			await prepareTracks(data, signal);
+			signal.throwIfAborted();
+		}
 		const png = await encodePng(renderTerrain(data, chosen, false, tile.resources));
 		signal.throwIfAborted();
 		return png;

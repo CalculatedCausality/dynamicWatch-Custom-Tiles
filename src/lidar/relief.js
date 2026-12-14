@@ -1,5 +1,5 @@
 // Draws one 256px map tile from raw ground heights. Pure and worker-safe.
-import { findBenches } from "./analysis.js";
+import { detectorScript, findBenches, TRACK_STEP } from "./analysis.js";
 
 const SIZE = 256, PAD = 16, VERTS = SIZE + 1, RAD = Math.PI / 180;
 
@@ -77,8 +77,8 @@ function localRelief(h, n, radius) {
 
 // Vertices to mark: one sample wider than the detected bed, so it reads at map
 // scale. Null when there are none.
-function benchMarks(h, n, step) {
-	const benches = findBenches(h, n, step), out = new Uint8Array(VERTS * VERTS);
+function benchMarks(benches, n) {
+	const out = new Uint8Array(VERTS * VERTS);
 	let any = 0;
 	for (let y = 0, v = 0; y < VERTS; y++) {
 		for (let x = 0, i = (y + PAD) * n + PAD; x < VERTS; x++, i++, v++) {
@@ -91,6 +91,56 @@ function benchMarks(h, n, step) {
 // Work that depends only on the ground, kept for as long as its height array
 // is. Loaded heights are never changed, so light and blend edits reuse it.
 const grounds = new WeakMap();
+let worker, idle, unavailable = false, queue = Promise.resolve();
+
+function stopWorker() {
+	worker?.terminate();
+	worker = null;
+}
+
+// Only send one tile at a time so panning can discard obsolete queued
+// tiles. Clone the heights: both map views still need the original buffer.
+async function analyse(ground, n, step) {
+	clearTimeout(idle);
+	let timeout;
+	try {
+		if (!worker) {
+			const url = URL.createObjectURL(new Blob([detectorScript()], { type: "text/javascript" }));
+			try { worker = new Worker(url, { name: "Lost Tracks" }); }
+			finally { URL.revokeObjectURL(url); }
+		}
+		const mask = await new Promise((resolve, reject) => {
+			timeout = setTimeout(reject, 10000);
+			worker.onmessage = e => resolve(e.data);
+			worker.onerror = worker.onmessageerror = reject;
+			worker.postMessage({ h: ground.h, n, step });
+		});
+		ground.marks = benchMarks(mask, n);
+		idle = setTimeout(stopWorker, 15000);
+	} catch {
+		stopWorker();
+		unavailable = true; // renderTerrain falls back to the same local detector
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+
+export function showTracks(settings, resources) {
+	return settings.tracks && (!settings.hideRoads || resources?.roads?.data);
+}
+
+export function prepareTracks({ heights, width, step }, signal) {
+	if (unavailable || signal.aborted || step < TRACK_STEP.min || step > TRACK_STEP.max) return;
+	const ground = groundOf(heights, width, step);
+	if (ground.marks !== undefined) return;
+	const job = queue.then(() => {
+		if (!unavailable && !signal.aborted && ground.marks === undefined)
+			return analyse(ground, width, step);
+	});
+	queue = job;
+	return job;
+}
+
 function groundOf(heights, n, step) {
 	let ground = grounds.get(heights);
 	if (ground?.step !== step) {
@@ -145,7 +195,7 @@ export function renderTerrain({ heights, width, step }, settings = {}, mesh = fa
 	}
 	const size = mesh ? VERTS : SIZE;
 	const n = width, out = new Uint8ClampedArray(size * size * 4);
-	const { mode = "shade", tracks = false } = settings;
+	const { mode = "shade" } = settings;
 	const azimuth = finite(settings.azimuth, 315) * RAD;
 	const altitude = Math.min(90, Math.max(0, finite(settings.altitude, 35))) * RAD;
 	const lift = Math.max(0, finite(settings.exaggeration, 1));
@@ -159,8 +209,8 @@ export function renderTerrain({ heights, width, step }, settings = {}, mesh = fa
 	const reference = resources?.reference?.data?.heights;
 	const mix = (settings.blend ?? 65) / 100;
 	let marks = null;
-	if (tracks && (!settings.hideRoads || roads)) {
-		if (ground.marks === undefined) ground.marks = benchMarks(h, n, step);
+	if (showTracks(settings, resources)) {
+		if (ground.marks === undefined) ground.marks = benchMarks(findBenches(h, n, step), n);
 		marks = ground.marks;
 	}
 	// Whole degrees plus one, filled in as vertices are drawn; 0 is not yet known.

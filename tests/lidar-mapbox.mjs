@@ -14,7 +14,7 @@ before(async () => {
 	const { outputFiles: [{ text }] } = await build({
 		stdin: {
 			contents: `export * from "./src/lidar/mapbox.js";
-				export { renderTerrain } from "./src/lidar/relief.js";
+				export { prepareTracks, renderTerrain } from "./src/lidar/relief.js";
 				export { createTerrainSource } from "./src/lidar/source.js";
 				export { terrainTiff } from "./tests/lidar-fixture.mjs";`,
 			resolveDir: fileURLToPath(new URL("..", import.meta.url)),
@@ -48,6 +48,37 @@ before(async () => {
 	}, text);
 });
 after(() => browser?.close());
+
+test("Lost Tracks shares real worker results, skips abandoned tiles and preserves the mask", { skip }, async () => {
+	const result = await page.evaluate(async () => {
+		const Original = Worker;
+		let sent = 0, returned = 0;
+		window.Worker = class extends Original {
+			postMessage(...args) {
+				sent++;
+				this.addEventListener("message", () => returned++, { once: true });
+				super.postMessage(...args);
+			}
+		};
+		try {
+			const data = ground((x, y) => {
+				const d = Math.abs(y - 100);
+				return 300 - Math.sign(y - 100) * (d <= 2 ? 0 : Math.min((d - 2) * 0.8, d * 0.4));
+			});
+			const opts = { ...settings, tracks: true };
+			const expected = lidar.renderTerrain(structuredClone(data), opts);
+			const ctrl = new AbortController(), other = new AbortController();
+			const first = lidar.prepareTracks(data, ctrl.signal);
+			const abandoned = lidar.prepareTracks(structuredClone(data), other.signal);
+			other.abort();
+			await Promise.all([first, abandoned, lidar.prepareTracks(data, ctrl.signal)]);
+			const png = await lidar.reliefPng(null, { load: async () => data }, at, opts, ctrl.signal, () => {});
+			return { sent, returned, match: same((await decode(png)).px, expected),
+				marked: expected.some((v, i) => i % 4 === 0 && v === 255 && expected[i + 1] === 0) };
+		} finally { window.Worker = Original; }
+	});
+	assert.deepEqual(result, { sent: 1, returned: 1, match: true, marked: true });
+});
 
 test("the native loader never receives a placeholder DEM or a cancelled request", async () => {
 	const layer = {}, calls = [];

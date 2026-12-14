@@ -1,5 +1,5 @@
 import { createTerrainSource, surveysAt } from "./source.js";
-import { renderTerrain } from "./relief.js";
+import { prepareTracks, renderTerrain, showTracks } from "./relief.js";
 import { elevationPng, reliefPng } from "./mapbox.js";
 import { dwRegisterMbLayer, dwUnregisterMbLayer } from "../bridge/mapbox-tile-bridge.js";
 import { makePanel } from "./panel.js";
@@ -54,7 +54,16 @@ export class LidarProvider {
 				const tile = tiles.get(canvas);
 				if (!tile?.data) continue;
 				try {
-					const rgba = renderTerrain(tile.data, settings, false, tile.resources);
+					// Show the ground immediately and add marks when ready.
+					if (!tile.analysis && showTracks(settings, tile.resources)) {
+						tile.analysis = prepareTracks(tile.data, tile.abort.signal);
+						tile.analysis?.then(() => {
+							tile.analysis = null;
+							if (!tile.abort.signal.aborted && settings.tracks) enqueue(canvas);
+						});
+					}
+					const draw = tile.analysis ? { ...settings, tracks: false } : settings;
+					const rgba = renderTerrain(tile.data, draw, false, tile.resources);
 					canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
 					// Coverage depends on the height tile, never the lighting.
 					tile.covered ??= rgba.some((v, i) => i % 4 === 3 && v);

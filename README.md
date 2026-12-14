@@ -382,6 +382,7 @@ bash tests/run.sh --ci   # plain text output
 ### Release notes — 7.39.1
 
 - Skip redundant flat-map updates while rotating in 3D. Reuse LiDAR downloads when tiles briefly leave the view, and avoid copying complete height tiles.
+- Calculate Lost Tracks candidates in the background in both map views. On the flat map, terrain appears first and marks follow as each tile finishes.
 
 ### Release notes — 7.39.0
 
