@@ -244,9 +244,9 @@ function fixture() {
 }
 
 const browser = await chromium.launch();
-try {
-	if (shots) await mkdir(shots, { recursive: true });
-	const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+async function openPage(contextOptions = {}) {
+	const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, ...contextOptions });
+	const page = await context.newPage();
 	page.on("pageerror", (error) => { failures.push("page error"); console.log(`FAIL page error: ${error.message}`); });
 	await page.route("**/*", (route) => route.request().url() === "https://fixture.invalid/"
 		? route.fulfill({ contentType: "text/html",
@@ -259,20 +259,26 @@ try {
 	await page.evaluate(fixture);
 	await page.evaluate(() => base.addTo(map));
 	await page.waitForTimeout(1000);
+	return page;
+}
+async function settleOn(page) {
+	await page.waitForTimeout(900);
+	await page.waitForFunction(() => {
+		const layer = fx.layer();
+		return layer && document.querySelector(".dw-vex-route--exact") && !layer._relax &&
+			!layer._isMoving() && !layer._gesture &&
+			fx.neighbours().every((n) => n.state !== "fitting") &&
+			[...document.querySelectorAll(".dw-vex-warp-tile")].every((tile) =>
+				tile.classList.contains("dw-vex-warp-tile-loaded"));
+	}, undefined, { timeout: 15_000 });
+	await page.waitForTimeout(300);
+}
+try {
+	if (shots) await mkdir(shots, { recursive: true });
+	const page = await openPage();
 
 	const shot = (name) => shots ? page.screenshot({ path: join(shots, `${name}.png`) }) : null;
-	const settle = async () => {
-		await page.waitForTimeout(900);
-		await page.waitForFunction(() => {
-			const layer = fx.layer();
-			return layer && document.querySelector(".dw-vex-route--exact") && !layer._relax &&
-				!layer._isMoving() && !layer._gesture &&
-				fx.neighbours().every((n) => n.state !== "fitting") &&
-				[...document.querySelectorAll(".dw-vex-warp-tile")].every((tile) =>
-					tile.classList.contains("dw-vex-warp-tile-loaded"));
-		}, undefined, { timeout: 15_000 });
-		await page.waitForTimeout(300);
-	};
+	const settle = () => settleOn(page);
 	// Share of the composited screen showing bare map background or flat
 	// imagery. Headless Chromium draws no frames while nothing changes, so a
 	// capture after a still pause can show layer tiles not yet rasterised;
@@ -597,6 +603,177 @@ try {
 		return detail;
 	});
 	await page.close();
+
+	// Dragging a route point (a draggable planner marker) by mouse and by
+	// touch, on a fresh touch-capable page: dropped on the photo beyond the
+	// edge it lands on that photo's ground; dropped where no photo is (the
+	// photo always covers the settled screen, so beyond the viewport, with the
+	// pointer captured) it is refused and the point stays where it was.
+	const touchPage = await openPage({ hasTouch: true });
+	const cdp = await touchPage.context().newCDPSession(touchPage);
+	await touchPage.evaluate(() => document.querySelector('[data-dir="oblique-north"]').click());
+	await touchPage.waitForSelector(".dw-vex-warp-tile-loaded");
+	await settleOn(touchPage);
+	await touchPage.evaluate(() => map.setZoom(18));
+	await settleOn(touchPage);
+	// Pan east (off the route, mouse) until an adjacent photo shows on screen.
+	const survey = () => touchPage.evaluate(() => {
+		const out = { current: fx.current(), own: [], beyond: [] };
+		for (let x = 100; x <= 1300; x += 25) {
+			for (let y = 100; y <= 800; y += 25) {
+				const hit = fx.groundAt([x, y]);
+				if (hit) (hit.name === out.current ? out.own : out.beyond).push({ at: [x, y], ...hit });
+			}
+		}
+		return out;
+	});
+	let spots = await survey();
+	for (let i = 0; i < 8 && spots.beyond.length < 12; i++) {
+		await touchPage.mouse.move(950, 160);
+		await touchPage.mouse.down();
+		await touchPage.mouse.move(450, 160, { steps: 8 });
+		await touchPage.waitForTimeout(900);
+		await touchPage.mouse.up();
+		await settleOn(touchPage);
+		spots = await survey();
+	}
+	const setup = await touchPage.evaluate(({ own, beyond }) => {
+		// The point starts on the current photo, well clear of the join and
+		// of the route line; the target is the middle of the adjacent area.
+		const mid = (list) => {
+			const cx = list.reduce((s, p) => s + p.at[0], 0) / list.length;
+			const cy = list.reduce((s, p) => s + p.at[1], 0) / list.length;
+			return list.slice().sort((a, b) => Math.hypot(a.at[0] - cx, a.at[1] - cy) -
+				Math.hypot(b.at[0] - cx, b.at[1] - cy))[0];
+		};
+		const target = beyond.length ? mid(beyond) : null;
+		const clear = own.filter((p) => !target || Math.hypot(p.at[0] - target.at[0], p.at[1] - target.at[1]) > 300)
+			.filter((p) => !document.elementsFromPoint(...p.at)
+				.some((n) => n.classList && n.classList.contains("dw-vex-route-hit")));
+		const start = clear.length ? mid(clear) : null;
+		// Somewhere beyond the viewport that no photo covers.
+		let blank = null;
+		for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+			for (let d = 500; d < 40000 && !blank; d += 100) {
+				const at = [700 + dx * d, 450 + dy * d];
+				if ((at[0] < 0 || at[0] > 1400 || at[1] < 0 || at[1] > 900) && !fx.groundAt(at)) blank = at;
+			}
+			if (blank) break;
+		}
+		if (!start || !target) return { start, target, blank };
+		fx.pin = L.marker([start.ground[1], start.ground[0]], { draggable: true }).addTo(map);
+		fx.pinEvents = [];
+		for (const type of ["dragstart", "dragend"]) fx.pin.on(type, () => fx.pinEvents.push(type));
+		window.leafletPlan.waypoints.push({ marker: fx.pin });
+		fx.layer().refresh();
+		return { start, target, blank };
+	}, spots);
+	const pinState = () => touchPage.evaluate(() => {
+		const handle = document.querySelector(".dw-vex-route-handle--waypoint:not(.dw-vex-route-handle--stale)");
+		const box = handle && handle.getBoundingClientRect();
+		const c = map.getCenter();
+		return {
+			at: box ? [box.left + box.width / 2, box.top + box.height / 2] : null,
+			classes: handle ? [...handle.classList].filter((n) => /--(dragging|outside)$/.test(n)) : [],
+			latlng: [fx.pin.getLatLng().lng, fx.pin.getLatLng().lat],
+			centre: [c.lng, c.lat], current: fx.current(), events: fx.pinEvents.slice(),
+			transforms: fx.transforms.length,
+		};
+	});
+	const resetPin = async () => {
+		await touchPage.evaluate((ground) => {
+			fx.pin.setLatLng([ground[1], ground[0]]);
+			fx.pinEvents = [];
+			fx.layer().refresh();
+		}, setup.start.ground);
+		await touchPage.waitForFunction(() =>
+			document.querySelector(".dw-vex-route-handle--waypoint:not(.dw-vex-route-handle--stale)"),
+		undefined, { timeout: 10_000 });
+		await settleOn(touchPage);
+	};
+	// One handle drag along the given screen points, by mouse or touch. The
+	// handle state is read while held over each point after the first.
+	const dragPin = async (kind, path) => {
+		const held = [];
+		const [first, ...rest] = path;
+		if (kind === "mouse") {
+			await touchPage.mouse.move(...first);
+			await touchPage.mouse.down();
+		} else {
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchStart",
+				touchPoints: [{ x: first[0], y: first[1], id: 7 }] });
+		}
+		let from = first;
+		for (const to of rest) {
+			for (let step = 1; step <= 12; step++) {
+				const x = from[0] + (to[0] - from[0]) * step / 12, y = from[1] + (to[1] - from[1]) * step / 12;
+				if (kind === "mouse") await touchPage.mouse.move(x, y);
+				else await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y, id: 7 }] });
+			}
+			// Headless Chromium holds back the last touch move until the next
+			// frame; a second sub-pixel move releases it.
+			if (kind === "touch") {
+				await cdp.send("Input.dispatchTouchEvent", { type: "touchMove",
+					touchPoints: [{ x: to[0] + 0.25, y: to[1], id: 7 }] });
+			}
+			await touchPage.waitForTimeout(250);
+			held.push(await pinState());
+			from = to;
+		}
+		if (kind === "mouse") await touchPage.mouse.up();
+		else await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+		return held;
+	};
+	const near = (a, b, px) => a && b && Math.hypot(a[0] - b[0], a[1] - b[1]) <= px;
+	const metres = (a, b) => Math.hypot((a[0] - b[0]) * 99500, (a[1] - b[1]) * 110540);
+
+	for (const kind of ["mouse", "touch"]) {
+		await check(`a ${kind} drag of a route point onto the photo beyond the edge lands on that ground`, async () => {
+			assert(setup.start && setup.target, `no on-screen spots: ${JSON.stringify(setup)}`);
+			await resetPin();
+			const before = await pinState();
+			assert(near(before.at, setup.start.at, 3), `handle not at its point: ${JSON.stringify(before)}`);
+			const [over] = await dragPin(kind, [before.at, setup.target.at]);
+			await touchPage.waitForFunction(() => fx.pinEvents.includes("dragend"), undefined, { timeout: 5000 })
+				.catch(() => {});
+			await settleOn(touchPage);
+			const after = await pinState();
+			const asked = await touchPage.evaluate((from) => fx.transforms.slice(from)
+				.filter((t) => t.operation === "pixel-2-world").map((t) => t.name), before.transforms);
+			const off = metres(after.latlng, setup.target.ground);
+			const detail = `${off.toFixed(3)} m from the ${setup.target.name.replace("oblique-north_", "")} ground ` +
+				`under the pointer; held ${JSON.stringify(over.classes)} at ${over.at && over.at.map(Math.round)}; ` +
+				`events ${after.events.join(",")}; projected through ${asked.join(",") || "nothing"}; ` +
+				`centre moved ${metres(after.centre, before.centre).toFixed(2)} m`;
+			assert(over.classes.includes("dw-vex-route-handle--dragging") &&
+				!over.classes.includes("dw-vex-route-handle--outside") && near(over.at, setup.target.at, 3), detail);
+			assert(off < 0.3 && after.events.join() === "dragstart,dragend", detail);
+			assert(asked.includes(setup.target.name), detail);
+			assert(metres(after.centre, before.centre) < 0.01 && after.current === before.current, detail);
+			return detail;
+		});
+
+		await check(`a ${kind} drag of a route point into a region with no photo is refused`, async () => {
+			assert(setup.start && setup.target && setup.blank, `no spots: ${JSON.stringify(setup)}`);
+			await resetPin();
+			const before = await pinState();
+			const [overNeighbour, overBlank] = await dragPin(kind, [before.at, setup.target.at, setup.blank]);
+			await touchPage.waitForTimeout(1200);
+			await settleOn(touchPage);
+			const after = await pinState();
+			const detail = `over the adjacent photo ${JSON.stringify(overNeighbour.classes)}, over no photo ` +
+				`${JSON.stringify(overBlank.classes)}; point moved ${metres(after.latlng, before.latlng).toFixed(3)} m, ` +
+				`events ${after.events.join(",") || "none"}, handle ${after.at && after.at.map(Math.round)} ` +
+				`(was ${before.at.map(Math.round)}), left ${JSON.stringify(after.classes)}`;
+			assert(!overNeighbour.classes.includes("dw-vex-route-handle--outside") &&
+				overBlank.classes.includes("dw-vex-route-handle--outside"), detail);
+			assert(metres(after.latlng, before.latlng) < 1e-6 && after.events.length === 0, detail);
+			assert(near(after.at, before.at, 2) && after.classes.length === 0, detail);
+			assert(metres(after.centre, before.centre) < 0.01 && after.current === before.current, detail);
+			return detail;
+		});
+	}
+	await touchPage.close();
 } finally {
 	await browser.close();
 }
