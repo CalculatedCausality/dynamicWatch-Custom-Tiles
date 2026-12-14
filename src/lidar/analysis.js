@@ -61,50 +61,59 @@ function planeGradient(h, n, r) {
  */
 export function findBenches(h, n, step) {
 	if (!(step >= TRACK_STEP.min && step <= TRACK_STEP.max)) return new Uint8Array(n * n);
-	return detect(h, n, step, TRACK_LIMITS, ANGLES, planeGradient);
+	return detect(h, n, step, TRACK_LIMITS, ANGLES);
 }
 
-// Keep the kernel self-contained: the single-file userscript runs exactly
-// these functions in the worker and on browsers that block blob workers.
+// The single-file userscript runs exactly these functions in the worker and on
+// browsers that block blob workers. Constants go in as arguments. The helpers
+// are small and top level so a new worker compiles them early and keeps them:
+// a closure made inside detect() throws its compiled code away on every tile.
 export function detectorScript() {
-	return `const detect = ${detect}, gradient = ${planeGradient};
+	return `${[planeGradient, heightAt, isBed, detect].join("\n")}
 		const limits = ${JSON.stringify(TRACK_LIMITS)}, angles = ${JSON.stringify(ANGLES)};
 		self.onmessage = ({data}) => {
-			const mask = detect(data.h, data.n, data.step, limits, angles, gradient);
+			const mask = ${detect.name}(data.h, data.n, data.step, limits, angles);
 			self.postMessage(mask, [mask.buffer]);
 		};`;
 }
 
-function detect(h, n, step, L, angles, gradient) {
-	const out = new Uint8Array(n * n);
-	const r = Math.min(Math.round(7 / step), 12);
-	const { gx, gy } = gradient(h, n, r);
-	const at = (x, y) => { // bilinear; callers stay inside the grid
-		const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * n + x0;
-		return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + n] * (1 - fx) + h[i + n + 1] * fx) * fy;
-	};
-	const bed = new Uint8Array(n * n);
+/** Bilinear height; callers stay inside the grid. */
+function heightAt(h, n, x, y) {
+	const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * n + x0;
+	return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + n] * (1 - fx) + h[i + n + 1] * fx) * fy;
+}
+
+/** Is the sample on a flat strip with a steeper bank above and below? */
+function isBed(h, n, x, y, gx, gy, step, L) {
+	const slope = Math.hypot(gx, gy) / step;
+	if (!(slope >= L.minSlope && slope <= L.maxSlope)) return false;
+	const dx = -gx / (slope * step), dy = -gy / (slope * step); // downhill
 	const halfBed = 0.95;
 	const inner = halfBed / step, near = 1.8 / step, far = 4.5 / step;
+	const across = (heightAt(h, n, x - dx * inner, y - dy * inner) - heightAt(h, n, x + dx * inner, y + dy * inner)) / (2 * halfBed);
+	if (Math.abs(across) > slope * L.maxBedRatio) return false;
 	const bank = (far - near) * step;
+	const up = (heightAt(h, n, x - dx * far, y - dy * far) - heightAt(h, n, x - dx * near, y - dy * near)) / bank;
+	const down = (heightAt(h, n, x + dx * near, y + dy * near) - heightAt(h, n, x + dx * far, y + dy * far)) / bank;
+	const side = Math.min(up, down);
+	if (!(Math.abs(across) <= side * L.maxBedRatio && side - Math.abs(across) >= L.minBreak)) return false;
+	// An abrupt step on an otherwise uniform hillside also flattens
+	// the centre. Require steeper flanks, not just that single break.
+	const outer = Math.min(11 / step, 14);
+	if (x < outer || y < outer || x + outer >= n - 1 || y + outer >= n - 1) return false;
+	const background = (heightAt(h, n, x - dx * outer, y - dy * outer) - heightAt(h, n, x + dx * outer, y + dy * outer)) / (2 * outer * step);
+	return (up + down) / 2 > background + 0.07;
+}
+
+function detect(h, n, step, L, angles) {
+	const out = new Uint8Array(n * n);
+	const r = Math.min(Math.round(7 / step), 12);
+	const { gx, gy } = planeGradient(h, n, r);
+	const bed = new Uint8Array(n * n);
 	for (let y = r; y < n - r; y++) {
 		for (let x = r; x < n - r; x++) {
 			const i = y * n + x;
-			const slope = Math.hypot(gx[i], gy[i]) / step;
-			if (!(slope >= L.minSlope && slope <= L.maxSlope)) continue;
-			const dx = -gx[i] / (slope * step), dy = -gy[i] / (slope * step); // downhill
-			const across = (at(x - dx * inner, y - dy * inner) - at(x + dx * inner, y + dy * inner)) / (2 * halfBed);
-			if (Math.abs(across) > slope * L.maxBedRatio) continue;
-			const up = (at(x - dx * far, y - dy * far) - at(x - dx * near, y - dy * near)) / bank;
-			const down = (at(x + dx * near, y + dy * near) - at(x + dx * far, y + dy * far)) / bank;
-			const side = Math.min(up, down);
-			// An abrupt step on an otherwise uniform hillside also flattens
-			// the centre. Require steeper flanks, not just that single break.
-			const outer = Math.min(11 / step, 14);
-			if (x < outer || y < outer || x + outer >= n - 1 || y + outer >= n - 1) continue;
-			const background = (at(x - dx * outer, y - dy * outer) - at(x + dx * outer, y + dy * outer)) / (2 * outer * step);
-			if ((up + down) / 2 > background + 0.07 && Math.abs(across) <= side * L.maxBedRatio &&
-				side - Math.abs(across) >= L.minBreak) bed[i] = 1;
+			if (isBed(h, n, x, y, gx[i], gy[i], step, L)) bed[i] = 1;
 		}
 	}
 
@@ -132,7 +141,7 @@ function detect(h, n, step, L, angles, gradient) {
 				if (hit < seen * L.lineShare || seen < steps || (left < 2 && right < 2)) continue;
 				const ax = x - tx * reach, ay = y - ty * reach, bx = x + tx * reach, by = y + ty * reach;
 				if (Math.min(ax, ay, bx, by) < 0 || Math.max(ax, ay, bx, by) >= n - 1) continue;
-				const a = at(ax, ay), b = at(bx, by);
+				const a = heightAt(h, n, ax, ay), b = heightAt(h, n, bx, by);
 				if (!Number.isFinite(a + b)) continue;
 				if (Math.abs(b - a) > L.maxGrade * 2 * reach * step) continue;
 				if ((a + b) / 2 - h[i] > L.maxDish) continue;

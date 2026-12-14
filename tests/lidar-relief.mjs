@@ -1,7 +1,7 @@
 // Terrain tiles and the candidate-bench detector, on made-up ground. No network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findBenches, TRACK_STEP } from "../src/lidar/analysis.js";
+import { detectorScript, findBenches, TRACK_STEP } from "../src/lidar/analysis.js";
 import { renderTerrain, TRACK_COLOUR } from "../src/lidar/relief.js";
 
 const N = 288, TAN = d => Math.tan(d * Math.PI / 180);
@@ -219,6 +219,19 @@ test("redrawing kept ground matches a first drawing exactly", () => {
 	renderTerrain(t, { mode: "slope", tracks: true });
 	assert.deepEqual(renderTerrain({ ...t, step: 0.53 }, { mode: "slope", tracks: true }),
 		renderTerrain({ ...t, heights: t.heights.slice(), step: 0.53 }, { mode: "slope", tracks: true }));
+});
+
+test("the worker script needs nothing from outside and matches the direct detector", () => {
+	for (const step of [0.53, 1.06]) {
+		const { heights } = tile(bench(22, 4, wavy), step);
+		for (let y = 60; y < 80; y++) heights.fill(NaN, y * N + 60, y * N + 80);
+		let mask;
+		const self = { postMessage: m => { mask = m; } };
+		new Function("self", detectorScript())(self);
+		self.onmessage({ data: { h: heights, n: N, step } });
+		assert.ok(mask.some(Boolean));
+		assert.deepEqual(mask, findBenches(heights, N, step));
+	}
 });
 
 test("bad input is refused and source heights are untouched", () => {
