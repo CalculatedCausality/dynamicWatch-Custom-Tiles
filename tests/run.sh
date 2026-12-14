@@ -72,7 +72,7 @@ if [ "$MODE" != live ]; then
 
 	run_suite "source regressions (no network)" node --test \
 		"$HERE/polling-data-layer.mjs" "$HERE/viewport-layers.mjs" \
-		"$HERE/vexcel-capture.mjs" "$HERE/vexcel-tile-batch.mjs" \
+		"$HERE/vexcel-capture.mjs" "$HERE/vexcel-tile-batch.mjs" "$HERE/vexcel-drop.mjs" \
 		"$HERE/vexcel-http.mjs" "$HERE/vexcel-protocol-report.mjs" \
 		"$HERE/vexcel-cache.mjs" "$HERE/vexcel-csv.mjs" "$HERE/lightpoll-token.mjs" \
 		"$HERE/route-pois.mjs" "$HERE/route-profile.mjs" "$HERE/route-features.mjs" \

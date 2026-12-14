@@ -384,6 +384,10 @@ export function createVexcelObliqueLayer(options) {
 			this._onRouteSvgPointerMove = (event) => this._routePointerMove(event);
 			this._onRouteSvgPointerUp = (event) => this._routePointerUp(event);
 			this._onRouteSvgPointerCancel = (event) => this._routePointerCancel(event);
+			// Leaflet starts panning on touchstart, independent of pointerdown.
+			this._onRouteTouchStart = (event) => {
+				if (this._drag && event.touches.length === 1) event.stopPropagation();
+			};
 			this._onRouteSvgClick = (event) => this._routeClick(event);
 			this._onRouteSvgDblClick = (event) => this._routeMarkerEvent(event, "dblclick");
 			this._onRouteSvgContextMenu = (event) => this._routeMarkerEvent(event, "contextmenu");
@@ -391,6 +395,8 @@ export function createVexcelObliqueLayer(options) {
 			this._routeSvg.addEventListener("pointermove", this._onRouteSvgPointerMove);
 			this._routeSvg.addEventListener("pointerup", this._onRouteSvgPointerUp);
 			this._routeSvg.addEventListener("pointercancel", this._onRouteSvgPointerCancel);
+			this._routeSvg.addEventListener("lostpointercapture", this._onRouteSvgPointerCancel);
+			this._routeSvg.addEventListener("touchstart", this._onRouteTouchStart);
 			this._routeSvg.addEventListener("click", this._onRouteSvgClick);
 			this._routeSvg.addEventListener("dblclick", this._onRouteSvgDblClick);
 			this._routeSvg.addEventListener("contextmenu", this._onRouteSvgContextMenu);
@@ -471,6 +477,8 @@ export function createVexcelObliqueLayer(options) {
 				this._routeSvg.removeEventListener("pointermove", this._onRouteSvgPointerMove);
 				this._routeSvg.removeEventListener("pointerup", this._onRouteSvgPointerUp);
 				this._routeSvg.removeEventListener("pointercancel", this._onRouteSvgPointerCancel);
+				this._routeSvg.removeEventListener("lostpointercapture", this._onRouteSvgPointerCancel);
+				this._routeSvg.removeEventListener("touchstart", this._onRouteTouchStart);
 				this._routeSvg.removeEventListener("click", this._onRouteSvgClick);
 				this._routeSvg.removeEventListener("dblclick", this._onRouteSvgDblClick);
 				this._routeSvg.removeEventListener("contextmenu", this._onRouteSvgContextMenu);
@@ -992,6 +1000,14 @@ export function createVexcelObliqueLayer(options) {
 			return null;
 		},
 
+		_photoAt(pixel) {
+			if (!pixel || !this._frame) return null;
+			if (pixel[0] >= 0 && pixel[1] >= 0 && pixel[0] <= this._frame.w && pixel[1] <= this._frame.h) {
+				return { frame: this._frame, pixel };
+			}
+			return this._neighbourAt(pixel);
+		},
+
 		_frameIsLive(frame) {
 			if (frame === this._frame) return true;
 			for (const neighbour of this._neighbours.values()) {
@@ -1021,6 +1037,10 @@ export function createVexcelObliqueLayer(options) {
 			if (this._interactionHandle || !this._interactionQueue.length) return;
 			const request = this._interactionQueue.shift();
 			if (request.generation !== this._generation || !this._frameIsLive(request.frame)) {
+				// A neighbour may disappear during a drag. Restore the handle
+				// only if its route still belongs to this view.
+				if (request.generation === this._generation && request.onError &&
+					(!request.isCurrent || request.isCurrent())) request.onError();
 				this._pumpPixelProjection();
 				return;
 			}
@@ -1037,10 +1057,10 @@ export function createVexcelObliqueLayer(options) {
 				if (this._interactionHandle === handle || this._interactionHandle === pending) {
 					this._interactionHandle = null;
 				}
-				const active = request.generation === this._generation && this._frameIsLive(request.frame) &&
+				const active = request.generation === this._generation &&
 					(!request.isCurrent || request.isCurrent());
 				if (active) {
-					const exact = points && points[0];
+					const exact = this._frameIsLive(request.frame) && points && points[0];
 					if (exact && Number.isFinite(exact[0]) && Number.isFinite(exact[1])) {
 						request.callback(exact);
 					} else if (request.onError) request.onError();
@@ -1072,15 +1092,13 @@ export function createVexcelObliqueLayer(options) {
 			if (target && target.closest && target.closest(
 				".leaflet-control,.leaflet-popup,.dw-vex-ctl,.leaflet-interactive,.leaflet-marker-icon," +
 				".leaflet-tooltip,.dw-vex-route-hit,.dw-vex-route-handle")) return;
-			let pixel = this._eventPixel(event), frame = this._frame;
-			if (!pixel) {
-				const beyond = this._neighbourAt(this._eventPixel(event, true));
-				if (!beyond) return;
-				pixel = beyond.pixel;
-				frame = beyond.frame;
-			}
+			const photo = this._photoAt(this._eventPixel(event, true));
+			// Even a gap must consume the event: otherwise Leaflet edits the
+			// hidden flat map at a different ground position.
 			event.preventDefault();
 			event.stopImmediatePropagation();
+			if (!photo) return;
+			const { pixel, frame } = photo;
 			const containerRect = this._map.getContainer().getBoundingClientRect();
 			const containerPoint = L.point(event.clientX - containerRect.left,
 				event.clientY - containerRect.top);
@@ -1214,9 +1232,10 @@ export function createVexcelObliqueLayer(options) {
 				drag.handle.classList.add("dw-vex-route-handle--dragging");
 			}
 			if (!drag.moved) return;
-			const pixel = this._eventPixel(event);
+			// Keep drawing in the current SVG's coordinates, even over a neighbour.
+			const pixel = this._eventPixel(event, true);
+			drag.handle.classList.toggle("dw-vex-route-handle--outside", !this._photoAt(pixel));
 			if (!pixel) return;
-			drag.pixel = pixel;
 			drag.handle.setAttribute("cx", String(pixel[0]));
 			drag.handle.setAttribute("cy", String(pixel[1]));
 		},
@@ -1242,9 +1261,16 @@ export function createVexcelObliqueLayer(options) {
 			}
 			event.preventDefault();
 			event.stopPropagation();
-			drag.handle.classList.remove("dw-vex-route-handle--dragging");
-			if (!drag.moved || !drag.pixel) {
+			drag.handle.classList.remove("dw-vex-route-handle--dragging", "dw-vex-route-handle--outside");
+			if (!drag.moved) {
 				setTimeout(() => this._applyPendingRouteDraw(), 0);
+				return;
+			}
+			this._suppressMarkerClickUntil = Date.now() + 500;
+			// Recheck at release: the last move may be on a different photograph.
+			const drop = this._photoAt(this._eventPixel(event, true));
+			if (!drop) {
+				if (!this._applyPendingRouteDraw()) this._requestRoute();
 				return;
 			}
 			this._routeGeneration++;
@@ -1253,8 +1279,7 @@ export function createVexcelObliqueLayer(options) {
 			}
 			this._routeHandle = null;
 			this._pendingRouteDraw = null;
-			this._suppressMarkerClickUntil = Date.now() + 500;
-			this._projectPixel(drag.pixel, ([lng, lat]) => {
+			this._projectPixel(drop.pixel, ([lng, lat]) => {
 				const marker = drag.markerEntry.marker;
 				if (!marker || typeof marker.setLatLng !== "function") return;
 				marker.fire("dragstart", { originalEvent: event });
@@ -1263,7 +1288,7 @@ export function createVexcelObliqueLayer(options) {
 				this._scheduleRoute();
 			}, () => this._map && this._map.hasLayer(drag.markerEntry.marker) &&
 				this._routeMarkers.some((entry) => entry.marker === drag.markerEntry.marker),
-				() => this._requestRoute());
+				() => this._requestRoute(), drop.frame);
 		},
 
 		_routePointerCancel(event) {
@@ -1276,7 +1301,7 @@ export function createVexcelObliqueLayer(options) {
 			if (drag.handle.hasPointerCapture && drag.handle.hasPointerCapture(event.pointerId)) {
 				drag.handle.releasePointerCapture(event.pointerId);
 			}
-			drag.handle.classList.remove("dw-vex-route-handle--dragging");
+			drag.handle.classList.remove("dw-vex-route-handle--dragging", "dw-vex-route-handle--outside");
 			if (!this._applyPendingRouteDraw()) this._requestRoute();
 		},
 

@@ -1372,6 +1372,7 @@ export class CustomTilesApp {
 			".dw-vex-route-hit { pointer-events: stroke !important; cursor: crosshair; }",
 			".dw-vex-route-handle { pointer-events: all !important; cursor: grab; touch-action: none; }",
 			".dw-vex-route-handle--dragging { cursor: grabbing; }",
+			".dw-vex-route-handle--outside { cursor: not-allowed; opacity: .45; }",
 			".dw-vex-route-handle--disabled { cursor: pointer; }",
 			".dw-vex-route-handle--stale { pointer-events: none !important; }",
 			".dw-vex-perspective-active .leaflet-overlay-pane .route-polyline { opacity: 0 !important; pointer-events: none !important; }",

@@ -357,6 +357,12 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-route-pois.mjs`** — presses the POI button on a saved route and checks route-ordered pins, category filtering, popups, adding a POI as a waypoint (including distance names), climbs, creek crossings and track sections on the route, removing a waypoint with a row's tick, refreshing names, Build Up Ahead (adding, one-step Undo, replacing only its own waypoints), list clicks opening popups beside the panel, the script's toolbar buttons being spaced and labelled like the native ones, and that no click leaks through to the planner. Run with `npm run e2e:route-pois`; also part of `npm run test:live`.
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
+### Release notes — 7.37.5
+
+- Drag a route pin across a Vexcel photo edge to place it on the neighbouring photo. The pin fades over uncovered ground; releasing there cancels the move.
+- On touchscreens, dragging a pin no longer pans the photograph underneath it.
+- QPWS Estate hover and point details now recognise the park name and type returned by the current Queensland service.
+
 ### Release notes — 7.37.4
 
 - Vexcel oblique views load overlapping photos and route sections alongside the current photo as you pan. Crossing an aligned edge keeps the ground under the centre of the map in place.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.37.4
+// @version      7.37.5
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -4182,6 +4182,9 @@
         this._onRouteSvgPointerMove = (event) => this._routePointerMove(event);
         this._onRouteSvgPointerUp = (event) => this._routePointerUp(event);
         this._onRouteSvgPointerCancel = (event) => this._routePointerCancel(event);
+        this._onRouteTouchStart = (event) => {
+          if (this._drag && event.touches.length === 1) event.stopPropagation();
+        };
         this._onRouteSvgClick = (event) => this._routeClick(event);
         this._onRouteSvgDblClick = (event) => this._routeMarkerEvent(event, "dblclick");
         this._onRouteSvgContextMenu = (event) => this._routeMarkerEvent(event, "contextmenu");
@@ -4189,6 +4192,8 @@
         this._routeSvg.addEventListener("pointermove", this._onRouteSvgPointerMove);
         this._routeSvg.addEventListener("pointerup", this._onRouteSvgPointerUp);
         this._routeSvg.addEventListener("pointercancel", this._onRouteSvgPointerCancel);
+        this._routeSvg.addEventListener("lostpointercapture", this._onRouteSvgPointerCancel);
+        this._routeSvg.addEventListener("touchstart", this._onRouteTouchStart);
         this._routeSvg.addEventListener("click", this._onRouteSvgClick);
         this._routeSvg.addEventListener("dblclick", this._onRouteSvgDblClick);
         this._routeSvg.addEventListener("contextmenu", this._onRouteSvgContextMenu);
@@ -4272,6 +4277,8 @@
           this._routeSvg.removeEventListener("pointermove", this._onRouteSvgPointerMove);
           this._routeSvg.removeEventListener("pointerup", this._onRouteSvgPointerUp);
           this._routeSvg.removeEventListener("pointercancel", this._onRouteSvgPointerCancel);
+          this._routeSvg.removeEventListener("lostpointercapture", this._onRouteSvgPointerCancel);
+          this._routeSvg.removeEventListener("touchstart", this._onRouteTouchStart);
           this._routeSvg.removeEventListener("click", this._onRouteSvgClick);
           this._routeSvg.removeEventListener("dblclick", this._onRouteSvgDblClick);
           this._routeSvg.removeEventListener("contextmenu", this._onRouteSvgContextMenu);
@@ -4777,6 +4784,13 @@
         }
         return null;
       },
+      _photoAt(pixel) {
+        if (!pixel || !this._frame) return null;
+        if (pixel[0] >= 0 && pixel[1] >= 0 && pixel[0] <= this._frame.w && pixel[1] <= this._frame.h) {
+          return { frame: this._frame, pixel };
+        }
+        return this._neighbourAt(pixel);
+      },
       _frameIsLive(frame) {
         if (frame === this._frame) return true;
         for (const neighbour of this._neighbours.values()) {
@@ -4809,6 +4823,7 @@
         if (this._interactionHandle || !this._interactionQueue.length) return;
         const request = this._interactionQueue.shift();
         if (request.generation !== this._generation || !this._frameIsLive(request.frame)) {
+          if (request.generation === this._generation && request.onError && (!request.isCurrent || request.isCurrent())) request.onError();
           this._pumpPixelProjection();
           return;
         }
@@ -4827,9 +4842,9 @@
           if (this._interactionHandle === handle || this._interactionHandle === pending) {
             this._interactionHandle = null;
           }
-          const active = request.generation === this._generation && this._frameIsLive(request.frame) && (!request.isCurrent || request.isCurrent());
+          const active = request.generation === this._generation && (!request.isCurrent || request.isCurrent());
           if (active) {
-            const exact = points && points[0];
+            const exact = this._frameIsLive(request.frame) && points && points[0];
             if (exact && Number.isFinite(exact[0]) && Number.isFinite(exact[1])) {
               request.callback(exact);
             } else if (request.onError) request.onError();
@@ -4858,15 +4873,11 @@
         if (target && target.closest && target.closest(
           ".leaflet-control,.leaflet-popup,.dw-vex-ctl,.leaflet-interactive,.leaflet-marker-icon,.leaflet-tooltip,.dw-vex-route-hit,.dw-vex-route-handle"
         )) return;
-        let pixel = this._eventPixel(event), frame = this._frame;
-        if (!pixel) {
-          const beyond = this._neighbourAt(this._eventPixel(event, true));
-          if (!beyond) return;
-          pixel = beyond.pixel;
-          frame = beyond.frame;
-        }
+        const photo = this._photoAt(this._eventPixel(event, true));
         event.preventDefault();
         event.stopImmediatePropagation();
+        if (!photo) return;
+        const { pixel, frame } = photo;
         const containerRect = this._map.getContainer().getBoundingClientRect();
         const containerPoint = L.point(
           event.clientX - containerRect.left,
@@ -4998,9 +5009,9 @@
           drag.handle.classList.add("dw-vex-route-handle--dragging");
         }
         if (!drag.moved) return;
-        const pixel = this._eventPixel(event);
+        const pixel = this._eventPixel(event, true);
+        drag.handle.classList.toggle("dw-vex-route-handle--outside", !this._photoAt(pixel));
         if (!pixel) return;
-        drag.pixel = pixel;
         drag.handle.setAttribute("cx", String(pixel[0]));
         drag.handle.setAttribute("cy", String(pixel[1]));
       },
@@ -5026,9 +5037,15 @@
         }
         event.preventDefault();
         event.stopPropagation();
-        drag.handle.classList.remove("dw-vex-route-handle--dragging");
-        if (!drag.moved || !drag.pixel) {
+        drag.handle.classList.remove("dw-vex-route-handle--dragging", "dw-vex-route-handle--outside");
+        if (!drag.moved) {
           setTimeout(() => this._applyPendingRouteDraw(), 0);
+          return;
+        }
+        this._suppressMarkerClickUntil = Date.now() + 500;
+        const drop = this._photoAt(this._eventPixel(event, true));
+        if (!drop) {
+          if (!this._applyPendingRouteDraw()) this._requestRoute();
           return;
         }
         this._routeGeneration++;
@@ -5037,9 +5054,8 @@
         }
         this._routeHandle = null;
         this._pendingRouteDraw = null;
-        this._suppressMarkerClickUntil = Date.now() + 500;
         this._projectPixel(
-          drag.pixel,
+          drop.pixel,
           ([lng, lat]) => {
             const marker = drag.markerEntry.marker;
             if (!marker || typeof marker.setLatLng !== "function") return;
@@ -5049,7 +5065,8 @@
             this._scheduleRoute();
           },
           () => this._map && this._map.hasLayer(drag.markerEntry.marker) && this._routeMarkers.some((entry) => entry.marker === drag.markerEntry.marker),
-          () => this._requestRoute()
+          () => this._requestRoute(),
+          drop.frame
         );
       },
       _routePointerCancel(event) {
@@ -5062,7 +5079,7 @@
         if (drag.handle.hasPointerCapture && drag.handle.hasPointerCapture(event.pointerId)) {
           drag.handle.releasePointerCapture(event.pointerId);
         }
-        drag.handle.classList.remove("dw-vex-route-handle--dragging");
+        drag.handle.classList.remove("dw-vex-route-handle--dragging", "dw-vex-route-handle--outside");
         if (!this._applyPendingRouteDraw()) this._requestRoute();
       },
       _applyPendingRouteDraw() {
@@ -10466,6 +10483,14 @@
     });
     return new Layer();
   }
+  function qpwsEstateHtml(a) {
+    const name = a["Estate name"] || a.estatename || a.ESTATENAME || a.NAME || a.name || a.PARK_NAME || a.park_name;
+    const type = a["Estate type"] || a.esttype || a.ESTTYPE || a.FEAT_TYPE || a.feat_type || a.MANAGE_TYPE || a.manage_type;
+    const lines = [];
+    if (name) lines.push(esc`<b>${name}</b>`);
+    if (type) lines.push(_escHtml(type));
+    return lines.join("<br>");
+  }
   function createQldEnvironmentProviders({ makeHoverIdentify: makeHoverIdentify2, gmJsonGet: gmJsonGet2 }) {
     const installQpwsHover = makeHoverIdentify2({
       baseUrl: CFG.QLD_QPWS_SERVICE,
@@ -10473,14 +10498,7 @@
       tolerance: 5,
       minZoom: CFG.QLD_QPWS_HOVER_MIN_ZOOM,
       tipClass: "dw-qpws-tip",
-      formatTooltip: (a) => {
-        const name = a.NAME || a.name || a.PARK_NAME || a.park_name || "";
-        const type = a.FEAT_TYPE || a.feat_type || a.MANAGE_TYPE || a.manage_type || "";
-        const lines = [];
-        if (name) lines.push(esc`<b>${name}</b>`);
-        if (type) lines.push(_escHtml(type));
-        return lines.join("<br>") || "Protected area";
-      }
+      formatTooltip: (a) => qpwsEstateHtml(a) || "Protected area"
     });
     const QpwsLayerProvider2 = arcgisExportProvider({
       baseUrl: CFG.QLD_QPWS_SERVICE,
@@ -18142,14 +18160,8 @@
         }, (err, feat) => {
           if (!isCurrent()) return;
           if (err || !feat) return;
-          const a = feat.attributes || {};
-          const name = a.NAME || a.name || a.PARK_NAME || a.park_name || "";
-          const type = a.FEAT_TYPE || a.feat_type || a.MANAGE_TYPE || a.manage_type || "";
-          if (!name && !type) return;
-          section(
-            "dw-popup-ident-qpws",
-            (name ? `<b>${_escHtml(name)}</b>` : "") + (name && type ? "<br>" : "") + (type ? _escHtml(type) : "")
-          );
+          const html = qpwsEstateHtml(feat.attributes || {});
+          if (html) section("dw-popup-ident-qpws", html);
         });
       }
       for (const src of [
@@ -18646,6 +18658,7 @@
         ".dw-vex-route-hit { pointer-events: stroke !important; cursor: crosshair; }",
         ".dw-vex-route-handle { pointer-events: all !important; cursor: grab; touch-action: none; }",
         ".dw-vex-route-handle--dragging { cursor: grabbing; }",
+        ".dw-vex-route-handle--outside { cursor: not-allowed; opacity: .45; }",
         ".dw-vex-route-handle--disabled { cursor: pointer; }",
         ".dw-vex-route-handle--stale { pointer-events: none !important; }",
         ".dw-vex-perspective-active .leaflet-overlay-pane .route-polyline { opacity: 0 !important; pointer-events: none !important; }",
