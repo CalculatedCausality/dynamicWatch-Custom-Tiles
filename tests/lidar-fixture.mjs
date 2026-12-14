@@ -1,6 +1,8 @@
 // Single-strip GeoTIFF with a continuous corrugated hillside in map coordinates.
 export function terrainTiff(url) {
-	const [west, , east, north] = new URL(url).searchParams.get("bbox").split(",").map(Number);
+	const query = new URL(url).searchParams;
+	const [west, , east, north] = query.get("bbox").split(",").map(Number);
+	const base = query.has("mosaicRule") ? 500 : 350;
 	const cell = (east - west) / 288;
 	const bytes = new ArrayBuffer(256 + 288 * 288 * 4);
 	const view = new DataView(bytes);
@@ -20,7 +22,7 @@ export function terrainTiff(url) {
 	new Uint8Array(bytes, 216).set(new TextEncoder().encode("-9999"));
 	const heights = new Float32Array(bytes, 256);
 	for (let y = 0; y < 288; y++) for (let x = 0; x < 288; x++) {
-		heights[y * 288 + x] = 350 + 18 * Math.sin((west + x * cell) / 53) + 12 * Math.cos((north - y * cell) / 33);
+		heights[y * 288 + x] = base + 18 * Math.sin((west + x * cell) / 53) + 12 * Math.cos((north - y * cell) / 33);
 	}
 	heights[0] = -9999;
 	return bytes;

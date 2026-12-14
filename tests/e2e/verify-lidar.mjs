@@ -95,9 +95,10 @@ try {
 	await touch("touchMove", [100, 395]);
 	await touch("touchEnd", []);
 	await ready();
+	assert.match(await page.locator("#notice").innerText(), /Centre [45]\d\d\./);
 	await page.locator("#survey").selectOption("latest");
-	await page.waitForFunction(() => statusText().includes("Centre ") &&
-		!calls.filter(q => q.has("bbox")).at(-1).has("mosaicRule"));
+	// Cached mosaic heights may switch in without a new request.
+	await page.waitForFunction(() => /Centre 3\d\d\./.test(statusText()));
 	await page.keyboard.press("Escape");
 	await page.locator(".dw-lidar-grid canvas.leaflet-tile-loaded").first().waitFor();
 	assert.notEqual(await page.evaluate(() => m.getCenter().lng), start);
