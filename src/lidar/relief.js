@@ -91,24 +91,27 @@ function benchMarks(benches, n) {
 // Work that depends only on the ground, kept for as long as its height array
 // is. Loaded heights are never changed, so light and blend edits reuse it.
 const grounds = new WeakMap();
-let worker, idle, unavailable = false, queue = Promise.resolve();
+// Use a second worker only for overlapping tiles on larger machines.
+// Keep the queue here so a pan can discard work before copying heights.
+const slots = Array.from({ length: globalThis.navigator?.hardwareConcurrency >= 4 ? 2 : 1 }, () => ({}));
+const waiting = [];
+let unavailable = false;
 
-function stopWorker() {
-	worker?.terminate();
-	worker = null;
+function stopWorker(slot) {
+	slot.worker?.terminate();
+	slot.worker = null;
 }
 
-// Only send one tile at a time so panning can discard obsolete queued
-// tiles. Clone the heights: both map views still need the original buffer.
-async function analyse(ground, n, step) {
-	clearTimeout(idle);
+async function analyse(slot, ground, n, step) {
+	clearTimeout(slot.idle);
 	let timeout;
 	try {
-		if (!worker) {
+		if (!slot.worker) {
 			const url = URL.createObjectURL(new Blob([detectorScript()], { type: "text/javascript" }));
-			try { worker = new Worker(url, { name: "Lost Tracks" }); }
+			try { slot.worker = new Worker(url, { name: "Lost Tracks" }); }
 			finally { URL.revokeObjectURL(url); }
 		}
+		const { worker } = slot;
 		const mask = await new Promise((resolve, reject) => {
 			timeout = setTimeout(reject, 10000);
 			worker.onmessage = e => resolve(e.data);
@@ -116,13 +119,25 @@ async function analyse(ground, n, step) {
 			worker.postMessage({ h: ground.h, n, step });
 		});
 		ground.marks = benchMarks(mask, n);
-		idle = setTimeout(stopWorker, 15000);
+		slot.idle = setTimeout(stopWorker, 15000, slot);
 	} catch {
-		stopWorker();
+		stopWorker(slot);
 		unavailable = true; // renderTerrain falls back to the same local detector
 	} finally {
 		clearTimeout(timeout);
 	}
+}
+
+async function drain(slot) {
+	slot.busy = true;
+	while (waiting.length) {
+		const { ground, width, step, signals, resolve } = waiting.shift();
+		if (!unavailable && signals.some(s => !s.aborted) && ground.marks === undefined)
+			await analyse(slot, ground, width, step);
+		ground.job = null;
+		resolve();
+	}
+	slot.busy = false;
 }
 
 export function showTracks(settings, resources) {
@@ -133,12 +148,18 @@ export function prepareTracks({ heights, width, step }, signal) {
 	if (unavailable || signal.aborted || step < TRACK_STEP.min || step > TRACK_STEP.max) return;
 	const ground = groundOf(heights, width, step);
 	if (ground.marks !== undefined) return;
-	const job = queue.then(() => {
-		if (!unavailable && !signal.aborted && ground.marks === undefined)
-			return analyse(ground, width, step);
+	if (ground.job) {
+		ground.job.signals.push(signal);
+		return ground.job.promise;
+	}
+	const job = ground.job = { ground, width, step, signals: [signal] };
+	job.promise = new Promise(resolve => { job.resolve = resolve; });
+	waiting.push(job);
+	queueMicrotask(() => {
+		const slot = slots.find(s => !s.busy);
+		if (slot && waiting.length) drain(slot);
 	});
-	queue = job;
-	return job;
+	return job.promise;
 }
 
 function groundOf(heights, n, step) {

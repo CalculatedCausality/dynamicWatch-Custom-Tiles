@@ -22,7 +22,8 @@ async function surveyedHeight({ lat, lng }, survey) {
 	return height;
 }
 
-const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+const gpu = process.env.LIDAR_GPU === "1";
+const browser = await chromium.launch({ args: [gpu ? "--enable-gpu" : "--enable-unsafe-swiftshader"] });
 try {
 	const context = await browser.newContext({
 		storageState: process.env.DW_STATE, serviceWorkers: "block", viewport: { width: 1040, height: 760 },
@@ -176,9 +177,8 @@ try {
 
 	// 3D is the planner's own map and toolbar button; the LiDAR panel has no separate view.
 	assert.equal(await panel.locator("#view").count(), 0, "The LiDAR panel still has its own 3D button");
-	// Compare bare heights only, so 3D does not also download photos and roads.
+	// Keep Lost Tracks active in 3D. It must not change the surveyed heights.
 	await press("hideRoads");
-	await press("tracks");
 	await page.evaluate(() => selectTerrain("comparison", "none"));
 	await waitFlat();
 	const survey = await page.evaluate(() =>
@@ -222,6 +222,17 @@ try {
 	await toggle3d();
 	// Mapbox's own heights are about 4 m out at this point, so a tighter limit tells the two apart.
 	const start = await checkTerrain("dw-terrain-dem", 2, "LiDAR terrain");
+	if (gpu) {
+		const renderer = await page.evaluate(() => {
+			const gl = window._dwMb.getCanvas().getContext("webgl2");
+			const info = gl?.getExtension("WEBGL_debug_renderer_info");
+			return info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+		});
+		assert.ok(renderer && !/swiftshader|llvmpipe|software/i.test(renderer), "Hardware renderer not confirmed");
+		console.log("Planner 3D renderer:", renderer);
+	}
+	assert.ok(await panel.locator("#tracks").isChecked());
+	await page.waitForFunction(() => window._dwMb.areTilesLoaded(), null, { timeout: 60000 });
 	assert.equal(await page.locator(".dw-lidar-explorer").count(), 0, "A separate LiDAR explorer opened");
 	assert.equal(await page.locator("#dw-mb-container canvas.mapboxgl-canvas").count(), 1);
 	assert.equal(await page.locator(".dw-3d-btn").getAttribute("aria-pressed"), "true");
