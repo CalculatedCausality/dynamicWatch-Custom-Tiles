@@ -58,6 +58,16 @@ try {
 			return { abort: () => clearTimeout(timer) };
 		};
 		window.m = L.map("map", { zoomAnimation: false, fadeAnimation: false }).setView([-26.63, 152.87], 17);
+		// The planner assigns increasing z-indices to its basemaps. An empty
+		// Leaflet map can't expose a working grid hidden behind one of them.
+		const Base = L.GridLayer.extend({
+			createTile() {
+				const tile = document.createElement("div");
+				tile.style.background = "#ff0000";
+				return tile;
+			},
+		});
+		window.base = new Base({ zIndex: 15 }).addTo(m);
 		window.clicks = 0;
 		m.on("click", () => clicks++);
 		window.overlay = new terrain.LidarProvider().create().addTo(m);
@@ -78,6 +88,20 @@ try {
 	const flat = () => page.waitForFunction(() => statusText().includes("Grid spacing"));
 	const ready = () => page.waitForFunction(() => statusText().includes("Centre "));
 	const count = () => page.evaluate(() => calls.length);
+	async function checkStack(opacity, route = false) {
+		// Sample the composited screen, not the underlying LiDAR canvas.
+		const png = await page.screenshot({ clip: { x: 200, y: 250, width: 1, height: 1 } });
+		const [r, g, b] = await page.evaluate(async bytes => {
+			const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+			const ctx = document.createElement("canvas").getContext("2d");
+			ctx.drawImage(image, 0, 0);
+			image.close();
+			return [...ctx.getImageData(0, 0, 1, 1).data];
+		}, [...png]);
+		if (route) return assert.deepEqual([r, g, b], [0, 255, 0]);
+		assert.ok(g === b && Math.abs(r - g - 255 * (1 - opacity)) <= 2,
+			`Expected grey terrain over red basemap at opacity ${opacity}, saw ${r},${g},${b}`);
+	}
 	// Same cached heights and slider sequence in both views. Report timing,
 	// but assert work counts rather than machine-dependent frame rates.
 	async function relight(counter) {
@@ -120,6 +144,30 @@ try {
 		assert.ok(result.tiles > 0 && result.updates >= result.tiles && result.updates <= 8 * result.tiles);
 	}
 	await flat();
+	await page.waitForFunction(() => !m._animatingZoom && !base.isLoading() &&
+		document.querySelectorAll(".dw-lidar-grid .leaflet-tile-loaded").length ===
+		document.querySelectorAll(".dw-lidar-grid canvas").length);
+	await checkStack(1);
+	await page.evaluate(() => {
+		window.line = L.polyline([150, 250].map(x => m.containerPointToLatLng([x, 250])),
+			{ color: "#00ff00", opacity: 1, weight: 12 }).addTo(m);
+	});
+	await checkStack(1, true);
+	await page.evaluate(() => line.remove());
+	await page.evaluate(() => {
+		base.remove();
+		base = new base.constructor({ zIndex: 90 }).addTo(m);
+	});
+	await page.waitForFunction(() => !base.isLoading());
+	await checkStack(1);
+	for (const opacity of [50, 100]) {
+		await page.evaluate(value => {
+			const slider = panel.getElementById("opacity");
+			slider.value = value;
+			slider.dispatchEvent(new Event("input"));
+		}, opacity);
+		await checkStack(opacity / 100);
+	}
 	const initial = await count();
 	await page.evaluate(() => m.panBy([1150, 0], { animate: false }));
 	await flat();
@@ -204,6 +252,9 @@ try {
 	await page.waitForFunction(() => /Centre 3\d\d\./.test(statusText()));
 	await page.keyboard.press("Escape");
 	await page.locator(".dw-lidar-grid canvas.leaflet-tile-loaded").first().waitFor();
+	await page.locator("#tracks").uncheck();
+	await page.waitForFunction(() => !base.isLoading() && !document.querySelector(".dw-lidar-grid canvas:not(.leaflet-tile-loaded)"));
+	await checkStack(1);
 	assert.notEqual(await page.evaluate(() => m.getCenter().lng), start);
 	assert.equal(await page.evaluate(() => clicks), 0);
 	for (const mode of ["dw-3d-active", "dw-vex-perspective-active"]) {

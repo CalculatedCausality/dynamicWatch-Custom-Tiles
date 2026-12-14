@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.38.1
+// @version      7.38.2
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -5520,7 +5520,7 @@ void main() {
         updateWhenZooming: false,
         keepBuffer: 1,
         className: "dw-lidar-grid",
-        zIndex: 2
+        pane: "dwLidarPane"
       });
       grid.on("tileunload", (e) => forget(e.tile));
       grid.on("loading load", status);
@@ -5616,6 +5616,11 @@ void main() {
       const Layer = L.Layer.extend({
         onAdd(m) {
           map = m;
+          if (!m.getPane("dwLidarPane")) {
+            const pane = m.createPane("dwLidarPane");
+            pane.style.zIndex = "250";
+            pane.style.pointerEvents = "none";
+          }
           m.getContainer().classList.add("dw-lidar-open");
           panel = makePanel(map, settings, {
             change,

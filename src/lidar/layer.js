@@ -100,7 +100,7 @@ export class LidarProvider {
 		const grid = new Grid({
 			bounds, noWrap: true, minZoom: 12, maxNativeZoom: 17,
 			updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1,
-			className: "dw-lidar-grid", zIndex: 2,
+			className: "dw-lidar-grid", pane: "dwLidarPane",
 		});
 		grid.on("tileunload", e => forget(e.tile));
 		grid.on("loading load", status);
@@ -194,6 +194,13 @@ export class LidarProvider {
 		const Layer = L.Layer.extend({
 			onAdd(m) {
 				map = m;
+				// The layer picker raises basemaps inside tilePane (200). Keep
+				// terrain above that whole pane but below routes and labels.
+				if (!m.getPane("dwLidarPane")) {
+					const pane = m.createPane("dwLidarPane");
+					pane.style.zIndex = "250";
+					pane.style.pointerEvents = "none";
+				}
 				m.getContainer().classList.add("dw-lidar-open");
 				panel = makePanel(map, settings, {
 					change, toggle3d, listSurveys, listPhotos, retry: () => explorer ? explorer.retry() : grid.redraw(),
