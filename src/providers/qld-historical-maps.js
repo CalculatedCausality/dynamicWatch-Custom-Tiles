@@ -98,7 +98,23 @@ export function _triAffine(s, d) {
 const OVERLAY_PANE = "dwHistMapPane";
 const _GRID = 2;                                  // 2×2 cells → 3×3 points, 8 triangles
 const _CORNER_IDX = new Set([0, 2, 6, 8]);        // lattice corners (bigger handles)
+export const _HIST_TRIANGLES = [];                // indices into the row-major lattice, in paint order
+for (let r = 0; r < _GRID; r++) for (let c = 0; c < _GRID; c++) {
+	const tl = r * (_GRID + 1) + c, tr = tl + 1, bl = tl + (_GRID + 1), br = bl + 1;
+	_HIST_TRIANGLES.push([tl, tr, br], [tl, br, bl]);
+}
 let _activeOverlay = null;                        // only one warped sheet at a time
+
+// The sheet placed on `map`, or null: { url, points, release, ... }. `points`
+// is the settled 3×3 lattice of [lat, lng], not a drag in progress. A reader
+// holding the scan sets `release`, which is called when the sheet goes.
+export function activeHistSheet(map) {
+	return _activeOverlay && _activeOverlay.map === map ? _activeOverlay : null;
+}
+// Tell readers (the LiDAR comparison) that the sheet or its alignment changed.
+function _sheetChanged(map) {
+	if (map.fire) map.fire("dw:sheetchange");
+}
 
 // A sheet's nine control points, as dragged, are remembered per scan so an
 // alignment survives removing the sheet or reloading the page.
@@ -132,7 +148,8 @@ function _alignSave(url, pts) {
 export function makeDistortableMapOverlay(map, opts) {
 	const scanUrl = _histMapScanUrl(opts.url);
 	if (!scanUrl) return null;
-	if (_activeOverlay) _activeOverlay.remove();
+	// Swapping sheets on one map is a single change, announced once placed.
+	if (_activeOverlay) _activeOverlay.remove(_activeOverlay.map === map);
 
 	if (!map.getPane(OVERLAY_PANE)) {
 		map.createPane(OVERLAY_PANE);
@@ -162,13 +179,7 @@ export function makeDistortableMapOverlay(map, opts) {
 			icon: _CORNER_IDX.has(i) ? cornerIcon : midIcon,
 		}).addTo(map));
 
-	// Two triangles per cell (indices into the row-major 3×3 lattice).
-	const tris = [];
-	for (let r = 0; r < _GRID; r++) for (let cc = 0; cc < _GRID; cc++) {
-		const tl = r * (_GRID + 1) + cc, tr = tl + 1, bl = tl + (_GRID + 1), br = bl + 1;
-		tris.push([tl, tr, br], [tl, br, bl]);
-	}
-
+	const tris = _HIST_TRIANGLES;
 	let W = 0, H = 0, srcPts = [];
 	const triDivs = [];
 	// Grow each clip triangle slightly toward its edges so neighbours overlap
@@ -208,9 +219,12 @@ export function makeDistortableMapOverlay(map, opts) {
 	probe.src = scanUrl;
 
 	markers.forEach((m) => m.on("drag", update));
+	const points = () => markers.map((m) => { const ll = m.getLatLng(); return [ll.lat, ll.lng]; });
+	const settle = () => { handle.points = points(); _sheetChanged(map); };
 	const remember = () => {
-		_alignSave(scanUrl, markers.map((m) => { const ll = m.getLatLng(); return [ll.lat, ll.lng]; }));
+		_alignSave(scanUrl, points());
 		setMsg("Alignment saved.", true);
+		settle();
 	};
 	markers.forEach((m) => m.on("dragend", remember));
 	const onMove = () => update();
@@ -245,6 +259,7 @@ export function makeDistortableMapOverlay(map, opts) {
 		update();
 		_alignSave(scanUrl, null);
 		setMsg("Back to the sheet's own corners.", true);
+		settle();
 	});
 	// Hiding the points leaves the sheet as a plain backdrop, so a route can
 	// be drawn over it without catching a handle.
@@ -256,17 +271,22 @@ export function makeDistortableMapOverlay(map, opts) {
 	});
 
 	const handle = {
-		remove() {
+		map, url: scanUrl, points: points(), release: null,
+		remove(replacing) {
 			map.off("move zoom viewreset zoomend moveend", onMove);
 			markers.forEach((m) => m.remove());
 			if (wrap.parentNode) wrap.remove();
 			if (ctl.parentNode) ctl.remove();
 			if (box.classList) box.classList.remove("dw-histmap-locked");
-			if (_activeOverlay === handle) _activeOverlay = null;
+			if (_activeOverlay !== handle) return;
+			_activeOverlay = null;
+			if (handle.release) handle.release();
+			if (!replacing) _sheetChanged(map);
 		},
 	};
 	ctl.querySelector(".dw-histmap-del").addEventListener("click", () => handle.remove());
 	_activeOverlay = handle;
+	_sheetChanged(map);
 	return handle;
 }
 
