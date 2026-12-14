@@ -4943,7 +4943,7 @@ void main() {
     let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
     let bearing = 0, tilt = Math.PI / 4, centre = null;
     let raf, idle, moving = false, closed = false, dirty = true;
-    let lastFrame, slowFrames = 0, preview = false;
+    let lastFrame, slowFrames = 0, preview = false, settleDelay = 160;
     let width, height;
     let zoom, tiles = /* @__PURE__ */ new Map(), previous = null;
     const fingers = /* @__PURE__ */ new Map();
@@ -5031,13 +5031,15 @@ void main() {
       return Number.isFinite(value) ? value : null;
     }
     function motionQuality(time) {
-      if (moving && !preview) {
+      if (moving) {
         const elapsed = time - lastFrame;
+        if (elapsed > 0) settleDelay = clamp(Math.max(elapsed * 3, settleDelay - 10), 90, 160);
         slowFrames = elapsed > 25 && elapsed < 160 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
         lastFrame = time;
         if (slowFrames >= 2) preview = true;
       } else if (!moving) {
         lastFrame = void 0;
+        settleDelay = 160;
         slowFrames = 0;
         preview = false;
       }
@@ -5113,7 +5115,7 @@ void main() {
       idle = setTimeout(() => {
         moving = false;
         requestDraw();
-      }, preview || slowFrames ? 160 : 100);
+      }, settleDelay);
       requestDraw();
     }
     function pan(dx, dy) {

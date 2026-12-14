@@ -21,7 +21,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
 	let bearing = 0, tilt = Math.PI / 4, centre = null;
 	let raf, idle, moving = false, closed = false, dirty = true;
-	let lastFrame, slowFrames = 0, preview = false;
+	let lastFrame, slowFrames = 0, preview = false, settleDelay = 160;
 	let width, height;
 	let zoom, tiles = new Map(), previous = null;
 	const fingers = new Map();
@@ -117,13 +117,17 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	// Only trade resolution for speed during sustained slow gestures. Keep
 	// CSS pixels, camera coordinates and tile selection at the original size.
 	function motionQuality(time) {
-		if (moving && !preview) {
+		if (moving) {
 			const elapsed = time - lastFrame;
+			// Keep a longer grace period during stutters. Shorten it gradually
+			// as the preview catches up, without switching meshes mid-gesture.
+			if (elapsed > 0) settleDelay = clamp(Math.max(elapsed * 3, settleDelay - 10), 90, 160);
 			slowFrames = elapsed > 25 && elapsed < 160 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
 			lastFrame = time;
 			if (slowFrames >= 2) preview = true;
 		} else if (!moving) {
 			lastFrame = undefined;
+			settleDelay = 160;
 			slowFrames = 0;
 			preview = false;
 		}
@@ -190,9 +194,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		dirty ||= cameraChanged;
 		moving = true;
 		clearTimeout(idle);
-		// Settle promptly on responsive displays, but avoid starting a full
-		// redraw between events when frames are already taking a long time.
-		idle = setTimeout(() => { moving = false; requestDraw(); }, preview || slowFrames ? 160 : 100);
+		idle = setTimeout(() => { moving = false; requestDraw(); }, settleDelay);
 		requestDraw();
 	}
 	function pan(dx, dy) {
