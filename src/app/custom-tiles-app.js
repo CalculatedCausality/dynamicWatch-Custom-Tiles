@@ -55,7 +55,7 @@ import {
 	WaterLayerProvider,
 } from "../providers/openinframap.js";
 import { AussieBushwalkingLayerProvider } from "../providers/aussie-bushwalking.js";
-import { createQldEnvironmentProviders } from "../providers/qld-environment.js";
+import { createQldEnvironmentProviders, qpwsEstateHtml } from "../providers/qld-environment.js";
 import { _miningSectionHtml, createQldMiningProviders, miningIdentifySources } from "../providers/qld-mining.js";
 import { createQldLandProviders, landIdentifySources } from "../providers/qld-land.js";
 import { createQldSurveyProvider, surveyIdentifySource } from "../providers/qld-survey.js";
@@ -852,14 +852,8 @@ export class CustomTilesApp {
 			}, (err, feat) => {
 				if (!isCurrent()) return;
 				if (err || !feat) return;
-				const a = feat.attributes || {};
-				const name = a.NAME || a.name || a.PARK_NAME || a.park_name || "";
-				const type = a.FEAT_TYPE || a.feat_type || a.MANAGE_TYPE || a.manage_type || "";
-				if (!name && !type) return;
-				section("dw-popup-ident-qpws",
-					(name ? `<b>${_escHtml(name)}</b>` : "") +
-					(name && type ? "<br>" : "") +
-					(type ? _escHtml(type) : ""));
+				const html = qpwsEstateHtml(feat.attributes || {});
+				if (html) section("dw-popup-ident-qpws", html);
 			});
 		}
 

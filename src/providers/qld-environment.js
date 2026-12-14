@@ -158,6 +158,16 @@ export function makeArcgisQueryLayer(opts, gmJsonGet) {
 	return new Layer();
 }
 
+// ArcGIS identify returns display aliases; feature queries use field names.
+export function qpwsEstateHtml(a) {
+	const name = a["Estate name"] || a.estatename || a.ESTATENAME || a.NAME || a.name || a.PARK_NAME || a.park_name;
+	const type = a["Estate type"] || a.esttype || a.ESTTYPE || a.FEAT_TYPE || a.feat_type || a.MANAGE_TYPE || a.manage_type;
+	const lines = [];
+	if (name) lines.push(esc`<b>${name}</b>`);
+	if (type) lines.push(_escHtml(type));
+	return lines.join("<br>");
+}
+
 export function createQldEnvironmentProviders({ makeHoverIdentify, gmJsonGet }) {
 	const installQpwsHover = makeHoverIdentify({
 		baseUrl:    CFG.QLD_QPWS_SERVICE,
@@ -165,14 +175,7 @@ export function createQldEnvironmentProviders({ makeHoverIdentify, gmJsonGet }) 
 		tolerance:  5,
 		minZoom:    CFG.QLD_QPWS_HOVER_MIN_ZOOM,
 		tipClass:   "dw-qpws-tip",
-		formatTooltip: (a) => {
-			const name = a.NAME || a.name || a.PARK_NAME || a.park_name || "";
-			const type = a.FEAT_TYPE || a.feat_type || a.MANAGE_TYPE || a.manage_type || "";
-			const lines = [];
-			if (name) lines.push(esc`<b>${name}</b>`);
-			if (type) lines.push(_escHtml(type));
-			return lines.join("<br>") || "Protected area";
-		},
+		formatTooltip: (a) => qpwsEstateHtml(a) || "Protected area",
 	});
 
 	const QpwsLayerProvider = arcgisExportProvider({

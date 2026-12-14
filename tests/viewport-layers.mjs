@@ -1,8 +1,16 @@
 // Run directly against source modules: no userscript bundle or live network needed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeArcgisQueryLayer } from "../src/providers/qld-environment.js";
+import { makeArcgisQueryLayer, qpwsEstateHtml } from "../src/providers/qld-environment.js";
 import { makeVectorTileLayer } from "../src/layers/vector-tile-layer.js";
+
+test("QPWS identify aliases and raw fields give the same safe park details", () => {
+	const expected = "<b>Dularcha National Park</b><br>NP";
+	assert.equal(qpwsEstateHtml({ "Estate name": "Dularcha National Park", "Estate type": "NP" }), expected);
+	assert.equal(qpwsEstateHtml({ estatename: "Dularcha National Park", esttype: "NP" }), expected);
+	assert.equal(qpwsEstateHtml({ PARK_NAME: "A & B", FEAT_TYPE: "<park>" }), "<b>A &amp; B</b><br>&lt;park&gt;");
+	assert.equal(qpwsEstateHtml({}), "");
+});
 
 class Group {
 	constructor() { this.layers = []; }
