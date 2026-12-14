@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.38.0
+// @version      7.38.1
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -3406,6 +3406,7 @@
   // src/lidar/relief.js
   var SIZE = 256;
   var PAD = 16;
+  var VERTS = SIZE + 1;
   var RAD = Math.PI / 180;
   var TRACK_COLOUR = Object.freeze([255, 0, 200]);
   function soften(h, n, passes) {
@@ -3422,39 +3423,81 @@
     }
     return src;
   }
+  function boxSum(src, n, r) {
+    const rows = new Float64Array(n * n), out = new Float64Array(n * n), totals = new Float64Array(n);
+    for (let o = 0; o < rows.length; o += n) {
+      let total = 0;
+      for (let k = 0; k < r; k++) total += src[o + k];
+      for (let k = 0; k < n; k++) {
+        if (k + r < n) total += src[o + k + r];
+        if (k - r - 1 >= 0) total -= src[o + k - r - 1];
+        rows[o + k] = total;
+      }
+    }
+    for (let y = 0; y < r; y++) for (let x = 0, i = y * n; x < n; x++, i++) totals[x] += rows[i];
+    for (let y = 0; y < n; y++) {
+      const o = y * n, add = y + r < n ? o + r * n : -1, drop = y - r - 1 >= 0 ? o - (r + 1) * n : -1;
+      for (let x = 0; x < n; x++) {
+        let total = totals[x];
+        if (add >= 0) total += rows[add + x];
+        if (drop >= 0) total -= rows[drop + x];
+        out[o + x] = totals[x] = total;
+      }
+    }
+    return out;
+  }
   function localRelief(h, n, radius) {
-    let sum = new Float64Array(n * n), weight = new Float64Array(n * n);
-    let base = 0;
+    let sum = new Float64Array(n * n), weight = null, base = 0;
     for (let i = 0; i < h.length; i++) if (h[i] === h[i]) {
       base = h[i];
       break;
     }
-    for (let i = 0; i < h.length; i++) if (h[i] === h[i]) {
-      sum[i] = h[i] - base;
-      weight[i] = 1;
+    for (let i = 0; i < h.length; i++) {
+      if (h[i] === h[i]) sum[i] = h[i] - base;
+      else weight ?? (weight = new Float64Array(n * n));
     }
-    const blur = (src, r, stride, across) => {
-      const dst = new Float64Array(src.length);
-      for (let line = 0; line < n; line++) {
-        const o = line * across;
-        let total = 0;
-        for (let k = 0; k < r; k++) total += src[o + k * stride];
-        for (let k = 0; k < n; k++) {
-          if (k + r < n) total += src[o + (k + r) * stride];
-          if (k - r - 1 >= 0) total -= src[o + (k - r - 1) * stride];
-          dst[o + k * stride] = total;
-        }
-      }
-      return dst;
-    };
+    if (weight) {
+      for (let i = 0; i < h.length; i++) if (h[i] === h[i]) weight[i] = 1;
+    }
     const a = Math.ceil(radius / 2), b = radius - a;
-    for (const r of b ? [a, b] : [a]) {
-      sum = blur(blur(sum, r, 1, n), r, n, 1);
-      weight = blur(blur(weight, r, 1, n), r, n, 1);
+    for (const r of [a, b]) {
+      sum = boxSum(sum, n, r);
+      if (weight) weight = boxSum(weight, n, r);
     }
-    const out = new Float32Array(n * n);
-    for (let i = 0; i < out.length; i++) out[i] = h[i] - base - sum[i] / weight[i];
+    const full = ((2 * a + 1) * (2 * b + 1)) ** 2;
+    const out = new Float32Array(VERTS * VERTS);
+    for (let y = 0, v2 = 0; y < VERTS; y++) {
+      for (let x = 0, i = (y + PAD) * n + PAD; x < VERTS; x++, i++, v2++) {
+        out[v2] = h[i] - base - sum[i] / (weight ? weight[i] : full);
+      }
+    }
     return out;
+  }
+  function benchMarks(h, n, step) {
+    const benches = findBenches(h, n, step), out = new Uint8Array(VERTS * VERTS);
+    let any = 0;
+    for (let y = 0, v2 = 0; y < VERTS; y++) {
+      for (let x = 0, i = (y + PAD) * n + PAD; x < VERTS; x++, i++, v2++) {
+        any |= out[v2] = benches[i] | benches[i - 1] | benches[i + 1] | benches[i - n] | benches[i + n];
+      }
+    }
+    return any ? out : null;
+  }
+  var grounds = /* @__PURE__ */ new WeakMap();
+  function groundOf(heights, n, step) {
+    let ground = grounds.get(heights);
+    if (ground?.step !== step) {
+      ground = {
+        step,
+        h: soften(heights, n, step < 0.2 ? 6 : step < 0.35 ? 3 : step < 0.75 ? 1 : 0),
+        relief: void 0,
+        marks: void 0,
+        slopes: void 0
+        // made when first drawn
+      };
+      grounds.set(heights, ground);
+    }
+    return ground;
   }
   var SLOPE_STOPS = [[0, 255, 255, 255], [10, 255, 243, 178], [20, 254, 196, 79], [32, 204, 92, 20], [50, 92, 36, 8], [90, 40, 14, 4]];
   var SLOPE_LUT = (() => {
@@ -3467,26 +3510,38 @@
     }
     return lut;
   })();
+  function slopeDegrees(gx, gy) {
+    const s = Math.atan(Math.sqrt(gx * gx + gy * gy)) / RAD;
+    return Math.abs(s - Math.floor(s) - 0.5) > 1e-9 ? Math.round(s) : Math.round(Math.atan(Math.hypot(gx, gy)) / RAD);
+  }
+  function gapRise(p, e, q) {
+    return p === p ? q === q ? q - p : 2 * (e - p) : q === q ? 2 * (q - e) : 0;
+  }
   var finite = (v2, fallback) => v2 != null && Number.isFinite(+v2) ? +v2 : fallback;
   function renderTerrain({ heights, width, step }, settings = {}, mesh = false, resources = {}) {
     if (width !== SIZE + 2 * PAD || heights?.length !== width * width || !(step > 0)) {
       throw new RangeError("renderTerrain needs 288x288 heights and a positive step");
     }
-    const size = mesh ? SIZE + 1 : SIZE;
+    const size = mesh ? VERTS : SIZE;
     const n = width, out = new Uint8ClampedArray(size * size * 4);
     const { mode = "shade", tracks = false } = settings;
     const azimuth = finite(settings.azimuth, 315) * RAD;
     const altitude = Math.min(90, Math.max(0, finite(settings.altitude, 35))) * RAD;
     const lift = Math.max(0, finite(settings.exaggeration, 1));
-    const h = soften(heights, n, step < 0.2 ? 6 : step < 0.35 ? 3 : step < 0.75 ? 1 : 0);
-    const relief = mode === "relief" ? localRelief(h, n, Math.min(PAD - 1, Math.max(2, Math.round(10 / step)))) : null;
+    const ground = groundOf(heights, n, step), { h } = ground;
+    const relief = mode === "relief" ? ground.relief ?? (ground.relief = localRelief(h, n, Math.min(PAD - 1, Math.max(2, Math.round(10 / step))))) : null;
     const reliefScale = lift / Math.max(1, step / 2);
     const roads = resources?.roads?.data;
     const photo = resources?.photo?.data;
     const reference = resources?.reference?.data?.heights;
     const mix = (settings.blend ?? 65) / 100;
-    const benches = tracks && (!settings.hideRoads || roads) ? findBenches(h, n, step) : null;
-    const lights = (relief ? [[0, 0.5], [-60, 0.25], [60, 0.25]] : [[0, 1]]).map(([turn, share2]) => [
+    let marks = null;
+    if (tracks && (!settings.hideRoads || roads)) {
+      if (ground.marks === void 0) ground.marks = benchMarks(h, n, step);
+      marks = ground.marks;
+    }
+    const slopes = mode === "slope" ? ground.slopes ?? (ground.slopes = new Uint8Array(VERTS * VERTS)) : null;
+    const [[lx, ly, lz], [mx, my, mz], [nx, ny, nz]] = [[0, relief ? 0.5 : 1], [-60, 0.25], [60, 0.25]].map(([turn, share2]) => [
       Math.sin(azimuth + turn * RAD) * Math.cos(altitude) * share2,
       -Math.cos(azimuth + turn * RAD) * Math.cos(altitude) * share2,
       // y runs south
@@ -3494,39 +3549,44 @@
     ]);
     const div = 1 / (8 * step);
     for (let y = 0, o = 0; y < size; y++) {
-      for (let x = 0, i = (y + PAD) * n + PAD; x < size; x++, i++, o += 4) {
+      for (let x = 0, i = (y + PAD) * n + PAD, vertex2 = y * VERTS; x < size; x++, i++, vertex2++, o += 4) {
         const e = h[i];
         if (e !== e) continue;
-        let a = h[i - n - 1], b = h[i - n], c = h[i - n + 1], d = h[i - 1], f = h[i + 1];
-        let g = h[i + n - 1], k = h[i + n], l = h[i + n + 1];
+        if (marks && marks[vertex2] && !roads?.[vertex2]) {
+          out[o] = TRACK_COLOUR[0];
+          out[o + 1] = TRACK_COLOUR[1];
+          out[o + 2] = TRACK_COLOUR[2];
+          out[o + 3] = 255;
+          continue;
+        }
+        const a = h[i - n - 1], b = h[i - n], c = h[i - n + 1], d = h[i - 1], f = h[i + 1];
+        const g = h[i + n - 1], k = h[i + n], l = h[i + n + 1];
         let gx = c + 2 * f + l - a - 2 * d - g, gy = g + 2 * k + l - a - 2 * b - c;
         if (gx !== gx || gy !== gy) {
-          const pair = (p, q) => p === p ? q === q ? q - p : 2 * (e - p) : q === q ? 2 * (q - e) : 0;
-          gx = 4 * pair(d, f);
-          gy = 4 * pair(b, k);
+          gx = 4 * gapRise(d, e, f);
+          gy = 4 * gapRise(b, e, k);
         }
         gx *= div;
         gy *= div;
         let red, green, blue;
-        if (mode === "slope") {
-          const s = Math.round(Math.atan(Math.hypot(gx, gy)) / RAD) * 3;
+        if (slopes) {
+          const s = ((slopes[vertex2] || (slopes[vertex2] = slopeDegrees(gx, gy) + 1)) - 1) * 3;
           red = SLOPE_LUT[s];
           green = SLOPE_LUT[s + 1];
           blue = SLOPE_LUT[s + 2];
         } else {
           const ex = gx * lift, ey = gy * lift, len = 1 / Math.sqrt(1 + ex * ex + ey * ey);
-          let light = 0;
-          for (const [lx, ly, lz] of lights) light += Math.max(0, lz - ex * lx - ey * ly);
+          let light = Math.max(0, lz - ex * lx - ey * ly);
+          if (relief) light = light + Math.max(0, mz - ex * mx - ey * my) + Math.max(0, nz - ex * nx - ey * ny);
           light = Math.min(1, light * len);
           if (relief) {
-            const t = Math.max(-1, Math.min(1, relief[i] * reliefScale)), s = Math.sqrt(Math.abs(t));
+            const t = Math.max(-1, Math.min(1, relief[vertex2] * reliefScale)), s = Math.sqrt(Math.abs(t));
             const tone = 70 + 185 * Math.min(1, light * 1.25);
             red = tone * (t < 0 ? 1 - 0.75 * s : 1);
             green = tone * (1 - (t < 0 ? 0.4 : 0.45) * s);
             blue = tone * (t < 0 ? 1 : 1 - 0.85 * s);
           } else red = green = blue = 255 * light;
         }
-        const vertex2 = y * 257 + x;
         if (photo) {
           const j = vertex2 * 4, alpha = mix * photo[j + 3] / 255;
           red += (photo[j] - red) * alpha;
@@ -3538,9 +3598,6 @@
           red += ((difference > 0 ? 245 : 15) - red) * strength;
           green += (125 - green) * strength;
           blue += ((difference > 0 ? 20 : 240) - blue) * strength;
-        }
-        if (benches && !roads?.[vertex2] && (benches[i] || benches[i - 1] || benches[i + 1] || benches[i - n] || benches[i + n])) {
-          [red, green, blue] = TRACK_COLOUR;
         }
         out[o] = red;
         out[o + 1] = green;
@@ -3639,6 +3696,12 @@ void main() {
         if (!tile.heightMap) {
           tile.heightMap = texture(0, gl.NEAREST);
           const { width, heights } = tile.data;
+          tile.low = Infinity;
+          tile.high = -Infinity;
+          for (const h of heights) {
+            if (h < tile.low) tile.low = h;
+            if (h > tile.high) tile.high = h;
+          }
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, width, width, 0, gl.RED, gl.FLOAT, heights);
           tile.tint = texture(1, gl.LINEAR);
         }
@@ -3655,11 +3718,19 @@ void main() {
         gl.uniform1f(u.centre, centre);
         gl.uniform1f(u.lift, lift);
         gl.uniform1f(u.stepSize, step);
-        const { buffer, count } = grid(moving ? 2 : 1);
+        const { buffer, count } = grid(moving ? 4 : 1);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+        const cos = Math.cos(bearing), sin = Math.sin(bearing);
+        const reach = 128 * step * (Math.abs(cos) + Math.abs(sin));
         for (const tile of tiles) {
           if (!tile.tint) continue;
-          gl.uniform2f(u.offset, (tile.x * 256 - x) * step, (tile.y * 256 - y) * step);
+          const west = (tile.x * 256 - x) * step, north = (tile.y * 256 - y) * step;
+          const midX = west + 128 * step, midY = north + 128 * step;
+          if (Math.abs(midX * cos + midY * sin) - reach > span / 2) continue;
+          const up = (midX * sin - midY * cos) * Math.cos(tilt), rise = lift * Math.sin(tilt);
+          const far = reach * Math.cos(tilt), edge = span * aspect / 2;
+          if (up + far + (tile.high - centre) * rise < -edge || up - far + (tile.low - centre) * rise > edge) continue;
+          gl.uniform2f(u.offset, west, north);
           bind(0, tile.heightMap);
           bind(1, tile.tint);
           gl.drawElements(gl.TRIANGLE_STRIP, count, gl.UNSIGNED_INT, 0);
@@ -3680,6 +3751,7 @@ void main() {
   // src/lidar/aerial.js
   var SIZE2 = 257;
   var CONCURRENCY2 = 4;
+  var CACHE_MAX2 = 80;
   var abortError2 = () => Object.assign(new Error("Aerial request cancelled"), { name: "AbortError" });
   var _active2 = 0;
   var _waiting2 = [];
@@ -3773,9 +3845,18 @@ void main() {
       bitmap.close();
     }
   }
+  var _tiles = /* @__PURE__ */ new Map();
   async function loadAerial(tile, id, signal) {
     if (!id || typeof id !== "string") throw new RangeError("Invalid aerial project");
     const frame = terrainTileFrame(tile);
+    if (signal?.aborted) throw abortError2();
+    const key = [tile.z, tile.x, tile.y, id].join("/");
+    const hit = _tiles.get(key);
+    if (hit) {
+      _tiles.delete(key);
+      _tiles.set(key, hit);
+      return hit;
+    }
     const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
     const { response } = await request2("/exportImage", {
       bbox: [west, north - SIZE2 * frame.cell, west + SIZE2 * frame.cell, north].join(","),
@@ -3796,6 +3877,9 @@ void main() {
     }, "arraybuffer", signal);
     const rgba = await decode(response);
     if (signal?.aborted) throw abortError2();
+    _tiles.delete(key);
+    _tiles.set(key, rgba);
+    if (_tiles.size > CACHE_MAX2) _tiles.delete(_tiles.keys().next().value);
     return rgba;
   }
 
@@ -3808,7 +3892,7 @@ void main() {
   var BLOCK_ZOOM = 15;
   var PAGE = 2e3;
   var MAX_PAGES = 5;
-  var CACHE_MAX2 = 64;
+  var CACHE_MAX3 = 64;
   var CONCURRENCY3 = 2;
   var abortError3 = () => {
     const error = new Error("Road request cancelled");
@@ -3944,7 +4028,7 @@ void main() {
       job.promise = fetchBlock(block, controller.signal).then((segments) => {
         if (controller.signal.aborted) throw abortError3();
         _blocks.set(key, segments);
-        if (_blocks.size > CACHE_MAX2) _blocks.delete(_blocks.keys().next().value);
+        if (_blocks.size > CACHE_MAX3) _blocks.delete(_blocks.keys().next().value);
         return segments;
       });
       job.promise.then(forget, forget);
@@ -4876,19 +4960,25 @@ void main() {
       }
       const size = 256 * scale(z), cx = camera.x / size, cy = camera.y / size;
       const dx = Math.min(2, w / size / 2 + 0.24), dy = Math.min(2, h / size / 2 + 0.24);
-      const next = /* @__PURE__ */ new Map(), queue = [];
+      const next = /* @__PURE__ */ new Map(), visible = [];
       for (let y = Math.floor(cy - dy); y <= cy + dy; y++) {
         for (let x = Math.floor(cx - dx); x <= cx + dx; x++) {
           const key2 = `${x}/${y}`;
           const tile = tiles.get(key2) || { x, y, z, abort: new AbortController() };
-          if (!tiles.delete(key2)) queue.push(tile);
-          next.set(key2, tile);
+          tiles.delete(key2);
+          visible.push(tile);
         }
       }
       tiles.forEach(dispose);
-      tiles = next;
       const dist = (t) => Math.hypot(t.x + 0.5 - cx, t.y + 0.5 - cy);
-      queue.sort((a, b) => dist(a) - dist(b)).forEach(request4);
+      for (const tile of visible.sort((a, b) => dist(a) - dist(b))) {
+        next.set(`${tile.x}/${tile.y}`, tile);
+        if (!tile.requested) {
+          tile.requested = true;
+          request4(tile);
+        }
+      }
+      tiles = next;
     }
     function centreSample(set, level) {
       const x = camera.x / scale(level), y = camera.y / scale(level);
@@ -4905,7 +4995,7 @@ void main() {
       const start = performance.now();
       let pending = 0, failed = 0, ready = 0;
       for (const tile of tiles.values()) {
-        if (tile.repaint && performance.now() - start < 10) {
+        if (tile.repaint && performance.now() - start < (moving ? 5 : 9)) {
           tile.repaint = false;
           renderer.upload(tile, renderTerrain(tile.data, settings, true, tile.resources));
         }
@@ -4934,7 +5024,8 @@ void main() {
         tilt,
         centre: centre ?? 0,
         lift: settings.exaggeration,
-        moving
+        // A queued repaint guarantees a later frame at full resolution.
+        moving: moving || raf != null
       });
       const metres = Math.round(span * unit);
       const info = `${metres >= 1e3 ? (metres / 1e3).toFixed(1) + " km" : metres + " m"} across · ${Math.round((bearing * 180 / Math.PI % 360 + 360) % 360)}°`;
@@ -4955,8 +5046,9 @@ void main() {
       }
       requestDraw();
     }
-    function changed() {
-      moving = dirty = true;
+    function changed(cameraChanged = true) {
+      dirty || (dirty = cameraChanged);
+      moving = true;
       clearTimeout(idle);
       idle = setTimeout(() => {
         moving = false;
@@ -5095,7 +5187,7 @@ void main() {
           }
         }
         settings = next;
-        requestDraw();
+        changed(false);
       },
       destroy(recentre = true) {
         if (closed) return;
@@ -5374,7 +5466,7 @@ void main() {
           try {
             const rgba = renderTerrain(tile.data, settings, false, tile.resources);
             canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
-            tile.covered = rgba.some((v2, i) => i % 4 === 3 && v2);
+            tile.covered ?? (tile.covered = rgba.some((v2, i) => i % 4 === 3 && v2));
             tile.done?.(null, canvas);
           } catch (err) {
             tile.error = true;
@@ -5383,7 +5475,7 @@ void main() {
           tile.done = null;
           if (performance.now() - start >= 9) break;
         }
-        if (pending.size) paintFrame = requestAnimationFrame(paint);
+        if (pending.size) paintFrame ?? (paintFrame = requestAnimationFrame(paint));
         status();
       }
       function enqueue(canvas) {
@@ -17801,7 +17893,7 @@ void main() {
 
   // src/providers/route-elevation.js
   var TILE3 = 256;
-  var _tiles = /* @__PURE__ */ new Map();
+  var _tiles2 = /* @__PURE__ */ new Map();
   var TILE_CACHE_MAX = 48;
   function decodeTerrarium(rgba) {
     const out = new Float32Array(rgba.length / 4);
@@ -17840,9 +17932,9 @@ void main() {
     return { abort: () => gmCancel(handle) };
   }
   function cacheTile(key, heights) {
-    _tiles.delete(key);
-    _tiles.set(key, heights);
-    while (_tiles.size > TILE_CACHE_MAX) _tiles.delete(_tiles.keys().next().value);
+    _tiles2.delete(key);
+    _tiles2.set(key, heights);
+    while (_tiles2.size > TILE_CACHE_MAX) _tiles2.delete(_tiles2.keys().next().value);
   }
   function fetchRouteElevations(samples, opts, cb) {
     opts = opts || {};
@@ -17877,7 +17969,7 @@ void main() {
     const pump4 = () => {
       while (!cancelled2 && inflight.size < 4 && next < keys.length) {
         const key = keys[next++];
-        const cached = _tiles.get(key);
+        const cached = _tiles2.get(key);
         if (cached) {
           fill(key, cached);
           done++;

@@ -379,6 +379,12 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet 1.9.4 and Chromium WebGL 2 check with synthetic GeoTIFFs. Source and terrain analysis checks run in the offline suite.
 
+### Release notes — 7.38.1
+
+- QLD LiDAR: draw the centre of the 3D view first and use a lighter terrain mesh while adjusting the view or lighting. Full detail returns when the controls settle.
+- Changing the light or blending a comparison reuses terrain calculations, including Lost Tracks bench detection.
+- Reuse recently viewed historical aerial tiles when panning back or switching between 2D and 3D.
+
 ### Release notes — 7.38.0
 
 - Explore Queensland ground heights while panning and zooming in 2D or 3D. Select local survey years, adjust lighting and height, and switch between hillshade, local relief and slope.
