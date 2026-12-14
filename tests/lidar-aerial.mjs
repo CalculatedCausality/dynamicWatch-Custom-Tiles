@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { aerialsAt, loadAerial } from "../src/lidar/aerial.js";
+
+const tile = { x: 121195, y: 75600, z: 17 };
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+const query = req => new URL(req.url).searchParams;
+const list = rows => JSON.stringify({ features: rows.map(attributes => ({ attributes })) });
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+// Stand-in for the browser's PNG decoder.
+let size = 257, closed = 0;
+const pixels = new Uint8ClampedArray(257 * 257 * 4);
+globalThis.createImageBitmap = async () => ({ width: size, height: size, close() { closed++; } });
+globalThis.OffscreenCanvas = class {
+	getContext() { return { drawImage() {}, getImageData: () => ({ data: pixels }) }; }
+};
+afterEach(() => { size = 257; delete globalThis.GM_xmlhttpRequest; });
+
+test("projects at a point are listed once, newest first, with readable labels", async () => {
+	let sent;
+	globalThis.GM_xmlhttpRequest = req => {
+		sent = req;
+		req.onload({ status: 200, responseText: list([
+			{ name: "Brisbane_1994_250cm_9543", year: 1994, capturestart: 769478400000, zorder: 499 },
+			{ name: "Gold_Coast_1930_40cm_Historical", year: 1930, capturestart: -1242777600000, zorder: 0 },
+			{ name: "Brisbane_LGA_2022_10cm_SISP", year: 2022, capturestart: 1658620800000, zorder: -19 },
+			{ name: "Brisbane_CBD_2022_10cm_SISP", year: 2022, capturestart: 1658620800000, zorder: -20 },
+			{ name: "Brisbane_2012_12p5cm_SISP_LGA_Aug_Dec", year: 2012, capturestart: 1344038400000, zorder: -10 },
+			{ name: "Undated", year: 2015, capturestart: null, zorder: 0 },
+			{ name: "Brisbane_1994_250cm_9543", year: 1994, capturestart: 769478400000, zorder: 499 },
+		]) });
+	};
+	const found = await aerialsAt(-27.47, 153.02);
+	assert.deepEqual(found.map(a => a.label), ["Brisbane CBD 2022 10 cm", "Brisbane 2022 10 cm", "Undated 2015",
+		"Brisbane 2012 12.5 cm Aug Dec", "Brisbane 1994 250 cm", "Gold Coast 1930 40 cm"]);
+	assert.equal(found[0].id, "Brisbane_CBD_2022_10cm_SISP");
+	assert.equal(sent.anonymous, true);
+	assert.deepEqual(JSON.parse(query(sent).get("geometry")), { x: 153.02, y: -27.47 });
+	assert.equal(query(sent).get("spatialRel"), "esriSpatialRelIntersects");
+	await assert.rejects(aerialsAt(NaN, 153), RangeError);
+});
+
+test("pixels are centred on mesh vertices and one project is selected", async () => {
+	const sent = [];
+	globalThis.GM_xmlhttpRequest = req => { sent.push(req); req.onload({ status: 200, response: png }); };
+	closed = 0;
+	assert.equal(await loadAerial(tile, "O'Brien_2012"), pixels);
+	await loadAerial({ ...tile, x: tile.x + 1 }, "O'Brien_2012");
+	await loadAerial({ ...tile, y: tile.y + 1 }, "O'Brien_2012");
+	assert.equal(closed, 3);
+	const cell = 2 * 20037508.342789244 / 2 ** 17 / 256;
+	const [a, right, below] = sent.map(req => query(req).get("bbox").split(",").map(Number));
+	const near = (p, q) => assert.ok(Math.abs(p - q) < 1e-5, `${p} != ${q}`);
+	near(a[0] + cell / 2, -20037508.342789244 + tile.x * 256 * cell); // vertex 0
+	near(a[3] - cell / 2, 20037508.342789244 - tile.y * 256 * cell);
+	near(a[2] - a[0], 257 * cell);
+	near(a[3] - a[1], 257 * cell);
+	near(a[2] - cell / 2, right[0] + cell / 2); // vertex 256 is the neighbour's 0
+	near(a[1] + cell / 2, below[3] - cell / 2);
+	assert.equal(query(sent[0]).get("size"), "257,257");
+	assert.equal(query(sent[0]).get("format"), "png32");
+	assert.equal(JSON.parse(query(sent[0]).get("mosaicRule")).where, "name='O''Brien_2012'");
+	assert.ok(sent.every(req => req.anonymous && req.responseType === "arraybuffer"));
+	await assert.rejects(loadAerial(tile, ""), RangeError);
+	await assert.rejects(loadAerial({ x: -1, y: 0, z: 3 }, "A"), RangeError);
+});
+
+test("at most four requests run; queued and active ones cancel", async () => {
+	const sent = [], controllers = Array.from({ length: 7 }, () => new AbortController());
+	let aborted = 0;
+	globalThis.GM_xmlhttpRequest = req => { sent.push(req); return { abort() { aborted++; } }; };
+	const loads = controllers.map((c, i) => loadAerial({ ...tile, x: tile.x + i }, "A", c.signal));
+	assert.equal(sent.length, 4);
+	controllers[5].abort(); // queued: never sent
+	await assert.rejects(loads[5], { name: "AbortError" });
+	assert.equal(aborted, 0);
+	controllers[0].abort(); // active: frees its slot
+	await assert.rejects(loads[0], { name: "AbortError" });
+	assert.equal(aborted, 1);
+	assert.equal(sent.length, 5);
+	sent[0].onload({ status: 200, response: png }); // late reply must not free a slot twice
+	await turn();
+	assert.equal(sent.length, 5);
+	sent[1].onload({ status: 200, response: png });
+	controllers[1].abort(); // during decoding
+	await assert.rejects(loads[1], { name: "AbortError" });
+	assert.equal(sent.length, 6);
+	for (const req of sent.slice(2)) req.onload({ status: 200, response: png });
+	await Promise.all([2, 3, 4, 6].map(i => loads[i]));
+	await assert.rejects(loadAerial(tile, "A", controllers[0].signal), { name: "AbortError" });
+	assert.equal(sent.length, 6);
+});
+
+test("service errors and unexpected images reject without holding a slot", async () => {
+	const error = JSON.stringify({ error: { message: "Bad rule" } });
+	const reply = r => { globalThis.GM_xmlhttpRequest = req => { r ? req.onload(r) : req.onerror(); }; };
+	for (const [r, reason] of [
+		[null, /network/], [{ status: 503 }, /HTTP 503/], [{ status: 200, response: null }, /no image/],
+		[{ status: 200, response: new TextEncoder().encode(error).buffer }, /Bad rule/],
+	]) {
+		reply(r);
+		await assert.rejects(loadAerial(tile, "A"), reason);
+	}
+	reply({ status: 200, responseText: error });
+	await assert.rejects(aerialsAt(-27, 153), /Bad rule/);
+	reply({ status: 200, responseText: "{}" });
+	await assert.rejects(aerialsAt(-27, 153), /unexpected project list/);
+	reply({ status: 200, response: png });
+	size = 256;
+	await assert.rejects(loadAerial(tile, "A"), /wrong image size/);
+	size = 257;
+	assert.equal(await loadAerial(tile, "A"), pixels);
+});
