@@ -1,0 +1,170 @@
+// Mapbox terrain and overlay tiles, encoded and decoded by offline Chromium.
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+
+const skip = !existsSync(chromium.executablePath()) && "Chromium unavailable";
+let browser, page;
+before(async () => {
+	if (skip) return;
+	const { outputFiles: [{ text }] } = await build({
+		stdin: {
+			contents: `export * from "./src/lidar/mapbox.js";
+				export { renderTerrain } from "./src/lidar/relief.js";
+				export { createTerrainSource } from "./src/lidar/source.js";
+				export { terrainTiff } from "./tests/lidar-fixture.mjs";`,
+			resolveDir: fileURLToPath(new URL("..", import.meta.url)),
+		},
+		bundle: true, write: false, format: "iife", globalName: "lidar",
+	});
+	browser = await chromium.launch();
+	page = await browser.newPage();
+	await page.route("**/*", r => r.abort());
+	await page.evaluate(code => {
+		(0, eval)(code + ";globalThis.lidar = lidar");
+		globalThis.decode = async png => {
+			const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
+			const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+			ctx.drawImage(bitmap, 0, 0);
+			return { width: bitmap.width, height: bitmap.height, px: ctx.getImageData(0, 0, bitmap.width, bitmap.height).data };
+		};
+		globalThis.metres = (px, x, y) => {
+			const o = (y * 256 + x) * 4;
+			return -10000 + (px[o] * 65536 + px[o + 1] * 256 + px[o + 2]) * 0.1;
+		};
+		// Heights from a function of the pixel position; null is a gap.
+		globalThis.ground = f => ({
+			width: 288, step: 1,
+			heights: Float32Array.from({ length: 288 * 288 }, (_, i) => f(i % 288 - 16, Math.floor(i / 288) - 16) ?? NaN),
+		});
+		globalThis.hill = (x, y) => 900 * Math.sin(x / 40) * Math.cos(y / 30) + 700;
+		globalThis.same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+		globalThis.settings = { survey: "new", mode: "shade", comparison: "none", blend: 100 };
+		globalThis.at = { x: 121195, y: 75600, z: 17 };
+	}, text);
+});
+after(() => browser?.close());
+
+test("heights decode to the decimetre, including below sea level", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		const data = ground(hill);
+		const png = await lidar.elevationPng(data);
+		const { width, height, px } = await decode(png);
+		let worst = 0, opaque = true, low = Infinity;
+		for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+			const h = metres(px, x, y);
+			low = Math.min(low, h);
+			worst = Math.max(worst, Math.abs(h - hill(x, y)));
+			opaque &&= px[(y * 256 + x) * 4 + 3] === 255;
+		}
+		return { buffer: png instanceof ArrayBuffer, width, height, worst, opaque, low };
+	});
+	assert.ok(got.buffer && got.opaque);
+	assert.deepEqual([got.width, got.height], [256, 256]);
+	assert.ok(got.low < -100, `fixture never went below sea level: ${got.low}`);
+	assert.ok(got.worst <= 0.0502, `worst error ${got.worst} m`);
+});
+
+test("gaps take the nearest ground, shared heights stay untouched, empty tiles give null", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		// A hole between 100 m and 200 m ground, and a corner only the margin reaches.
+		const data = ground((x, y) => x >= 50 && x < 70 && y >= 40 && y < 200 || x < 8 && y >= 0 && y < 8 ? null : x < 60 ? 100 : 200);
+		const before = data.heights.slice();
+		const { px } = await decode(await lidar.elevationPng(data));
+		let low = Infinity;
+		for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) low = Math.min(low, metres(px, x, y));
+		return {
+			low, left: metres(px, 52, 120), right: metres(px, 67, 120), corner: metres(px, 0, 0),
+			untouched: data.heights.every((v, i) => Object.is(v, before[i])),
+			empty: await lidar.elevationPng(ground(() => null)),
+			margin: await lidar.elevationPng(ground(x => x < 0 ? 5 : null)),
+		};
+	});
+	for (const key of ["low", "left", "corner"]) assert.ok(Math.abs(got[key] - 100) < 1e-6, `${key} ${got[key]}`);
+	assert.ok(Math.abs(got.right - 200) < 1e-6);
+	assert.ok(got.untouched);
+	assert.equal(got.empty, null);
+	assert.equal(got.margin, null);
+});
+
+test("the overlay matches the flat map and leaves gaps clear", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		const data = ground((x, y) => x >= 50 && x < 70 && y > 40 ? null : hill(x, y)), said = [];
+		const source = { load: async () => data };
+		const { width, height, px } = await decode(await lidar.reliefPng(null, source, at, settings, new AbortController().signal, (...s) => said.push(s)));
+		const blank = await decode(await lidar.reliefPng(null, { load: async () => ground(() => null) }, at,
+			{ ...settings, comparison: "sheet" }, new AbortController().signal, (...s) => said.push(s)));
+		return { width, height, said, same: same(px, lidar.renderTerrain(data, settings)),
+			gap: px[(100 * 256 + 60) * 4 + 3], blank: blank.px.every(v => v === 0) };
+	});
+	assert.deepEqual(got, { width: 256, height: 256, said: [], same: true, gap: 0, blank: true });
+});
+
+test("a slow comparison holds back only the overlay; failures still draw terrain", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		const data = ground(hill), old = ground((x, y) => hill(x, y) - 5), { signal } = new AbortController();
+		const compare = { ...settings, comparison: "difference", reference: "old" };
+		let release, done = false;
+		const source = { load: (_, survey) => survey === "new" ? Promise.resolve(data) : new Promise((resolve, reject) => { release = { resolve, reject }; }) };
+		const draw = async finish => {
+			const said = [];
+			done = false;
+			const live = { ...compare };
+			const job = lidar.reliefPng(null, source, at, live, signal, (...s) => said.push(s)).then(png => { done = true; return png; });
+			const elevation = await lidar.elevationPng(await source.load(at, "new"));
+			const early = done || !elevation;
+			live.mode = "slope"; // the panel must not change a tile half drawn
+			finish();
+			return { early, said, px: (await decode(await job)).px };
+		};
+		const good = await draw(() => release.resolve(old));
+		const bad = await draw(() => release.reject(new Error("down")));
+		return {
+			early: good.early || bad.early, said: [good.said, bad.said],
+			compared: same(good.px, lidar.renderTerrain(data, compare, false, { reference: { data: old } })),
+			plain: same(bad.px, lidar.renderTerrain(data, compare)), differ: !same(good.px, bad.px),
+		};
+	});
+	assert.deepEqual(got, {
+		early: false, said: [[], [["Comparison failed · terrain only on affected tiles", true]]],
+		compared: true, plain: true, differ: true,
+	});
+});
+
+test("failed heights are reported; cancelling is quiet and stops the comparison", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		const said = [], status = (...s) => said.push(s);
+		const failed = await lidar.reliefPng(null, { load: async () => { throw new Error("HTTP 500"); } }, at, settings,
+			new AbortController().signal, status).catch(e => e.message);
+		const reports = said.splice(0);
+		const abort = new AbortController();
+		let inner;
+		const source = { load: async (_, survey, signal) => {
+			if (survey === "new") return ground(hill);
+			inner = signal;
+			setTimeout(() => abort.abort());
+			return new Promise(() => {});
+		} };
+		const cancelled = await lidar.reliefPng(null, source, at, { ...settings, comparison: "difference", reference: "old" },
+			abort.signal, status).catch(e => e.name);
+		return { failed, reports, cancelled, stopped: inner.aborted, quiet: !said.length };
+	});
+	assert.deepEqual(got, {
+		failed: "HTTP 500", reports: [["LiDAR tile failed: HTTP 500", true]], cancelled: "AbortError", stopped: true, quiet: true,
+	});
+});
+
+test("real source tiles share heights along their join", { skip }, async () => {
+	const worst = await page.evaluate(async () => {
+		globalThis.GM_xmlhttpRequest = req => { req.onload({ status: 200, response: lidar.terrainTiff(req.url) }); };
+		const source = lidar.createTerrainSource();
+		const [a, b] = await Promise.all([at, { ...at, x: at.x + 1 }].map(t => source.load(t)));
+		const { px } = await decode(await lidar.elevationPng(b));
+		// The sample just past a's last pixel is b's first.
+		return Math.max(...Array.from({ length: 256 }, (_, y) => Math.abs(metres(px, 0, y) - a.heights[(y + 16) * 288 + 272])));
+	});
+	assert.ok(worst <= 0.0502, `join error ${worst} m`);
+});
