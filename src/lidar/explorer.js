@@ -190,7 +190,9 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		dirty ||= cameraChanged;
 		moving = true;
 		clearTimeout(idle);
-		idle = setTimeout(() => { moving = false; requestDraw(); }, 160);
+		// Settle promptly on responsive displays, but avoid starting a full
+		// redraw between events when frames are already taking a long time.
+		idle = setTimeout(() => { moving = false; requestDraw(); }, preview || slowFrames ? 160 : 100);
 		requestDraw();
 	}
 	function pan(dx, dy) {

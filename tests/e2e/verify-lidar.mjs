@@ -77,7 +77,8 @@ try {
 		const draw = WebGL2RenderingContext.prototype.drawElements;
 		WebGL2RenderingContext.prototype.drawElements = function (...args) {
 			stats.indices += args[1];
-			stats.lastGrid = args[1];
+			// Full-detail draws may submit only a visible subset of the grid.
+			stats.lastGrid = this.getParameter(this.ELEMENT_ARRAY_BUFFER_BINDING);
 			draw.apply(this, args);
 			if (window.painted) return;
 			const pixels = new Uint8Array(64 * 64 * 4);

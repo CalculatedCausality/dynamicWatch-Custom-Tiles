@@ -379,6 +379,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet 1.9.4 and Chromium WebGL 2 check with synthetic GeoTIFFs. Source and terrain analysis checks run in the offline suite.
 
+### Release notes — 7.38.4
+
+- QLD LiDAR 3D returns to full detail sooner by skipping off-screen parts of terrain tiles. On responsive displays, the final redraw also starts sooner after movement stops.
+
 ### Release notes — 7.38.3
 
 - QLD LiDAR 3D: when dragging, tilting or zooming slows down, temporarily draw a lighter preview. The view returns to full resolution when you stop.
