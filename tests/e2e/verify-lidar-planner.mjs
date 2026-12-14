@@ -37,6 +37,11 @@ try {
 		}
 		if (["script", "stylesheet", "font"].includes(req.resourceType()) ||
 			(req.isNavigationRequest() && url.origin === "https://dynamic.watch" && url.pathname === "/plan")) return route.continue();
+		// Opaque stand-ins keep the planner's own basemap loaded and visible without tile traffic.
+		if (req.resourceType() === "image" && url.hostname !== "dynamic.watch") return route.fulfill({
+			contentType: "image/svg+xml",
+			body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><path fill="#f0f" d="M0 0h256v256H0z"/></svg>',
+		});
 		return route.abort();
 	});
 	const hosts = Array.from(script.matchAll(/^\/\/ @connect\s+(\S+)/gm), m => m[1]);
@@ -72,6 +77,49 @@ try {
 	};
 	await waitFlat();
 	console.log("Planner: terrain loaded");
+	// A painted canvas can still be hidden, so compare the browser's real stacking order with the basemap.
+	await page.waitForFunction(() => {
+		const { _layers, _map } = window._dwLayerCtrl;
+		const bases = _layers.filter(e => !e.overlay && _map.hasLayer(e.layer));
+		return bases.length && bases.every(e => e.layer.getContainer?.()?.querySelector(".leaflet-tile-loaded") && !e.layer.isLoading());
+	}, null, { timeout: 15000 });
+	const order = await page.evaluate(() => {
+		const { _layers, _map } = window._dwLayerCtrl;
+		const bases = _layers.filter(e => !e.overlay && _map.hasLayer(e.layer));
+		const baseBoxes = bases.map(e => e.layer.getContainer());
+		const grid = document.querySelector(".dw-lidar-grid");
+		// Tiles normally ignore the pointer, which also removes them from elementsFromPoint.
+		const tiles = [grid, ...baseBoxes].flatMap(box => [...box.querySelectorAll("img, canvas")]);
+		const old = tiles.map(el => [el.style.getPropertyValue("pointer-events"), el.style.getPropertyPriority("pointer-events")]);
+		tiles.forEach(el => el.style.setProperty("pointer-events", "auto", "important"));
+		const result = { bases: bases.map(e => e.name), points: 0, above: 0 };
+		try {
+			const box = _map.getContainer().getBoundingClientRect();
+			for (let row = 1; row < 10; row++) for (let col = 1; col < 10; col++) {
+				const x = box.left + box.width * col / 10, y = box.top + box.height * row / 10;
+				const stack = document.elementsFromPoint(x, y);
+				const terrain = stack.findIndex(el => grid.contains(el) && el.tagName === "CANVAS");
+				const base = stack.findIndex(el => baseBoxes.some(b => b.contains(el)));
+				if (terrain < 0 || base < 0) continue;
+				const canvas = stack[terrain], rect = canvas.getBoundingClientRect();
+				const alpha = canvas.getContext("2d").getImageData(
+					Math.min(canvas.width - 1, Math.floor((x - rect.left) / rect.width * canvas.width)),
+					Math.min(canvas.height - 1, Math.floor((y - rect.top) / rect.height * canvas.height)), 1, 1).data[3];
+				if (alpha !== 255) continue;
+				result.points++;
+				if (terrain < base) result.above++;
+			}
+		} finally {
+			tiles.forEach((el, i) => {
+				el.style.removeProperty("pointer-events");
+				if (old[i][0]) el.style.setProperty("pointer-events", ...old[i]);
+			});
+		}
+		return result;
+	});
+	assert.ok(order.points >= 20, `Too few places show both terrain and basemap: ${JSON.stringify(order)}`);
+	assert.equal(order.above, order.points, `LiDAR is hidden under the basemap: ${JSON.stringify(order)}`);
+	console.log("Planner: LiDAR above basemap", order.bases.join(", "), "at", order.points, "points");
 	await press("find");
 	await page.waitForFunction(() => document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("survey").length >= 3);
 	await page.evaluate(() => {
