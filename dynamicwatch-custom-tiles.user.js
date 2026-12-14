@@ -5217,32 +5217,43 @@ void main() {
     const root = host.attachShadow({ mode: "open" });
     root.innerHTML = `
 		<style>
-			:host { color-scheme:light; }
-			section { box-sizing:border-box;width:min(298px,calc(100vw - 36px));background:#fcfcf8;
-				color:#233832;border:1px solid #bccbc4;border-radius:12px;box-shadow:0 3px 18px #132a2433;
-				max-width:100%;font:13px/1.4 system-ui,sans-serif;text-align:left;overflow:auto;overscroll-behavior:contain }
+			* { box-sizing:border-box }
+			section { width:300px;max-width:100%;background:rgba(255,255,255,.97);color:#222;
+				border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.35);font-size:12px;line-height:1.4;
+				text-align:left;display:flex;flex-direction:column;overflow:hidden }
 			header,.row,label { display:flex;gap:7px;align-items:center }
-			header { position:sticky;top:0;background:#fcfcf8;padding:7px 10px;z-index:1 }
-			button,select { font:inherit;color:inherit;background:white;border:1px solid #c6d2cb;
-				border-radius:7px;padding:6px 8px;min-width:0;cursor:pointer }
-			button:hover { background:#e2efe8 }
+			header { padding:6px 8px 6px 10px;border-bottom:1px solid #e5e5e5 }
+			button,select { font:inherit;color:#333;background:#fff;border:1px solid #ccc;
+				border-radius:4px;padding:5px 8px;min-width:0;min-height:30px;cursor:pointer }
+			button:hover { background:#e6e6e6;border-color:#adadad }
 			button:disabled { opacity:.55;cursor:default }
-			#fold { flex:1;text-align:left;font-size:13px;font-weight:650;background:none;border:none;padding-inline:0 }
-			#view { background:#115e50;color:white;font-weight:600 }
-			#body { padding:0 10px 8px }
+			#fold,#close { background:none;border:0;padding:0 }
+			#fold { flex:1;text-align:left;font-weight:700 }
+			#close { font-size:20px;color:#555;width:26px }
+			#view { background:var(--accent,#337ab7);border-color:rgba(0,0,0,.15);color:white }
+			#view:hover { filter:brightness(.9) }
+			#body { padding:2px 10px 8px;overflow:auto;overscroll-behavior:contain;min-height:0 }
 			label,.row { margin:7px 0 }
-			label span { width:64px }
+			.row label { margin:0 }
+			label span { flex:0 0 55px }
 			select,input[type=range] { flex:1;min-width:0 }
-			input { accent-color:#116858;margin:0;cursor:pointer }
+			input { accent-color:var(--accent,#337ab7);margin:0;cursor:pointer }
+			#ranges { border-block:1px solid #e5e5e5;margin:9px 0 }
+			#ranges label { min-height:20px;margin:4px 0 }
 			output { width:40px;text-align:right;font-variant-numeric:tabular-nums }
-			#notice,small,summary { font-size:11.5px;color:#48615a }
+			#notice,small,summary { font-size:11.5px;color:#555 }
 			small { display:block }
 			summary { cursor:pointer }
-			details { margin-top:8px;border-top:1px solid #dce4df;padding-top:6px }
-			#notice { position:sticky;bottom:0;background:#fcfcf8;padding:5px 10px 8px }
+			details { margin-top:8px;border-top:1px solid #e5e5e5;padding-top:6px }
+			#notice { background:#f5f5f5;border-top:1px solid #e5e5e5;padding:6px 10px }
 			#notice:empty,[hidden] { display:none!important }
-			#tracks { width:16px;height:16px }
-			#warning { padding:6px;background:#fcf1d9;color:#714309;border-radius:6px }
+			input[type=checkbox] { width:15px;height:15px }
+			#warning { padding:6px;background:#fcf8e3;color:#795b25;border-radius:4px }
+			@media (pointer:coarse) {
+				button,select,label { min-height:36px }
+				#ranges label { min-height:30px }
+				#close { width:36px }
+			}
 		</style>
 		<section aria-label="Queensland LiDAR">
 			<header>
@@ -5251,21 +5262,21 @@ void main() {
 				<button id="close" aria-label="Remove LiDAR layer" title="Remove LiDAR layer">×</button>
 			</header>
 			<div id="body">
-				<label>Surface <select id="mode">
+				<label><span>Surface</span><select id="mode">
 					<option value="shade">Hillshade</option><option value="relief">Local relief</option>
 					<option value="slope">Slope</option>
 				</select></label>
-				<div class="row"><select aria-label="Elevation survey" id="survey">
+				<div class="row"><label for="survey"><span>Survey</span></label><select aria-label="Elevation survey" id="survey">
 					<option value="latest">Service mosaic</option>
 				</select><button id="find" title="Find surveys at the centre of this view">Years here</button></div>
 				<small id="surveyNote"></small>
-				<label>Compare <select id="comparison">
+				<label><span>Compare</span><select id="comparison">
 					<option value="none">Terrain only</option>
 					<option value="difference">Height difference</option>
 					<option value="aerial">Aerial photo</option>
 					<option value="sheet" disabled>Aligned map sheet</option>
 				</select></label>
-				<label id="referenceRow" hidden>Against <select id="reference">
+				<label id="referenceRow" hidden><span>Against</span><select id="reference">
 					<option value="">Choose survey</option>
 				</select></label>
 				<div class="row" id="photoRow" hidden>
@@ -5301,6 +5312,14 @@ void main() {
       host.style.maxWidth = Math.max(140, map.getSize().x - 20) + "px";
     };
     map.getContainer().appendChild(host);
+    const sample2 = document.createElement("button");
+    sample2.className = "btn btn-primary";
+    sample2.style.display = "none";
+    host.appendChild(sample2);
+    const accent = getComputedStyle(sample2).backgroundColor;
+    if (getComputedStyle(sample2).color === "rgb(255, 255, 255)" && accent !== "rgba(0, 0, 0, 0)")
+      host.style.setProperty("--accent", accent);
+    sample2.remove();
     map.on("resize", resize);
     resize();
     el("fold").onclick = () => {
@@ -5618,7 +5637,7 @@ void main() {
           map = m;
           if (!m.getPane("dwLidarPane")) {
             const pane = m.createPane("dwLidarPane");
-            pane.style.zIndex = "250";
+            pane.style.zIndex = "210";
             pane.style.pointerEvents = "none";
           }
           m.getContainer().classList.add("dw-lidar-open");

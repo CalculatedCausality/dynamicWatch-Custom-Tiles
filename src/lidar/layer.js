@@ -198,7 +198,7 @@ export class LidarProvider {
 				// terrain above that whole pane but below routes and labels.
 				if (!m.getPane("dwLidarPane")) {
 					const pane = m.createPane("dwLidarPane");
-					pane.style.zIndex = "250";
+					pane.style.zIndex = "210"; // below roads (225) and labels (250)
 					pane.style.pointerEvents = "none";
 				}
 				m.getContainer().classList.add("dw-lidar-open");

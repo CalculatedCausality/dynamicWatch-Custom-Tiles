@@ -77,6 +77,7 @@ try {
 	};
 	await waitFlat();
 	console.log("Planner: terrain loaded");
+	if (process.env.LIDAR_PANEL_SHOT) await panel.screenshot({ path: process.env.LIDAR_PANEL_SHOT });
 	// A painted canvas can still be hidden, so compare the browser's real stacking order with the basemap.
 	await page.waitForFunction(() => {
 		const { _layers, _map } = window._dwLayerCtrl;

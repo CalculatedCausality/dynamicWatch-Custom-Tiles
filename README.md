@@ -382,6 +382,7 @@ bash tests/run.sh --ci   # plain text output
 ### Release notes — 7.38.2
 
 - Fix QLD LiDAR being hidden behind the basemap in 2D. Terrain now stays above the basemap and below route lines, including when switching maps or returning from 3D.
+- Match the LiDAR panel to the planner controls, align the fields and keep the header and status visible while scrolling.
 
 ### Release notes — 7.38.1
 

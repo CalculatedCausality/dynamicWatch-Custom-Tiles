@@ -148,6 +148,19 @@ try {
 		document.querySelectorAll(".dw-lidar-grid .leaflet-tile-loaded").length ===
 		document.querySelectorAll(".dw-lidar-grid canvas").length);
 	await checkStack(1);
+	await page.setViewportSize({ width: 320, height: 360 });
+	await page.evaluate(() => m.invalidateSize({ animate: false }));
+	assert.ok(await page.evaluate(() => {
+		const body = panel.getElementById("body");
+		return body.clientHeight > 0 && body.scrollWidth <= body.clientWidth &&
+			panel.querySelector("section").getBoundingClientRect().left >= 0;
+	}));
+	await page.locator("#fold").click();
+	assert.ok(await page.locator("#body").isHidden());
+	await page.locator("#fold").click();
+	await page.setViewportSize({ width: 820, height: 550 });
+	await page.evaluate(() => m.invalidateSize({ animate: false }));
+	await flat();
 	await page.evaluate(() => {
 		window.line = L.polyline([150, 250].map(x => m.containerPointToLatLng([x, 250])),
 			{ color: "#00ff00", opacity: 1, weight: 12 }).addTo(m);
