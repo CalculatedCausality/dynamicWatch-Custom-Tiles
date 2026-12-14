@@ -89,6 +89,12 @@ export function terrainRenderer(canvas) {
 			if (!tile.heightMap) {
 				tile.heightMap = texture(0, gl.NEAREST);
 				const { width, heights } = tile.data;
+				tile.low = Infinity;
+				tile.high = -Infinity;
+				for (const h of heights) { // NaN fails both comparisons
+					if (h < tile.low) tile.low = h;
+					if (h > tile.high) tile.high = h;
+				}
 				gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, width, width, 0, gl.RED, gl.FLOAT, heights);
 				tile.tint = texture(1, gl.LINEAR);
 			}
@@ -105,11 +111,20 @@ export function terrainRenderer(canvas) {
 			gl.uniform1f(u.centre, centre);
 			gl.uniform1f(u.lift, lift);
 			gl.uniform1f(u.stepSize, step);
-			const { buffer, count } = grid(moving ? 2 : 1);
+			const { buffer, count } = grid(moving ? 4 : 1); // one spacing for every tile, so joins stay shut
 			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+			const cos = Math.cos(bearing), sin = Math.sin(bearing);
+			const reach = 128 * step * (Math.abs(cos) + Math.abs(sin));
 			for (const tile of tiles) {
 				if (!tile.tint) continue;
-				gl.uniform2f(u.offset, (tile.x * 256 - x) * step, (tile.y * 256 - y) * step);
+				const west = (tile.x * 256 - x) * step, north = (tile.y * 256 - y) * step;
+				// Skip tiles whose box, including its heights, projects off the screen.
+				const midX = west + 128 * step, midY = north + 128 * step;
+				if (Math.abs(midX * cos + midY * sin) - reach > span / 2) continue;
+				const up = (midX * sin - midY * cos) * Math.cos(tilt), rise = lift * Math.sin(tilt);
+				const far = reach * Math.cos(tilt), edge = span * aspect / 2;
+				if (up + far + (tile.high - centre) * rise < -edge || up - far + (tile.low - centre) * rise > edge) continue;
+				gl.uniform2f(u.offset, west, north);
 				bind(0, tile.heightMap);
 				bind(1, tile.tint);
 				gl.drawElements(gl.TRIANGLE_STRIP, count, gl.UNSIGNED_INT, 0);
