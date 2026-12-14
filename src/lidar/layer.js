@@ -1,13 +1,13 @@
 import { createTerrainSource, surveysAt } from "./source.js";
 import { renderTerrain } from "./relief.js";
-import { openExplorer } from "./explorer.js";
+import { elevationPng, reliefPng } from "./mapbox.js";
+import { dwRegisterMbLayer, dwUnregisterMbLayer } from "../bridge/mapbox-tile-bridge.js";
 import { makePanel } from "./panel.js";
 import { aerialsAt } from "./aerial.js";
 import { hasSheet } from "./sheet.js";
 import { syncComparison, clearComparison, comparisonStatus } from "./comparison.js";
 
-// A single layer owns both views. In the explorer the flat grid is removed,
-// so it cannot compete for requests or show a different survey underneath.
+// The planner owns the camera. Both renderers share the same terrain source.
 export class LidarProvider {
 	create() {
 		const settings = {
@@ -16,24 +16,29 @@ export class LidarProvider {
 			comparison: "none", aerial: "", reference: "", blend: 65, hideRoads: false, sheetVersion: 0,
 		};
 		const source = createTerrainSource();
-		const bounds = L.latLngBounds([-29.25, 137.8], [-9, 154]);
+		const terrain = { bounds: [137.8, -29.25, 154, -9], minzoom: 12, maxzoom: 17 };
+		const [west, south, east, north] = terrain.bounds;
+		const bounds = L.latLngBounds([south, west], [north, east]);
 		const tiles = new Map();
-		let explorer, panel, lookup, photoLookup, observer, paintFrame, map;
+		let panel, lookup, photoLookup, observer, paintFrame, map, reload;
+		let warning = "";
+		const in3d = () => map?.getContainer().classList.contains("dw-3d-active");
 		const pending = new Set();
 
 		function status() {
-			if (!map || explorer) return;
+			if (!map) return;
 			const waiting = [...tiles.values()].filter(t => !t.data && !t.error).length;
 			const failed = [...tiles.values()].some(t => t.error);
 			const visible = [...tiles.values()].filter(t => t.covered);
 			let text = "";
-			if (blocked()) text = "Return to the flat map to explore LiDAR.";
+			if (map.getContainer().classList.contains("dw-vex-perspective-active")) text = "Return to the flat map to explore LiDAR.";
 			else if (!bounds.intersects(map.getBounds())) text = "Outside Queensland coverage.";
-			else if (map.getZoom() < 12) text = "Zoom in to level 12 to load terrain.";
+			else if (map.getZoom() < terrain.minzoom) text = `Zoom in to level ${terrain.minzoom} to load terrain.`;
+			else if (in3d() && warning) return panel.status(warning, warning.includes("failed"));
 			else if (waiting) text = `Loading terrain · ${waiting} tiles left`;
 			else if (failed) text = "Some tiles failed. Retry or choose another survey.";
 			else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
-			else if (settings.tracks && map.getZoom() < 17) text = "Zoom in to level 17 for possible benches.";
+			else if (settings.tracks && map.getZoom() < terrain.maxzoom) text = `Zoom in to level ${terrain.maxzoom} for possible benches.`;
 			else if (visible.length) text = `Grid spacing ≈ ${visible[0].data.step.toFixed(1)} m`;
 			const extra = comparisonStatus(tiles.values());
 			panel.status(extra || text, failed || extra.includes("failed"));
@@ -98,63 +103,75 @@ export class LidarProvider {
 			},
 		});
 		const grid = new Grid({
-			bounds, noWrap: true, minZoom: 12, maxNativeZoom: 17,
+			bounds, noWrap: true, minZoom: terrain.minzoom, maxNativeZoom: terrain.maxzoom,
 			updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1,
 			className: "dw-lidar-grid", pane: "dwLidarPane",
 		});
 		grid.on("tileunload", e => forget(e.tile));
 		grid.on("loading load", status);
 
-		function blocked() {
-			const classes = map.getContainer().classList;
-			return classes.contains("dw-3d-active") || classes.contains("dw-vex-perspective-active");
+		function moved() {
+			const enabled = bounds.contains(map.getCenter()) && map.getZoom() >= terrain.minzoom;
+			if (terrain.enabled !== enabled) {
+				terrain.enabled = enabled;
+				if (in3d()) layer.fire("terrainchange");
+			}
+			status();
 		}
+
 		function sync() {
 			if (!map) return;
-			const hidden = blocked();
-			if (hidden && explorer) return close3d();
+			const hidden = in3d() || map.getContainer().classList.contains("dw-vex-perspective-active");
 			map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
-			map.getContainer().classList.toggle("dw-lidar-3d", !!explorer);
-			panel.block(hidden);
-			if (hidden || explorer) grid.remove();
+			if (hidden) grid.remove();
 			else if (!map.hasLayer(grid)) grid.addTo(map);
 			status();
 		}
-		function close3d() {
-			const old = explorer;
-			explorer = null;
-			old?.destroy(!blocked());
-			panel.set3d(false);
-			sync();
+		function report(text) {
+			if (!in3d() || warning.includes("failed")) return;
+			warning = text;
+			status();
 		}
-		function toggle3d() {
-			if (explorer) return close3d();
-			if (blocked()) return;
-			if (!bounds.contains(map.getCenter())) return panel.status("Centre the map in Queensland first.");
-			grid.remove();
-			try {
-				panel.set3d(true);
-				explorer = openExplorer({
-					map, source, settings: { ...settings }, onClose: close3d,
-					onStatus: (text, failed) => panel?.status(text, failed),
-				});
-				sync();
-			} catch (err) {
-				close3d();
-				panel.status(`3D unavailable: ${err.message}`);
+		function refresh(key) {
+			const current = { ...settings };
+			terrain.exaggeration = current.exaggeration;
+			layer.options.opacity = current.opacity / 100;
+			if (key !== "opacity") {
+				warning = "";
+				dwUnregisterMbLayer(layer);
+				dwRegisterMbLayer(layer, (z, x, y, signal) =>
+					reliefPng(map, source, { z, x, y }, current, signal, report));
 			}
+			if (!terrain._dwMbKey || key === "survey" || key === "retry") {
+				dwUnregisterMbLayer(terrain);
+				dwRegisterMbLayer(terrain, async (z, x, y, signal) => {
+					try {
+						const png = await elevationPng(await source.load({ z, x, y }, current.survey, signal));
+						if (!png && !signal.aborted) report("Partial coverage · some heights unavailable");
+						return png;
+					} catch (err) {
+						if (!signal.aborted) report("Terrain tile failed · retry or choose another survey");
+						throw err;
+					}
+				});
+			}
+			if (in3d()) layer.fire("terrainchange");
 		}
 		function change(key, value) {
 			settings[key] = value;
 			if (key === "comparison") sync();
 			if (key === "opacity") grid.setOpacity(value / 100);
-			else if (explorer) explorer.update({ ...settings });
 			else if (key === "survey") {
 				if (map.hasLayer(grid)) grid.redraw();
 			} else for (const [canvas, tile] of tiles) if (tile.data) {
 				syncComparison(map, source, tile, settings, () => enqueue(canvas));
 				enqueue(canvas);
 			}
+			if (key !== "opacity") clearTimeout(reload);
+			// Coalesce slider input before invalidating Mapbox tiles.
+			if (in3d() && ["blend", "azimuth", "altitude", "exaggeration"].includes(key))
+				reload = setTimeout(() => refresh(key), 100);
+			else refresh(key);
 			status();
 		}
 		function sheetChanged() {
@@ -165,7 +182,7 @@ export class LidarProvider {
 			photoLookup?.abort();
 			photoLookup = new AbortController();
 			const { signal } = photoLookup;
-			const centre = explorer?.getCenter() ?? map.getCenter();
+			const centre = map.getCenter();
 			panel.photoBusy(true);
 			try {
 				const found = await aerialsAt(centre.lat, centre.lng, signal);
@@ -180,7 +197,7 @@ export class LidarProvider {
 			lookup?.abort();
 			lookup = new AbortController();
 			const { signal } = lookup;
-			const centre = explorer?.getCenter() ?? map.getCenter();
+			const centre = map.getCenter();
 			panel.searching(true);
 			try {
 				const found = await surveysAt(centre.lat, centre.lng, signal);
@@ -192,6 +209,9 @@ export class LidarProvider {
 			}
 		}
 		const Layer = L.Layer.extend({
+			options: { pane: grid.options.pane, maxNativeZoom: terrain.maxzoom },
+			_dwMbTerrain: terrain,
+			_dwMb3DReloadOn: ["terrainchange"],
 			onAdd(m) {
 				map = m;
 				// The layer picker raises basemaps inside tilePane (200). Keep
@@ -203,26 +223,29 @@ export class LidarProvider {
 				}
 				m.getContainer().classList.add("dw-lidar-open");
 				panel = makePanel(map, settings, {
-					change, toggle3d, listSurveys, listPhotos, retry: () => explorer ? explorer.retry() : grid.redraw(),
+					change, listSurveys, listPhotos, retry: () => in3d() ? refresh("retry") : grid.redraw(),
 					remove: () => this.remove(),
 				});
 				map.on("dw:sheetchange", sheetChanged);
+				refresh("survey");
 				sheetChanged();
 				observer = new MutationObserver(sync);
 				observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
-				map.on("moveend", status);
+				map.on("moveend", moved);
+				moved();
 				sync();
 			},
 			onRemove(m) {
 				observer.disconnect();
-				m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet", "dw-lidar-3d");
-				m.off("moveend", status);
+				m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
+				m.off("moveend", moved);
 				m.off("dw:sheetchange", sheetChanged);
 				lookup?.abort();
 				photoLookup?.abort();
 				map = null;
-				explorer?.destroy(false);
-				explorer = null;
+				clearTimeout(reload);
+				dwUnregisterMbLayer(layer);
+				dwUnregisterMbLayer(terrain);
 				grid.remove();
 				for (const canvas of tiles.keys()) forget(canvas);
 				cancelAnimationFrame(paintFrame);
@@ -232,6 +255,7 @@ export class LidarProvider {
 				source.clear();
 			},
 		});
-		return new Layer();
+		const layer = new Layer();
+		return layer;
 	}
 }

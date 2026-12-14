@@ -19,8 +19,6 @@ export function makePanel(map, settings, actions) {
 			#fold,#close { background:none;border:0;padding:0 }
 			#fold { flex:1;text-align:left;font-weight:700 }
 			#close { font-size:20px;color:#555;width:26px }
-			#view { background:var(--accent,#337ab7);border-color:rgba(0,0,0,.15);color:white }
-			#view:hover { filter:brightness(.9) }
 			#body { padding:2px 10px 8px;overflow:auto;overscroll-behavior:contain;min-height:0 }
 			label,.row { margin:7px 0 }
 			.row label { margin:0 }
@@ -47,7 +45,6 @@ export function makePanel(map, settings, actions) {
 		<section aria-label="Queensland LiDAR">
 			<header>
 				<button id="fold" aria-expanded="true" aria-controls="body">▾ QLD LiDAR</button>
-				<button id="view">3D terrain</button>
 				<button id="close" aria-label="Remove LiDAR layer" title="Remove LiDAR layer">×</button>
 			</header>
 			<div id="body">
@@ -77,7 +74,6 @@ export function makePanel(map, settings, actions) {
 				<label><input id="tracks" type="checkbox">Lost Tracks · possible benches</label>
 				<label id="roadRow" hidden><input id="hideRoads" type="checkbox">Hide near mapped QLD roads</label>
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
-				<small id="hint" hidden>Drag to rotate and tilt · right-drag or two fingers to pan · scroll or pinch to zoom · Esc to exit</small>
 				<button id="retry" hidden>Retry missing tiles</button>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
 					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
@@ -118,7 +114,6 @@ export function makePanel(map, settings, actions) {
 		el("fold").textContent = `${folded ? "▸" : "▾"} QLD LiDAR`;
 		el("fold").setAttribute("aria-expanded", String(!folded));
 	};
-	el("view").onclick = actions.toggle3d;
 	el("close").onclick = actions.remove;
 	el("find").onclick = actions.listSurveys;
 	el("findPhotos").onclick = actions.listPhotos;
@@ -199,13 +194,6 @@ export function makePanel(map, settings, actions) {
 		status(text, failed = false) {
 			if (el("notice").textContent !== text) el("notice").textContent = text;
 			el("retry").hidden = !failed;
-		},
-		block(hidden) { el("view").disabled = hidden; },
-		set3d(active) {
-			el("view").textContent = active ? "Back to 2D" : "3D terrain";
-			el("opacity").parentNode.hidden = active;
-			el("hint").hidden = !active;
-			el("retry").hidden = true;
 		},
 		searching(busy) {
 			el("find").disabled = busy;

@@ -99,7 +99,7 @@ export async function reliefPng(map, source, { x, y, z }, settings, signal, onSt
 		signal.throwIfAborted();
 		return png;
 	} catch (err) {
-		if (!signal.aborted) onStatus(`LiDAR tile failed: ${err.message}`, true);
+		if (!signal.aborted) onStatus("LiDAR tile failed · retry or choose another survey", true);
 		throw err;
 	} finally {
 		clearComparison(tile);

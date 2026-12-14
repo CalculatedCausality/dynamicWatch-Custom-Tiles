@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { dwRegisterMbLayer, dwUnregisterMbLayer, prepareTerrainTiles } from "../src/bridge/mapbox-tile-bridge.js";
 
 const skip = !existsSync(chromium.executablePath()) && "Chromium unavailable";
 let browser, page;
@@ -47,6 +48,37 @@ before(async () => {
 	}, text);
 });
 after(() => browser?.close());
+
+test("the native loader never receives a placeholder DEM or a cancelled request", async () => {
+	const layer = {}, calls = [];
+	const source = { loadTile(tile, done) { calls.push(tile.tileID.canonical.x); done(); } };
+	const pending = new Map();
+	const key = dwRegisterMbLayer(layer, (z, x, y, signal) =>
+		new Promise(resolve => pending.set(x, { signal, resolve })));
+	prepareTerrainTiles(source, key);
+	const tile = x => ({ tileID: { canonical: { x, y: 1, z: 12 } } });
+	const load = t => new Promise(resolve => source.loadTile(t, resolve));
+	const cancelled = tile(1), removed = tile(2);
+	const missing = load(tile(3)), loaded = load(tile(4));
+	source.loadTile(cancelled, assert.fail);
+	source.loadTile(removed, assert.fail);
+	await Promise.resolve();
+	assert.deepEqual(calls, []);
+	cancelled.request.cancel();
+	pending.get(3).resolve(null);
+	pending.get(4).resolve(new Uint8Array([1]));
+	assert.equal((await missing).status, 404);
+	await loaded;
+	await load(tile(4));
+	source.onRemove();
+	for (const x of [1, 2]) {
+		assert.equal(pending.get(x).signal.aborted, true);
+		pending.get(x).resolve(new Uint8Array([1]));
+	}
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(calls, [4, 4]);
+	dwUnregisterMbLayer(layer);
+});
 
 test("heights decode to the decimetre, including below sea level", { skip }, async () => {
 	const got = await page.evaluate(async () => {
@@ -153,7 +185,7 @@ test("failed heights are reported; cancelling is quiet and stops the comparison"
 		return { failed, reports, cancelled, stopped: inner.aborted, quiet: !said.length };
 	});
 	assert.deepEqual(got, {
-		failed: "HTTP 500", reports: [["LiDAR tile failed: HTTP 500", true]], cancelled: "AbortError", stopped: true, quiet: true,
+		failed: "HTTP 500", reports: [["LiDAR tile failed · retry or choose another survey", true]], cancelled: "AbortError", stopped: true, quiet: true,
 	});
 });
 

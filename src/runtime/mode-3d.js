@@ -4,7 +4,8 @@ import {
 	DW_TRANSPARENT_PNG,
 	_dwMbLayers,
 	_dwTileBlobs,
-	_dwTileEvict,
+	cacheTileBlob,
+	prepareTerrainTiles,
 	_dwTileFailed,
 	_dwTileFailedRecently,
 	_dwTileInflight,
@@ -210,6 +211,8 @@ export class Mode3DController {
 
 	// Undo everything `enable` set up. Safe on a half-built session.
 	_teardown(map) {
+		this._terrainKey = null;
+		this._terrainLift = null;
 		clearTimeout(this._dwReloadTimer);
 		this._unwireBasemapTracker(map);
 		this._unwireSync(map);
@@ -272,6 +275,9 @@ export class Mode3DController {
 			const root = map.getContainer();
 			const div = document.createElement("div");
 			div.id = "dw-mb-container";
+			// Mapbox handles wheel input in its canvas container. Don't let
+			// the same gesture also zoom the hidden Leaflet map underneath.
+			div.addEventListener("wheel", event => event.stopPropagation());
 			div.style.cssText =
 				"position:absolute;top:0;left:0;width:100%;height:100%;" +
 				// `z-index: 200` lifts us above Leaflet's tilePane
@@ -479,7 +485,6 @@ export class Mode3DController {
 			console.warn("[CustomTiles] 3D map: " + text);
 		});
 		mbMap.on("style.load", () => {
-			mbMap.setTerrain({ source: "mapbox-dem", exaggeration: 1.5 });
 			// Belt-and-braces resize: even with the right parent,
 			// Mapbox's first layout pass occasionally beats CSS
 			// settling on slower runs. Force a recomputation.
@@ -1101,6 +1106,8 @@ export class Mode3DController {
 			this._reloadHooks.add(lyr);
 			const handler = () => {
 				if (!this._mbMap) return;
+				// Terrain and tint have independent, versioned tile keys.
+				if (lyr._dwMbTerrain) return this._syncOverlays(map, this._mbMap);
 				// The layer's tiles changed, possibly behind the same
 				// URL: rebuild its source instead of keeping it.
 				this._fullResync(map, this._mbMap, true);
@@ -1166,6 +1173,8 @@ export class Mode3DController {
 		// none, emit the sentinel template that the map's
 		// transformRequest bridge serves from GM-fetched blobs.
 		if (lyr._dwMbKey) {
+			if (lyr._dwMbTerrain) return { ...base, url: dwTileSentinel(lyr._dwMbKey),
+				terrain: lyr._dwMbTerrain, key: lyr._dwMbKey };
 			const url = hasDwMbProtocol()
 				? `dw://${lyr._dwMbKey}/{z}/{x}/{y}.png`
 				: dwTileSentinel(lyr._dwMbKey);
@@ -1221,10 +1230,7 @@ export class Mode3DController {
 				_dwTileInflight.delete(cacheKey);
 				if (!ab) { _dwTileFailed.set(cacheKey, Date.now()); return; }
 				_dwTileFailed.delete(cacheKey);
-				const blobUrl = URL.createObjectURL(
-					new Blob([ab], { type: "image/png" }));
-				_dwTileBlobs.set(cacheKey, blobUrl);
-				_dwTileEvict();
+				cacheTileBlob(cacheKey, ab);
 				this._dwTilesDirty = true;
 				this._scheduleTileReload();
 			})
@@ -1267,6 +1273,7 @@ export class Mode3DController {
 					t.lastIndexOf(DW_TILE_PREFIX, 0) !== 0) continue;
 				const base = t.split("?")[0];
 				const s = mb.getSource(id);
+				if (s?._dwPrepared) continue;
 				if (s && s.setTiles) {
 					try { s.setTiles([`${base}?r=${r}`]); } catch (_) {}
 				}
@@ -1299,6 +1306,28 @@ export class Mode3DController {
 		});
 		overlays.sort((a, b) => a.zIndex - b.zIndex);
 		return overlays;
+	}
+
+	// Let the active overlay supply elevations to the same camera, route
+	// and controls. Switching the tint alone must not reload the DEM.
+	_syncTerrain(mb, terrain) {
+		const key = terrain?._dwMbKey || null;
+		const exaggeration = terrain?.exaggeration ?? 1.5;
+		const id = "dw-terrain-dem";
+		if (this._terrainKey === key && this._terrainLift === exaggeration) return;
+		// A direct source change transitions from the previous DEM. Detach
+		// first so Mapbox never references a source we just removed.
+		if (this._terrainKey !== key && mb.getTerrain?.()) mb.setTerrain(null);
+		if (this._terrainKey && this._terrainKey !== key && mb.getSource(id)) mb.removeSource(id);
+		if (key && this._terrainKey !== key) {
+			const { minzoom, maxzoom, bounds } = terrain;
+			mb.addSource(id, { type: "raster-dem", tiles: [dwTileSentinel(key)],
+				tileSize: 256, minzoom, maxzoom, bounds, encoding: "mapbox" });
+			prepareTerrainTiles(mb.getSource(id), key);
+		}
+		mb.setTerrain({ source: key ? id : "mapbox-dem", exaggeration });
+		this._terrainKey = key;
+		this._terrainLift = exaggeration;
 	}
 
 	// Drop every previously-mirrored overlay, then re-add the
@@ -1373,7 +1402,9 @@ export class Mode3DController {
 		// each pass, so switching one overlay on or off made all the
 		// others refetch their tiles. Now only what changed is touched.
 		const rasters = this._overlayRasters || (this._overlayRasters = new Map());
-		const plan = planRasterOverlays(rasters, this._extractOverlayLayers(map), force);
+		const specs = this._extractOverlayLayers(map);
+		this._syncTerrain(mbMap, specs.find(s => s.terrain?.enabled)?.terrain);
+		const plan = planRasterOverlays(rasters, specs, force);
 		for (const { key, entry } of plan.remove) {
 			drop([entry.id], [entry.id]);
 			rasters.delete(key);
@@ -1391,7 +1422,9 @@ export class Mode3DController {
 				mbMap.addSource(id, {
 					type: "raster", tiles: [spec.url],
 					tileSize: 256, maxzoom: spec.maxzoom,
+					...(spec.terrain && { minzoom: spec.terrain.minzoom, bounds: spec.terrain.bounds }),
 				});
+				if (spec.terrain) prepareTerrainTiles(mbMap.getSource(id), spec.key);
 				mbMap.addLayer({
 					id, type: "raster", source: id,
 					paint: {
@@ -1951,7 +1984,7 @@ export class Mode3DController {
 			// which only the FULL resync runs. Without this they'd take
 			// the light (shapes-only) path when toggled on in 3D and
 			// silently never appear until a 3D off/on cycle.
-			if (lyr._dwMbKey) return true;
+			if (lyr._dwMbKey || lyr._dwMbTerrain) return true;
 			return false;
 		};
 		// `aliveCheck` runs inside every queued setTimeout so a

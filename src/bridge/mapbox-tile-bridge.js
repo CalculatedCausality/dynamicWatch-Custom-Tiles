@@ -62,6 +62,46 @@ export function dwTileSentinel(key) {
 	return `${DW_TILE_PREFIX}${key}/{z}/{x}/{y}.png`;
 }
 
+// Mapbox GL 3.7's transformRequest is synchronous. Its normal transparent
+// placeholder would decode as -10,000 m in Terrain-RGB. Prepare both kinds
+// of terrain tiles before handing off to Mapbox's native raster loader, so
+// it still owns decoding, stitching, overzoom, GPU resources and eviction.
+export function prepareTerrainTiles(source, key) {
+	if (!source?.loadTile) return;
+	source._dwPrepared = true;
+	const load = source.loadTile, remove = source.onRemove;
+	const pending = new Set();
+	source.onRemove = function (...args) {
+		for (const controller of pending) controller.abort();
+		return remove?.apply(this, args);
+	};
+	source.loadTile = function (tile, done) {
+		const { z, x, y } = tile.tileID.canonical;
+		const id = `${key}/${z}/${x}/${y}`;
+		if (_dwTileBlobs.has(id)) return load.call(this, tile, done);
+		const controller = new AbortController();
+		pending.add(controller);
+		tile.request = { cancel: () => controller.abort() };
+		const fetchTile = _dwMbLayers.get(key);
+		Promise.resolve().then(() => fetchTile(z, x, y, controller.signal)).then(bytes => {
+			if (controller.signal.aborted || tile.aborted) return;
+			if (!bytes) throw new Error("No terrain here");
+			cacheTileBlob(id, bytes);
+			load.call(this, tile, done);
+		}).catch(err => {
+			if (controller.signal.aborted || tile.aborted) return;
+			tile.state = "errored";
+			done(Object.assign(new Error(err.message), { status: 404 }));
+		}).finally(() => pending.delete(controller));
+	};
+}
+
+export function cacheTileBlob(key, bytes) {
+	if (_dwTileBlobs.has(key)) return;
+	_dwTileBlobs.set(key, URL.createObjectURL(new Blob([bytes], { type: "image/png" })));
+	_dwTileEvict();
+}
+
 export const _dwTileBlobs    = new Map();
 export const _dwTileInflight = new Set();
 export const _dwTileFailed   = new Map();

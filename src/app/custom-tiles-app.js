@@ -1211,7 +1211,7 @@ export class CustomTilesApp {
 			".dw-histmap-ctl .dw-histmap-msg.dw-histmap-msg--ok { color: #15803d; }",
 			".dw-lidar-sheet .dw-histmap-warp { visibility:hidden; }",
 			".dw-lidar-open .dw-histmap-ctl { left:12px;right:auto; }",
-			".dw-lidar-3d .dw-histmap-ctl { display:none; }",
+			".dw-3d-active.dw-lidar-open .dw-histmap-ctl { display:none; }",
 			".dw-popup-ident-mining .dw-mine-hd { font-weight: 700; margin-bottom: 3px; }",
 			".dw-popup-ident-mining .dw-mine-row { margin: 4px 0; padding-top: 4px; border-top: 1px solid rgba(0,0,0,.12); }",
 			".dw-popup-ident-mining .dw-mine-list { max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }",

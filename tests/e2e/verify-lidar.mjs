@@ -358,6 +358,13 @@ try {
 	await enter3d();
 	await page.locator("#close").click();
 	await page.waitForFunction(() => scene().terrain === "mapbox-dem" && !scene().colours);
+	// Enabling LiDAR after the standard 3D view is open uses the same map.
+	await page.evaluate(() => { window.originalMap = mode3d._mbMap; overlay.addTo(m); });
+	await page.waitForFunction(() => scene().terrain === "dw-terrain-dem" && scene().colours === 1);
+	assert.ok(await page.evaluate(() => originalMap === mode3d._mbMap));
+	assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
+	await page.locator("#close").click();
+	await page.waitForFunction(() => scene().terrain === "mapbox-dem" && !scene().colours);
 	assert.ok(await leave3d());
 	assert.equal(await page.locator(".dw-lidar-panel,.dw-lidar-grid").count(), 0);
 	assert.equal(await page.evaluate(() => clicks), 0);

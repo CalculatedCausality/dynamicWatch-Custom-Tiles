@@ -253,7 +253,7 @@ On dynamic.watch pages, open your userscript manager's menu (the Tampermonkey ic
 
 Turn on **Property → QLD LiDAR** and zoom to level 12 or closer. The **Service mosaic** may use coarser elevation data outside LiDAR coverage. **Years here** checks the centre of the current view. Pick a survey to keep that survey as you pan; gaps outside it stay blank. Check again after moving, or switch back to the mosaic.
 
-Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity in 2D to compare with the underlying map. **3D terrain** opens a separate WebGL 2 view: drag to rotate and tilt, right-drag or Shift-drag to pan, scroll to zoom. On touchscreens use two fingers to pan and pinch. Press **N** for north, **R** to retry failed tiles, or **Esc** to return to the new location in 2D.
+Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity to compare with the underlying map. Use the planner’s usual **3D** cube to switch views. Drag to pan, right-drag to rotate or tilt, and scroll or pinch to zoom. Switch off QLD LiDAR to return to standard terrain without leaving 3D.
 
 **Compare** works in both views. Move **Blend** back and forth to check the same ground without shifting the camera.
 
@@ -377,7 +377,11 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-route-pois.mjs`** — presses the POI button on a saved route and checks route-ordered pins, category filtering, popups, adding a POI as a waypoint (including distance names), climbs, creek crossings and track sections on the route, removing a waypoint with a row's tick, refreshing names, Build Up Ahead (adding, one-step Undo, replacing only its own waypoints), list clicks opening popups beside the panel, the script's toolbar buttons being spaced and labelled like the native ones, and that no click leaks through to the planner. Run with `npm run e2e:route-pois`; also part of `npm run test:live`.
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
-- **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet 1.9.4 and Chromium WebGL 2 check with synthetic GeoTIFFs. Source and terrain analysis checks run in the offline suite.
+- **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.39.0
+
+- Use the planner’s standard 3D button for QLD LiDAR. Terrain, route lines and overlays now share the same map, camera and gestures.
 
 ### Release notes — 7.38.4
 

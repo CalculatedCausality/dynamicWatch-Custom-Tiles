@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.38.4
+// @version      7.39.0
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -880,6 +880,12 @@
     lyr._dwMbKey = key;
     return key;
   }
+  function dwUnregisterMbLayer(lyr) {
+    if (lyr && lyr._dwMbKey) {
+      _dwMbLayers.delete(lyr._dwMbKey);
+      lyr._dwMbKey = null;
+    }
+  }
   function dwMbProtocolHandler(params) {
     const m = (params.url || "").match(/^dw:\/\/(\w+)\/(\d+)\/(\d+)\/(\d+)\b/);
     if (!m) return Promise.reject(new Error("dw://: bad url " + params.url));
@@ -907,6 +913,40 @@
   var DW_TRANSPARENT_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
   function dwTileSentinel(key) {
     return `${DW_TILE_PREFIX}${key}/{z}/{x}/{y}.png`;
+  }
+  function prepareTerrainTiles(source, key) {
+    if (!source?.loadTile) return;
+    source._dwPrepared = true;
+    const load = source.loadTile, remove = source.onRemove;
+    const pending = /* @__PURE__ */ new Set();
+    source.onRemove = function(...args) {
+      for (const controller of pending) controller.abort();
+      return remove?.apply(this, args);
+    };
+    source.loadTile = function(tile, done) {
+      const { z, x, y } = tile.tileID.canonical;
+      const id = `${key}/${z}/${x}/${y}`;
+      if (_dwTileBlobs.has(id)) return load.call(this, tile, done);
+      const controller = new AbortController();
+      pending.add(controller);
+      tile.request = { cancel: () => controller.abort() };
+      const fetchTile2 = _dwMbLayers.get(key);
+      Promise.resolve().then(() => fetchTile2(z, x, y, controller.signal)).then((bytes) => {
+        if (controller.signal.aborted || tile.aborted) return;
+        if (!bytes) throw new Error("No terrain here");
+        cacheTileBlob(id, bytes);
+        load.call(this, tile, done);
+      }).catch((err) => {
+        if (controller.signal.aborted || tile.aborted) return;
+        tile.state = "errored";
+        done(Object.assign(new Error(err.message), { status: 404 }));
+      }).finally(() => pending.delete(controller));
+    };
+  }
+  function cacheTileBlob(key, bytes) {
+    if (_dwTileBlobs.has(key)) return;
+    _dwTileBlobs.set(key, URL.createObjectURL(new Blob([bytes], { type: "image/png" })));
+    _dwTileEvict();
   }
   var _dwTileBlobs = /* @__PURE__ */ new Map();
   var _dwTileInflight = /* @__PURE__ */ new Set();
@@ -1336,6 +1376,8 @@
     }
     // Undo everything `enable` set up. Safe on a half-built session.
     _teardown(map) {
+      this._terrainKey = null;
+      this._terrainLift = null;
       clearTimeout(this._dwReloadTimer);
       this._unwireBasemapTracker(map);
       this._unwireSync(map);
@@ -1376,6 +1418,7 @@
         const root = map.getContainer();
         const div = document.createElement("div");
         div.id = "dw-mb-container";
+        div.addEventListener("wheel", (event) => event.stopPropagation());
         div.style.cssText = "position:absolute;top:0;left:0;width:100%;height:100%;z-index:200;pointer-events:auto;";
         if (root.firstChild) root.insertBefore(div, root.firstChild);
         else root.appendChild(div);
@@ -1526,7 +1569,6 @@
         console.warn("[CustomTiles] 3D map: " + text);
       });
       mbMap.on("style.load", () => {
-        mbMap.setTerrain({ source: "mapbox-dem", exaggeration: 1.5 });
         try {
           mbMap.resize();
         } catch (_) {
@@ -2055,6 +2097,7 @@
         this._reloadHooks.add(lyr);
         const handler = () => {
           if (!this._mbMap) return;
+          if (lyr._dwMbTerrain) return this._syncOverlays(map, this._mbMap);
           this._fullResync(map, this._mbMap, true);
         };
         for (const evt of events) {
@@ -2098,6 +2141,12 @@
         return { ...base, url: lyr._dwMb3DUrl };
       }
       if (lyr._dwMbKey) {
+        if (lyr._dwMbTerrain) return {
+          ...base,
+          url: dwTileSentinel(lyr._dwMbKey),
+          terrain: lyr._dwMbTerrain,
+          key: lyr._dwMbKey
+        };
         const url2 = hasDwMbProtocol() ? `dw://${lyr._dwMbKey}/{z}/{x}/{y}.png` : dwTileSentinel(lyr._dwMbKey);
         return { ...base, url: url2 };
       }
@@ -2150,11 +2199,7 @@
           return;
         }
         _dwTileFailed.delete(cacheKey);
-        const blobUrl = URL.createObjectURL(
-          new Blob([ab], { type: "image/png" })
-        );
-        _dwTileBlobs.set(cacheKey, blobUrl);
-        _dwTileEvict();
+        cacheTileBlob(cacheKey, ab);
         this._dwTilesDirty = true;
         this._scheduleTileReload();
       }).catch(() => {
@@ -2195,6 +2240,7 @@
           if (src.type !== "raster" || !t || t.lastIndexOf(DW_TILE_PREFIX, 0) !== 0) continue;
           const base = t.split("?")[0];
           const s = mb.getSource(id);
+          if (s?._dwPrepared) continue;
           if (s && s.setTiles) {
             try {
               s.setTiles([`${base}?r=${r}`]);
@@ -2228,6 +2274,32 @@
       });
       overlays.sort((a, b) => a.zIndex - b.zIndex);
       return overlays;
+    }
+    // Let the active overlay supply elevations to the same camera, route
+    // and controls. Switching the tint alone must not reload the DEM.
+    _syncTerrain(mb, terrain) {
+      const key = terrain?._dwMbKey || null;
+      const exaggeration = terrain?.exaggeration ?? 1.5;
+      const id = "dw-terrain-dem";
+      if (this._terrainKey === key && this._terrainLift === exaggeration) return;
+      if (this._terrainKey !== key && mb.getTerrain?.()) mb.setTerrain(null);
+      if (this._terrainKey && this._terrainKey !== key && mb.getSource(id)) mb.removeSource(id);
+      if (key && this._terrainKey !== key) {
+        const { minzoom, maxzoom, bounds } = terrain;
+        mb.addSource(id, {
+          type: "raster-dem",
+          tiles: [dwTileSentinel(key)],
+          tileSize: 256,
+          minzoom,
+          maxzoom,
+          bounds,
+          encoding: "mapbox"
+        });
+        prepareTerrainTiles(mb.getSource(id), key);
+      }
+      mb.setTerrain({ source: key ? id : "mapbox-dem", exaggeration });
+      this._terrainKey = key;
+      this._terrainLift = exaggeration;
     }
     // Drop every previously-mirrored overlay, then re-add the
     // currently active ones. Called on layeradd/layerremove so
@@ -2283,7 +2355,9 @@
         }
       };
       const rasters = this._overlayRasters || (this._overlayRasters = /* @__PURE__ */ new Map());
-      const plan = planRasterOverlays(rasters, this._extractOverlayLayers(map), force);
+      const specs = this._extractOverlayLayers(map);
+      this._syncTerrain(mbMap, specs.find((s) => s.terrain?.enabled)?.terrain);
+      const plan = planRasterOverlays(rasters, specs, force);
       for (const { key, entry } of plan.remove) {
         drop([entry.id], [entry.id]);
         rasters.delete(key);
@@ -2303,8 +2377,10 @@
             type: "raster",
             tiles: [spec.url],
             tileSize: 256,
-            maxzoom: spec.maxzoom
+            maxzoom: spec.maxzoom,
+            ...spec.terrain && { minzoom: spec.terrain.minzoom, bounds: spec.terrain.bounds }
           });
+          if (spec.terrain) prepareTerrainTiles(mbMap.getSource(id), spec.key);
           mbMap.addLayer({
             id,
             type: "raster",
@@ -2780,7 +2856,7 @@
         if (!lyr) return false;
         if (lyr instanceof L.TileLayer) return true;
         if (lyr._dwMb3DStyle) return true;
-        if (lyr._dwMbKey) return true;
+        if (lyr._dwMbKey || lyr._dwMbTerrain) return true;
         return false;
       };
       const aliveCheck = (mb) => this._active && this._mbMap === mb && mb.getStyle?.();
@@ -3549,10 +3625,10 @@
     ]);
     const div = 1 / (8 * step);
     for (let y = 0, o = 0; y < size; y++) {
-      for (let x = 0, i = (y + PAD) * n + PAD, vertex2 = y * VERTS; x < size; x++, i++, vertex2++, o += 4) {
+      for (let x = 0, i = (y + PAD) * n + PAD, vertex = y * VERTS; x < size; x++, i++, vertex++, o += 4) {
         const e = h[i];
         if (e !== e) continue;
-        if (marks && marks[vertex2] && !roads?.[vertex2]) {
+        if (marks && marks[vertex] && !roads?.[vertex]) {
           out[o] = TRACK_COLOUR[0];
           out[o + 1] = TRACK_COLOUR[1];
           out[o + 2] = TRACK_COLOUR[2];
@@ -3570,7 +3646,7 @@
         gy *= div;
         let red, green, blue;
         if (slopes) {
-          const s = ((slopes[vertex2] || (slopes[vertex2] = slopeDegrees(gx, gy) + 1)) - 1) * 3;
+          const s = ((slopes[vertex] || (slopes[vertex] = slopeDegrees(gx, gy) + 1)) - 1) * 3;
           red = SLOPE_LUT[s];
           green = SLOPE_LUT[s + 1];
           blue = SLOPE_LUT[s + 2];
@@ -3580,7 +3656,7 @@
           if (relief) light = light + Math.max(0, mz - ex * mx - ey * my) + Math.max(0, nz - ex * nx - ey * ny);
           light = Math.min(1, light * len);
           if (relief) {
-            const t = Math.max(-1, Math.min(1, relief[vertex2] * reliefScale)), s = Math.sqrt(Math.abs(t));
+            const t = Math.max(-1, Math.min(1, relief[vertex] * reliefScale)), s = Math.sqrt(Math.abs(t));
             const tone = 70 + 185 * Math.min(1, light * 1.25);
             red = tone * (t < 0 ? 1 - 0.75 * s : 1);
             green = tone * (1 - (t < 0 ? 0.4 : 0.45) * s);
@@ -3588,7 +3664,7 @@
           } else red = green = blue = 255 * light;
         }
         if (photo) {
-          const j = vertex2 * 4, alpha = mix * photo[j + 3] / 255;
+          const j = vertex * 4, alpha = mix * photo[j + 3] / 255;
           red += (photo[j] - red) * alpha;
           green += (photo[j + 1] - green) * alpha;
           blue += (photo[j + 2] - blue) * alpha;
@@ -3606,186 +3682,6 @@
       }
     }
     return out;
-  }
-
-  // src/lidar/gl.js
-  var vertex = `#version 300 es
-uniform highp sampler2D heights;
-uniform vec2 offset, scale;
-uniform vec4 rotation;
-uniform float stepSize, centre, lift, depth;
-out vec2 uv;
-out float coverage;
-void main() {
-	ivec2 p = ivec2(gl_VertexID % 257, gl_VertexID / 257);
-	float h = texelFetch(heights, p + ivec2(16), 0).r;
-	coverage = isnan(h) ? 0. : 1.;
-	float z = coverage == 0. ? 0. : (h - centre) * lift;
-	vec2 xy = offset + vec2(p) * stepSize;
-	float right = dot(xy, rotation.xy);
-	float forward = dot(xy, vec2(rotation.y, -rotation.x));
-	float up = forward * rotation.z + z * rotation.w;
-	gl_Position = vec4(vec2(right, up) * scale, (forward * rotation.w - z * rotation.z) / depth, 1.);
-	uv = (vec2(p) + 0.5) / 257.;
-}`;
-  var fragment = `#version 300 es
-precision highp float;
-uniform sampler2D colour;
-in vec2 uv;
-in float coverage;
-out vec4 pixel;
-void main() {
-	if (coverage < .999) discard;
-	vec4 tint = texture(colour, uv);
-	if (tint.a < .5) discard;
-	pixel = vec4(tint.rgb,1.);
-}`;
-  function terrainRenderer(canvas) {
-    const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
-    if (!gl) throw new Error("WebGL 2 required");
-    const program = gl.createProgram();
-    for (const [type, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
-      const shader = gl.createShader(type);
-      gl.shaderSource(shader, code);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
-      gl.attachShader(program, shader);
-      gl.deleteShader(shader);
-    }
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
-    gl.useProgram(program);
-    const u = {};
-    for (const key of ["heights", "colour", "rotation", "offset", "scale", "stepSize", "lift", "centre", "depth"]) {
-      u[key] = gl.getUniformLocation(program, key);
-    }
-    gl.uniform1i(u.heights, 0);
-    gl.uniform1i(u.colour, 1);
-    gl.enable(gl.DEPTH_TEST);
-    gl.clearColor(0.82, 0.86, 0.85, 1);
-    const patch = 32;
-    const patchCount = patch * (2 * (patch + 1) + 1);
-    const grids = /* @__PURE__ */ new Map();
-    function grid(stride) {
-      if (!grids.has(stride)) {
-        const ids = [];
-        const size = stride === 1 ? patch : 256;
-        for (let top = 0; top < 256; top += size) for (let left = 0; left < 256; left += size) {
-          for (let y = top; y < top + size; y += stride) {
-            for (let x = left; x <= left + size; x += stride) ids.push(y * 257 + x, (y + stride) * 257 + x);
-            ids.push(4294967295);
-          }
-        }
-        const buffer = gl.createBuffer();
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(ids), gl.STATIC_DRAW);
-        grids.set(stride, { buffer, count: ids.length });
-      }
-      return grids.get(stride);
-    }
-    function bind(unit, texture2) {
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, texture2);
-    }
-    function texture(unit, filter) {
-      const tex = gl.createTexture();
-      bind(unit, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      return tex;
-    }
-    return {
-      upload(tile, rgba) {
-        if (!tile.heightMap) {
-          tile.heightMap = texture(0, gl.NEAREST);
-          const { width, heights } = tile.data;
-          tile.low = Infinity;
-          tile.high = -Infinity;
-          tile.patches = [];
-          for (let top = 0; top < 256; top += patch) for (let left = 0; left < 256; left += patch) {
-            let low = Infinity, high = -Infinity, hasGaps = false;
-            for (let y = top; y <= top + patch; y++) {
-              const start = (16 + y) * width + 16 + left;
-              for (let i = start; i <= start + patch; i++) {
-                const h = heights[i];
-                if (h !== h) hasGaps = true;
-                if (h < low) low = h;
-                if (h > high) high = h;
-              }
-            }
-            tile.low = Math.min(tile.low, low);
-            tile.high = Math.max(tile.high, high);
-            if (hasGaps) tile.hasGaps = true;
-            tile.patches.push({ x: left + patch / 2, y: top + patch / 2, low, high, hasGaps });
-          }
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, width, width, 0, gl.RED, gl.FLOAT, heights);
-          tile.tint = texture(1, gl.LINEAR);
-        }
-        bind(1, tile.tint);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 257, 257, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-      },
-      draw(tiles, { centre, bearing, tilt, span, step, x, y, lift, moving, preview }) {
-        const aspect = canvas.height / canvas.width;
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        gl.uniform4f(u.rotation, Math.cos(bearing), Math.sin(bearing), Math.cos(tilt), Math.sin(tilt));
-        gl.uniform2f(u.scale, 2 / span, 2 / (span * aspect));
-        gl.uniform1f(u.depth, Math.max(span * 6, 16e3));
-        gl.uniform1f(u.centre, centre);
-        gl.uniform1f(u.lift, lift);
-        gl.uniform1f(u.stepSize, step);
-        if (preview) tiles = Array.from(tiles);
-        const coarse = preview && !tiles.some((t) => t.hasGaps);
-        const { buffer, count } = grid(moving ? coarse ? 8 : 4 : 1);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
-        const cos = Math.cos(bearing), sin = Math.sin(bearing);
-        const reach = 128 * step * (Math.abs(cos) + Math.abs(sin));
-        const pitch = Math.cos(tilt), rise = lift * Math.sin(tilt), edge = span * aspect / 2;
-        function visible(midX, midY, radius, { low, high, hasGaps }) {
-          if (low > high) return false;
-          if (hasGaps) {
-            low = Math.min(low, centre);
-            high = Math.max(high, centre);
-          }
-          if (Math.abs(midX * cos + midY * sin) - radius > span / 2) return false;
-          const up = (midX * sin - midY * cos) * pitch, far = radius * pitch;
-          return up + far + (high - centre) * rise >= -edge && up - far + (low - centre) * rise <= edge;
-        }
-        for (const tile of tiles) {
-          if (!tile.tint) continue;
-          const west = (tile.x * 256 - x) * step, north = (tile.y * 256 - y) * step;
-          if (!visible(west + 128 * step, north + 128 * step, reach, tile)) continue;
-          gl.uniform2f(u.offset, west, north);
-          bind(0, tile.heightMap);
-          bind(1, tile.tint);
-          if (moving) {
-            gl.drawElements(gl.TRIANGLE_STRIP, count, gl.UNSIGNED_INT, 0);
-            continue;
-          }
-          let first = -1;
-          for (let i = 0; i <= tile.patches.length; i++) {
-            const p = tile.patches[i];
-            if (p && visible(west + p.x * step, north + p.y * step, reach * patch / 256, p)) {
-              if (first < 0) first = i;
-            } else if (first >= 0) {
-              gl.drawElements(gl.TRIANGLE_STRIP, (i - first) * patchCount, gl.UNSIGNED_INT, first * patchCount * 4);
-              first = -1;
-            }
-          }
-        }
-      },
-      release(tile) {
-        if (tile.heightMap) gl.deleteTexture(tile.heightMap);
-        if (tile.tint) gl.deleteTexture(tile.tint);
-      },
-      destroy() {
-        for (const { buffer } of grids.values()) gl.deleteBuffer(buffer);
-        gl.deleteProgram(program);
-        gl.getExtension("WEBGL_lose_context")?.loseContext();
-      }
-    };
   }
 
   // src/lidar/aerial.js
@@ -4926,349 +4822,85 @@ void main() {
     return pending ? "Loading comparison…" : missing ? "Partial coverage · gaps show terrain only" : "";
   }
 
-  // src/lidar/explorer.js
-  var DETAIL = 17;
-  var clamp = (x, low, high) => Math.max(low, Math.min(x, high));
-  var distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  function openExplorer({ map, source, settings, onClose, onStatus }) {
-    const container = map.getContainer();
-    const canvas = document.createElement("canvas");
-    canvas.className = "dw-lidar-explorer";
-    canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;z-index:1000;touch-action:none;cursor:grab;outline:none";
-    canvas.tabIndex = 0;
-    canvas.setAttribute("aria-label", "LiDAR terrain. Drag to orbit, right-drag or arrow keys to pan, plus or minus to zoom, Escape to return.");
-    const renderer = terrainRenderer(canvas);
-    const camera = map.project(map.getCenter(), DETAIL);
-    const extent = L.bounds(map.project([-9, 137.8], DETAIL), map.project([-29.25, 154], DETAIL));
-    let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
-    let bearing = 0, tilt = Math.PI / 4, centre = null;
-    let raf, idle, moving = false, closed = false, dirty = true;
-    let lastFrame, slowFrames = 0, preview = false, settleDelay = 160;
-    let width, height;
-    let zoom, tiles = /* @__PURE__ */ new Map(), previous = null;
-    const fingers = /* @__PURE__ */ new Map();
-    const scale = (z) => 2 ** (DETAIL - z);
-    const step = () => 4007501668557849e-8 / (256 * 2 ** DETAIL) * Math.cos(map.unproject(camera, DETAIL).lat * Math.PI / 180);
-    const aspect = () => height / width;
-    function dispose(tile) {
-      tile.abort.abort();
+  // src/lidar/mapbox.js
+  var SIZE4 = 256;
+  async function encodePng(rgba) {
+    const canvas = new OffscreenCanvas(SIZE4, SIZE4);
+    canvas.getContext("2d").putImageData(new ImageData(rgba, SIZE4, SIZE4), 0, 0);
+    return (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
+  }
+  function hasGround({ heights, width }) {
+    for (let y = TERRAIN_PAD; y < TERRAIN_PAD + SIZE4; y++) {
+      for (let x = TERRAIN_PAD; x < TERRAIN_PAD + SIZE4; x++) if (Number.isFinite(heights[y * width + x])) return true;
+    }
+    return false;
+  }
+  function fillGaps({ heights, width }) {
+    const filled = heights.slice(), queue = new Int32Array(heights.length);
+    let end = 0;
+    for (let i = 0; i < filled.length; i++) {
+      if (Number.isFinite(filled[i])) queue[end++] = i;
+      else filled[i] = NaN;
+    }
+    if (end === filled.length) return filled;
+    for (let at = 0; at < end; at++) {
+      const i = queue[at], x = i % width;
+      const spread = (j) => {
+        if (filled[j] === filled[j]) return;
+        filled[j] = filled[i];
+        queue[end++] = j;
+      };
+      if (x) spread(i - 1);
+      if (x < width - 1) spread(i + 1);
+      if (i >= width) spread(i - width);
+      if (i < filled.length - width) spread(i + width);
+    }
+    return filled;
+  }
+  async function elevationPng(data) {
+    if (!hasGround(data)) return null;
+    const filled = fillGaps(data), rgba = new Uint8ClampedArray(SIZE4 * SIZE4 * 4);
+    for (let y = 0, o = 0; y < SIZE4; y++) {
+      for (let x = 0; x < SIZE4; x++, o += 4) {
+        const v2 = Math.round((filled[(y + TERRAIN_PAD) * data.width + x + TERRAIN_PAD] + 1e4) * 10);
+        rgba[o] = v2 >> 16;
+        rgba[o + 1] = v2 >> 8 & 255;
+        rgba[o + 2] = v2 & 255;
+        rgba[o + 3] = 255;
+      }
+    }
+    return encodePng(rgba);
+  }
+  function loadComparison(map, source, tile, settings, signal) {
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      const check = () => {
+        if (Object.values(tile.resources).some((item) => item.pending)) return;
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      syncComparison(map, source, tile, settings, check);
+      check();
+    });
+  }
+  async function reliefPng(map, source, { x, y, z }, settings, signal, onStatus) {
+    const tile = { x, y, z }, chosen = { ...settings };
+    try {
+      const data = await source.load(tile, chosen.survey, signal);
+      signal.throwIfAborted();
+      if (hasGround(data)) await loadComparison(map, source, tile, chosen, signal);
+      const text = comparisonStatus([tile]);
+      if (text) onStatus(text, text.includes("failed"));
+      const png = await encodePng(renderTerrain(data, chosen, false, tile.resources));
+      signal.throwIfAborted();
+      return png;
+    } catch (err) {
+      if (!signal.aborted) onStatus("LiDAR tile failed · retry or choose another survey", true);
+      throw err;
+    } finally {
       clearComparison(tile);
-      renderer.release(tile);
     }
-    function discardPrevious() {
-      previous?.tiles.forEach(dispose);
-      previous = null;
-    }
-    function requestDraw() {
-      if (!closed) raf ?? (raf = requestAnimationFrame(draw));
-    }
-    function compare(tile) {
-      syncComparison(map, source, tile, settings, () => {
-        tile.repaint = true;
-        requestDraw();
-      });
-    }
-    function request4(tile) {
-      source.load(tile, settings.survey, tile.abort.signal).then((data) => {
-        if (tile.abort.signal.aborted) return;
-        tile.data = data;
-        tile.empty = !data.heights.some(Number.isFinite);
-        if (!tile.empty) compare(tile);
-        tile.repaint = !tile.empty;
-        requestDraw();
-      }).catch(() => {
-        if (!tile.abort.signal.aborted) {
-          tile.error = true;
-          requestDraw();
-        }
-      });
-    }
-    function refresh() {
-      dirty = false;
-      const cos = Math.abs(Math.cos(bearing)), sin = Math.abs(Math.sin(bearing));
-      const height2 = span * aspect() / Math.cos(tilt);
-      const w = span * cos + height2 * sin, h = span * sin + height2 * cos;
-      const width2 = Math.max(w, h);
-      const ratio = width2 / (256 * scale(zoom));
-      const z = ratio >= 1.45 && ratio <= 3.65 ? zoom : clamp(DETAIL - Math.ceil(Math.log2(width2 / 800)), 12, DETAIL);
-      if (zoom !== z) {
-        if ([...tiles.values()].some((t) => t.tint)) {
-          discardPrevious();
-          previous = { tiles, zoom };
-          for (const t of tiles.values()) if (!t.tint) t.abort.abort();
-        } else tiles.forEach(dispose);
-        zoom = z;
-        tiles = /* @__PURE__ */ new Map();
-      }
-      const size = 256 * scale(z), cx = camera.x / size, cy = camera.y / size;
-      const dx = Math.min(2, w / size / 2 + 0.24), dy = Math.min(2, h / size / 2 + 0.24);
-      const next = /* @__PURE__ */ new Map(), visible = [];
-      for (let y = Math.floor(cy - dy); y <= cy + dy; y++) {
-        for (let x = Math.floor(cx - dx); x <= cx + dx; x++) {
-          const key2 = `${x}/${y}`;
-          const tile = tiles.get(key2) || { x, y, z, abort: new AbortController() };
-          tiles.delete(key2);
-          visible.push(tile);
-        }
-      }
-      tiles.forEach(dispose);
-      const dist = (t) => Math.hypot(t.x + 0.5 - cx, t.y + 0.5 - cy);
-      for (const tile of visible.sort((a, b) => dist(a) - dist(b))) {
-        next.set(`${tile.x}/${tile.y}`, tile);
-        if (!tile.requested) {
-          tile.requested = true;
-          request4(tile);
-        }
-      }
-      tiles = next;
-    }
-    function centreSample(set, level) {
-      const x = camera.x / scale(level), y = camera.y / scale(level);
-      const tile = set.get(`${Math.floor(x / 256)}/${Math.floor(y / 256)}`);
-      if (!tile?.tint) return null;
-      const { heights, width: width2 } = tile.data;
-      const value = heights[(16 + Math.round(y % 256)) * width2 + 16 + Math.round(x % 256)];
-      return Number.isFinite(value) ? value : null;
-    }
-    function motionQuality(time) {
-      if (moving) {
-        const elapsed = time - lastFrame;
-        if (elapsed > 0) settleDelay = clamp(Math.max(elapsed * 3, settleDelay - 10), 90, 160);
-        slowFrames = elapsed > 25 && elapsed < 160 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
-        lastFrame = time;
-        if (slowFrames >= 2) preview = true;
-      } else if (!moving) {
-        lastFrame = void 0;
-        settleDelay = 160;
-        slowFrames = 0;
-        preview = false;
-      }
-      const ratio = preview ? 0.5 : 1;
-      const w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
-      if (canvas.width !== w) canvas.width = w;
-      if (canvas.height !== h) canvas.height = h;
-    }
-    function draw(time) {
-      raf = null;
-      if (closed) return;
-      motionQuality(time);
-      if (dirty) refresh();
-      const start = performance.now();
-      let pending = 0, failed = 0, ready = 0;
-      for (const tile of tiles.values()) {
-        if (tile.repaint && performance.now() - start < (moving ? 5 : 9)) {
-          tile.repaint = false;
-          renderer.upload(tile, renderTerrain(tile.data, settings, true, tile.resources));
-        }
-        if (tile.repaint) requestDraw();
-        if (tile.error) failed++;
-        else if (tile.tint) ready++;
-        else if (!tile.empty) pending++;
-      }
-      if (!pending) discardPrevious();
-      const active = previous ?? { tiles, zoom };
-      const unit = step(), factor = scale(active.zoom);
-      const h = centreSample(active.tiles, active.zoom);
-      if (h != null) centre = h;
-      else if (centre == null) {
-        for (const t of active.tiles.values()) if (t.tint) {
-          centre = t.data.heights.find(Number.isFinite);
-          break;
-        }
-      }
-      renderer.draw(active.tiles.values(), {
-        x: camera.x / factor,
-        y: camera.y / factor,
-        step: unit * factor,
-        span: span * unit,
-        bearing,
-        tilt,
-        centre: centre ?? 0,
-        lift: settings.exaggeration,
-        // A queued repaint guarantees a later frame at full resolution.
-        moving: moving || raf != null,
-        preview
-      });
-      const metres = Math.round(span * unit);
-      const info = `${metres >= 1e3 ? (metres / 1e3).toFixed(1) + " km" : metres + " m"} across · ${Math.round((bearing * 180 / Math.PI % 360 + 360) % 360)}°`;
-      const state = pending ? `Loading ${pending} tiles` : failed ? `${failed} failed · R to retry` : !ready ? "No heights for this area" : settings.tracks && zoom < DETAIL ? "Zoom in for benches" : h == null ? "No centre height" : `Centre ${h.toFixed(1)} m`;
-      const extra = comparisonStatus(tiles.values());
-      onStatus(`${info} · ${extra || state}`, !!failed || extra.includes("failed"));
-    }
-    function retry() {
-      for (const t of tiles.values()) {
-        if (t.error) {
-          t.error = false;
-          request4(t);
-        } else if (t.resources && Object.values(t.resources).some((r) => r.failed)) {
-          clearComparison(t);
-          compare(t);
-          t.repaint = true;
-        }
-      }
-      requestDraw();
-    }
-    function changed(cameraChanged = true) {
-      dirty || (dirty = cameraChanged);
-      moving = true;
-      clearTimeout(idle);
-      idle = setTimeout(() => {
-        moving = false;
-        requestDraw();
-      }, settleDelay);
-      requestDraw();
-    }
-    function pan(dx, dy) {
-      const metresPerScreenPixel = span / canvas.clientWidth;
-      const x = dx * metresPerScreenPixel, y = dy * metresPerScreenPixel / Math.cos(tilt);
-      camera.x = clamp(camera.x - x * Math.cos(bearing) + y * Math.sin(bearing), extent.min.x, extent.max.x);
-      camera.y = clamp(camera.y - x * Math.sin(bearing) - y * Math.cos(bearing), extent.min.y, extent.max.y);
-    }
-    function magnify(ratio) {
-      span = clamp(span * ratio, 40, 16384);
-    }
-    function resize() {
-      const ratio = Math.min(2, window.devicePixelRatio || 1);
-      width = Math.max(1, Math.round(canvas.clientWidth * ratio));
-      height = Math.max(1, Math.round(canvas.clientHeight * ratio));
-      dirty = true;
-      requestDraw();
-    }
-    function key(event) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      if (event.target !== canvas) return;
-      switch (event.key) {
-        case "ArrowUp":
-          pan(0, 50);
-          break;
-        case "ArrowDown":
-          pan(0, -50);
-          break;
-        case "ArrowLeft":
-          pan(50, 0);
-          break;
-        case "ArrowRight":
-          pan(-50, 0);
-          break;
-        case "+":
-        case "=":
-          magnify(0.75);
-          break;
-        case "-":
-          magnify(1.33);
-          break;
-        case "n":
-        case "N":
-          bearing = 0;
-          break;
-        case "r":
-        case "R":
-          retry();
-          break;
-        default:
-          return;
-      }
-      event.preventDefault();
-      changed();
-    }
-    canvas.onpointerdown = (e) => {
-      canvas.focus({ preventScroll: true });
-      canvas.setPointerCapture(e.pointerId);
-      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      canvas.style.cursor = "grabbing";
-    };
-    canvas.onpointermove = (e) => {
-      const old = fingers.get(e.pointerId);
-      if (!old) return;
-      const next = { x: e.clientX, y: e.clientY };
-      const dx = next.x - old.x, dy = next.y - old.y;
-      fingers.set(e.pointerId, next);
-      if (fingers.size === 2) {
-        const other = [...fingers.values()].find((p) => p !== next);
-        pan(dx / 2, dy / 2);
-        magnify(Math.max(1, distance(old, other)) / Math.max(1, distance(next, other)));
-      } else if (e.buttons & 6 || e.shiftKey) pan(dx, dy);
-      else {
-        bearing -= dx * 7e-3;
-        tilt = clamp(tilt + dy * 5e-3, 0, 1.12);
-      }
-      changed();
-    };
-    canvas.onlostpointercapture = canvas.onpointercancel = canvas.onpointerup = (e) => {
-      fingers.delete(e.pointerId);
-      if (!fingers.size) canvas.style.cursor = "grab";
-    };
-    canvas.onwheel = (e) => {
-      e.preventDefault();
-      magnify(Math.exp(clamp(e.deltaY * (e.deltaMode ? 0.04 : 15e-4), -1, 1)));
-      changed();
-    };
-    canvas.oncontextmenu = (e) => e.preventDefault();
-    for (const type of [
-      "click",
-      "dblclick",
-      "mousedown",
-      "pointerdown",
-      "pointermove",
-      "touchstart",
-      "touchmove",
-      "touchend",
-      "contextmenu",
-      "wheel",
-      "keydown"
-    ]) canvas.addEventListener(type, (e) => e.stopPropagation());
-    canvas.onwebglcontextlost = () => {
-      if (!closed) onClose();
-    };
-    document.addEventListener("keydown", key, true);
-    container.appendChild(canvas);
-    canvas.focus({ preventScroll: true });
-    map.on("resize", resize);
-    resize();
-    return {
-      retry,
-      getCenter: () => map.unproject(camera, DETAIL),
-      update(next) {
-        if (next.survey !== settings.survey) {
-          discardPrevious();
-          tiles.forEach(dispose);
-          tiles.clear();
-          centre = null;
-          dirty = true;
-        } else {
-          settings = next;
-          discardPrevious();
-          for (const tile of tiles.values()) if (tile.data && !tile.empty) {
-            compare(tile);
-            tile.repaint = true;
-          }
-        }
-        settings = next;
-        changed(false);
-      },
-      destroy(recentre = true) {
-        if (closed) return;
-        closed = true;
-        cancelAnimationFrame(raf);
-        clearTimeout(idle);
-        document.removeEventListener("keydown", key, true);
-        map.off("resize", resize);
-        tiles.forEach(dispose);
-        discardPrevious();
-        renderer.destroy();
-        canvas.remove();
-        if (recentre && map._loaded) map.setView(
-          map.unproject(camera, DETAIL),
-          clamp(Math.round(DETAIL + Math.log2(440 / span)), 12, 20),
-          { animate: false }
-        );
-      }
-    };
   }
 
   // src/lidar/panel.js
@@ -5292,8 +4924,6 @@ void main() {
 			#fold,#close { background:none;border:0;padding:0 }
 			#fold { flex:1;text-align:left;font-weight:700 }
 			#close { font-size:20px;color:#555;width:26px }
-			#view { background:var(--accent,#337ab7);border-color:rgba(0,0,0,.15);color:white }
-			#view:hover { filter:brightness(.9) }
 			#body { padding:2px 10px 8px;overflow:auto;overscroll-behavior:contain;min-height:0 }
 			label,.row { margin:7px 0 }
 			.row label { margin:0 }
@@ -5320,7 +4950,6 @@ void main() {
 		<section aria-label="Queensland LiDAR">
 			<header>
 				<button id="fold" aria-expanded="true" aria-controls="body">▾ QLD LiDAR</button>
-				<button id="view">3D terrain</button>
 				<button id="close" aria-label="Remove LiDAR layer" title="Remove LiDAR layer">×</button>
 			</header>
 			<div id="body">
@@ -5350,7 +4979,6 @@ void main() {
 				<label><input id="tracks" type="checkbox">Lost Tracks · possible benches</label>
 				<label id="roadRow" hidden><input id="hideRoads" type="checkbox">Hide near mapped QLD roads</label>
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
-				<small id="hint" hidden>Drag to rotate and tilt · right-drag or two fingers to pan · scroll or pinch to zoom · Esc to exit</small>
 				<button id="retry" hidden>Retry missing tiles</button>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
 					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
@@ -5389,7 +5017,6 @@ void main() {
       el("fold").textContent = `${folded ? "▸" : "▾"} QLD LiDAR`;
       el("fold").setAttribute("aria-expanded", String(!folded));
     };
-    el("view").onclick = actions.toggle3d;
     el("close").onclick = actions.remove;
     el("find").onclick = actions.listSurveys;
     el("findPhotos").onclick = actions.listPhotos;
@@ -5469,15 +5096,6 @@ void main() {
         if (el("notice").textContent !== text) el("notice").textContent = text;
         el("retry").hidden = !failed;
       },
-      block(hidden) {
-        el("view").disabled = hidden;
-      },
-      set3d(active) {
-        el("view").textContent = active ? "Back to 2D" : "3D terrain";
-        el("opacity").parentNode.hidden = active;
-        el("hint").hidden = !active;
-        el("retry").hidden = true;
-      },
       searching(busy) {
         el("find").disabled = busy;
         el("find").textContent = busy ? "Finding…" : "Years here";
@@ -5516,23 +5134,28 @@ void main() {
         sheetVersion: 0
       };
       const source = createTerrainSource();
-      const bounds = L.latLngBounds([-29.25, 137.8], [-9, 154]);
+      const terrain = { bounds: [137.8, -29.25, 154, -9], minzoom: 12, maxzoom: 17 };
+      const [west, south, east, north] = terrain.bounds;
+      const bounds = L.latLngBounds([south, west], [north, east]);
       const tiles = /* @__PURE__ */ new Map();
-      let explorer, panel, lookup, photoLookup, observer, paintFrame, map;
+      let panel, lookup, photoLookup, observer, paintFrame, map, reload;
+      let warning = "";
+      const in3d = () => map?.getContainer().classList.contains("dw-3d-active");
       const pending = /* @__PURE__ */ new Set();
       function status() {
-        if (!map || explorer) return;
+        if (!map) return;
         const waiting = [...tiles.values()].filter((t) => !t.data && !t.error).length;
         const failed = [...tiles.values()].some((t) => t.error);
         const visible = [...tiles.values()].filter((t) => t.covered);
         let text = "";
-        if (blocked()) text = "Return to the flat map to explore LiDAR.";
+        if (map.getContainer().classList.contains("dw-vex-perspective-active")) text = "Return to the flat map to explore LiDAR.";
         else if (!bounds.intersects(map.getBounds())) text = "Outside Queensland coverage.";
-        else if (map.getZoom() < 12) text = "Zoom in to level 12 to load terrain.";
+        else if (map.getZoom() < terrain.minzoom) text = `Zoom in to level ${terrain.minzoom} to load terrain.`;
+        else if (in3d() && warning) return panel.status(warning, warning.includes("failed"));
         else if (waiting) text = `Loading terrain · ${waiting} tiles left`;
         else if (failed) text = "Some tiles failed. Retry or choose another survey.";
         else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
-        else if (settings.tracks && map.getZoom() < 17) text = "Zoom in to level 17 for possible benches.";
+        else if (settings.tracks && map.getZoom() < terrain.maxzoom) text = `Zoom in to level ${terrain.maxzoom} for possible benches.`;
         else if (visible.length) text = `Grid spacing ≈ ${visible[0].data.step.toFixed(1)} m`;
         const extra = comparisonStatus(tiles.values());
         panel.status(extra || text, failed || extra.includes("failed"));
@@ -5595,8 +5218,8 @@ void main() {
       const grid = new Grid({
         bounds,
         noWrap: true,
-        minZoom: 12,
-        maxNativeZoom: 17,
+        minZoom: terrain.minzoom,
+        maxNativeZoom: terrain.maxzoom,
         updateWhenIdle: true,
         updateWhenZooming: false,
         keepBuffer: 1,
@@ -5605,59 +5228,65 @@ void main() {
       });
       grid.on("tileunload", (e) => forget(e.tile));
       grid.on("loading load", status);
-      function blocked() {
-        const classes = map.getContainer().classList;
-        return classes.contains("dw-3d-active") || classes.contains("dw-vex-perspective-active");
+      function moved() {
+        const enabled = bounds.contains(map.getCenter()) && map.getZoom() >= terrain.minzoom;
+        if (terrain.enabled !== enabled) {
+          terrain.enabled = enabled;
+          if (in3d()) layer.fire("terrainchange");
+        }
+        status();
       }
       function sync() {
         if (!map) return;
-        const hidden = blocked();
-        if (hidden && explorer) return close3d();
+        const hidden = in3d() || map.getContainer().classList.contains("dw-vex-perspective-active");
         map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
-        map.getContainer().classList.toggle("dw-lidar-3d", !!explorer);
-        panel.block(hidden);
-        if (hidden || explorer) grid.remove();
+        if (hidden) grid.remove();
         else if (!map.hasLayer(grid)) grid.addTo(map);
         status();
       }
-      function close3d() {
-        const old = explorer;
-        explorer = null;
-        old?.destroy(!blocked());
-        panel.set3d(false);
-        sync();
+      function report(text) {
+        if (!in3d() || warning.includes("failed")) return;
+        warning = text;
+        status();
       }
-      function toggle3d() {
-        if (explorer) return close3d();
-        if (blocked()) return;
-        if (!bounds.contains(map.getCenter())) return panel.status("Centre the map in Queensland first.");
-        grid.remove();
-        try {
-          panel.set3d(true);
-          explorer = openExplorer({
-            map,
-            source,
-            settings: { ...settings },
-            onClose: close3d,
-            onStatus: (text, failed) => panel?.status(text, failed)
-          });
-          sync();
-        } catch (err) {
-          close3d();
-          panel.status(`3D unavailable: ${err.message}`);
+      function refresh(key) {
+        const current = { ...settings };
+        terrain.exaggeration = current.exaggeration;
+        layer.options.opacity = current.opacity / 100;
+        if (key !== "opacity") {
+          warning = "";
+          dwUnregisterMbLayer(layer);
+          dwRegisterMbLayer(layer, (z, x, y, signal) => reliefPng(map, source, { z, x, y }, current, signal, report));
         }
+        if (!terrain._dwMbKey || key === "survey" || key === "retry") {
+          dwUnregisterMbLayer(terrain);
+          dwRegisterMbLayer(terrain, async (z, x, y, signal) => {
+            try {
+              const png = await elevationPng(await source.load({ z, x, y }, current.survey, signal));
+              if (!png && !signal.aborted) report("Partial coverage · some heights unavailable");
+              return png;
+            } catch (err) {
+              if (!signal.aborted) report("Terrain tile failed · retry or choose another survey");
+              throw err;
+            }
+          });
+        }
+        if (in3d()) layer.fire("terrainchange");
       }
       function change(key, value) {
         settings[key] = value;
         if (key === "comparison") sync();
         if (key === "opacity") grid.setOpacity(value / 100);
-        else if (explorer) explorer.update({ ...settings });
         else if (key === "survey") {
           if (map.hasLayer(grid)) grid.redraw();
         } else for (const [canvas, tile] of tiles) if (tile.data) {
           syncComparison(map, source, tile, settings, () => enqueue(canvas));
           enqueue(canvas);
         }
+        if (key !== "opacity") clearTimeout(reload);
+        if (in3d() && ["blend", "azimuth", "altitude", "exaggeration"].includes(key))
+          reload = setTimeout(() => refresh(key), 100);
+        else refresh(key);
         status();
       }
       function sheetChanged() {
@@ -5668,7 +5297,7 @@ void main() {
         photoLookup?.abort();
         photoLookup = new AbortController();
         const { signal } = photoLookup;
-        const centre = explorer?.getCenter() ?? map.getCenter();
+        const centre = map.getCenter();
         panel.photoBusy(true);
         try {
           const found = await aerialsAt(centre.lat, centre.lng, signal);
@@ -5683,7 +5312,7 @@ void main() {
         lookup?.abort();
         lookup = new AbortController();
         const { signal } = lookup;
-        const centre = explorer?.getCenter() ?? map.getCenter();
+        const centre = map.getCenter();
         panel.searching(true);
         try {
           const found = await surveysAt(centre.lat, centre.lng, signal);
@@ -5695,6 +5324,9 @@ void main() {
         }
       }
       const Layer = L.Layer.extend({
+        options: { pane: grid.options.pane, maxNativeZoom: terrain.maxzoom },
+        _dwMbTerrain: terrain,
+        _dwMb3DReloadOn: ["terrainchange"],
         onAdd(m) {
           map = m;
           if (!m.getPane("dwLidarPane")) {
@@ -5705,29 +5337,31 @@ void main() {
           m.getContainer().classList.add("dw-lidar-open");
           panel = makePanel(map, settings, {
             change,
-            toggle3d,
             listSurveys,
             listPhotos,
-            retry: () => explorer ? explorer.retry() : grid.redraw(),
+            retry: () => in3d() ? refresh("retry") : grid.redraw(),
             remove: () => this.remove()
           });
           map.on("dw:sheetchange", sheetChanged);
+          refresh("survey");
           sheetChanged();
           observer = new MutationObserver(sync);
           observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
-          map.on("moveend", status);
+          map.on("moveend", moved);
+          moved();
           sync();
         },
         onRemove(m) {
           observer.disconnect();
-          m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet", "dw-lidar-3d");
-          m.off("moveend", status);
+          m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
+          m.off("moveend", moved);
           m.off("dw:sheetchange", sheetChanged);
           lookup?.abort();
           photoLookup?.abort();
           map = null;
-          explorer?.destroy(false);
-          explorer = null;
+          clearTimeout(reload);
+          dwUnregisterMbLayer(layer);
+          dwUnregisterMbLayer(terrain);
           grid.remove();
           for (const canvas of tiles.keys()) forget(canvas);
           cancelAnimationFrame(paintFrame);
@@ -5737,7 +5371,8 @@ void main() {
           source.clear();
         }
       });
-      return new Layer();
+      const layer = new Layer();
+      return layer;
     }
   };
 
@@ -8459,8 +8094,8 @@ void main() {
             if (this._insideCurrent(p) || this._neighbourCovers(p)) continue;
             const key = Math.floor(3 * p[0] / frame.w) + "," + Math.floor(3 * p[1] / frame.h);
             if (this._lookups.has(key)) continue;
-            const distance2 = (p[0] - cx) ** 2 + (p[1] - cy) ** 2;
-            if (!best || distance2 < best.distance) best = { key, p, distance: distance2 };
+            const distance = (p[0] - cx) ** 2 + (p[1] - cy) ** 2;
+            if (!best || distance < best.distance) best = { key, p, distance };
           }
         }
         if (!best) return;
@@ -20773,7 +20408,7 @@ void main() {
         ".dw-histmap-ctl .dw-histmap-msg.dw-histmap-msg--ok { color: #15803d; }",
         ".dw-lidar-sheet .dw-histmap-warp { visibility:hidden; }",
         ".dw-lidar-open .dw-histmap-ctl { left:12px;right:auto; }",
-        ".dw-lidar-3d .dw-histmap-ctl { display:none; }",
+        ".dw-3d-active.dw-lidar-open .dw-histmap-ctl { display:none; }",
         ".dw-popup-ident-mining .dw-mine-hd { font-weight: 700; margin-bottom: 3px; }",
         ".dw-popup-ident-mining .dw-mine-row { margin: 4px 0; padding-top: 4px; border-top: 1px solid rgba(0,0,0,.12); }",
         ".dw-popup-ident-mining .dw-mine-list { max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }",
