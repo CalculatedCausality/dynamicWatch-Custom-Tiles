@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.39.1
+// @version      7.39.2
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -543,8 +543,8 @@
     }
     return s;
   }
-  function hoverStackHtml(slots) {
-    return [...slots].filter((s) => s._html).sort((a, b) => a.order - b.order || a.id - b.id).map((s) => `<div class="dw-hover-part${s.className ? " " + s.className : ""}">${s._html}</div>`).join(`<div class="dw-hover-sep"></div>`);
+  function hoverStackHtml(slots2) {
+    return [...slots2].filter((s) => s._html).sort((a, b) => a.order - b.order || a.id - b.id).map((s) => `<div class="dw-hover-part${s.className ? " " + s.className : ""}">${s._html}</div>`).join(`<div class="dw-hover-sep"></div>`);
   }
   function render(map) {
     const s = stackFor(map);
@@ -3384,43 +3384,47 @@
   }
   function findBenches(h, n, step) {
     if (!(step >= TRACK_STEP.min && step <= TRACK_STEP.max)) return new Uint8Array(n * n);
-    return detect(h, n, step, TRACK_LIMITS, ANGLES, planeGradient);
+    return detect(h, n, step, TRACK_LIMITS, ANGLES);
   }
   function detectorScript() {
-    return `const detect = ${detect}, gradient = ${planeGradient};
+    return `${[planeGradient, heightAt, isBed, detect].join("\n")}
 		const limits = ${JSON.stringify(TRACK_LIMITS)}, angles = ${JSON.stringify(ANGLES)};
 		self.onmessage = ({data}) => {
-			const mask = detect(data.h, data.n, data.step, limits, angles, gradient);
+			const mask = ${detect.name}(data.h, data.n, data.step, limits, angles);
 			self.postMessage(mask, [mask.buffer]);
 		};`;
   }
-  function detect(h, n, step, L2, angles, gradient) {
-    const out = new Uint8Array(n * n);
-    const r = Math.min(Math.round(7 / step), 12);
-    const { gx, gy } = gradient(h, n, r);
-    const at = (x, y) => {
-      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * n + x0;
-      return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + n] * (1 - fx) + h[i + n + 1] * fx) * fy;
-    };
-    const bed = new Uint8Array(n * n);
+  function heightAt(h, n, x, y) {
+    const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * n + x0;
+    return (h[i] * (1 - fx) + h[i + 1] * fx) * (1 - fy) + (h[i + n] * (1 - fx) + h[i + n + 1] * fx) * fy;
+  }
+  function isBed(h, n, x, y, gx, gy, step, L2) {
+    const slope = Math.hypot(gx, gy) / step;
+    if (!(slope >= L2.minSlope && slope <= L2.maxSlope)) return false;
+    const dx = -gx / (slope * step), dy = -gy / (slope * step);
     const halfBed = 0.95;
     const inner = halfBed / step, near = 1.8 / step, far = 4.5 / step;
+    const across = (heightAt(h, n, x - dx * inner, y - dy * inner) - heightAt(h, n, x + dx * inner, y + dy * inner)) / (2 * halfBed);
+    if (Math.abs(across) > slope * L2.maxBedRatio) return false;
     const bank = (far - near) * step;
+    const up = (heightAt(h, n, x - dx * far, y - dy * far) - heightAt(h, n, x - dx * near, y - dy * near)) / bank;
+    const down = (heightAt(h, n, x + dx * near, y + dy * near) - heightAt(h, n, x + dx * far, y + dy * far)) / bank;
+    const side = Math.min(up, down);
+    if (!(Math.abs(across) <= side * L2.maxBedRatio && side - Math.abs(across) >= L2.minBreak)) return false;
+    const outer = Math.min(11 / step, 14);
+    if (x < outer || y < outer || x + outer >= n - 1 || y + outer >= n - 1) return false;
+    const background = (heightAt(h, n, x - dx * outer, y - dy * outer) - heightAt(h, n, x + dx * outer, y + dy * outer)) / (2 * outer * step);
+    return (up + down) / 2 > background + 0.07;
+  }
+  function detect(h, n, step, L2, angles) {
+    const out = new Uint8Array(n * n);
+    const r = Math.min(Math.round(7 / step), 12);
+    const { gx, gy } = planeGradient(h, n, r);
+    const bed = new Uint8Array(n * n);
     for (let y = r; y < n - r; y++) {
       for (let x = r; x < n - r; x++) {
         const i = y * n + x;
-        const slope = Math.hypot(gx[i], gy[i]) / step;
-        if (!(slope >= L2.minSlope && slope <= L2.maxSlope)) continue;
-        const dx = -gx[i] / (slope * step), dy = -gy[i] / (slope * step);
-        const across = (at(x - dx * inner, y - dy * inner) - at(x + dx * inner, y + dy * inner)) / (2 * halfBed);
-        if (Math.abs(across) > slope * L2.maxBedRatio) continue;
-        const up = (at(x - dx * far, y - dy * far) - at(x - dx * near, y - dy * near)) / bank;
-        const down = (at(x + dx * near, y + dy * near) - at(x + dx * far, y + dy * far)) / bank;
-        const side = Math.min(up, down);
-        const outer = Math.min(11 / step, 14);
-        if (x < outer || y < outer || x + outer >= n - 1 || y + outer >= n - 1) continue;
-        const background = (at(x - dx * outer, y - dy * outer) - at(x + dx * outer, y + dy * outer)) / (2 * outer * step);
-        if ((up + down) / 2 > background + 0.07 && Math.abs(across) <= side * L2.maxBedRatio && side - Math.abs(across) >= L2.minBreak) bed[i] = 1;
+        if (isBed(h, n, x, y, gx[i], gy[i], step, L2)) bed[i] = 1;
       }
     }
     const steps = Math.max(3, Math.round(L2.lineHalf / step));
@@ -3450,7 +3454,7 @@
           if (hit < seen * L2.lineShare || seen < steps || left < 2 && right < 2) continue;
           const ax = x - tx * reach, ay = y - ty * reach, bx = x + tx * reach, by = y + ty * reach;
           if (Math.min(ax, ay, bx, by) < 0 || Math.max(ax, ay, bx, by) >= n - 1) continue;
-          const a = at(ax, ay), b = at(bx, by);
+          const a = heightAt(h, n, ax, ay), b = heightAt(h, n, bx, by);
           if (!Number.isFinite(a + b)) continue;
           if (Math.abs(b - a) > L2.maxGrade * 2 * reach * step) continue;
           if ((a + b) / 2 - h[i] > L2.maxDish) continue;
@@ -3578,26 +3582,26 @@
     return any ? out : null;
   }
   var grounds = /* @__PURE__ */ new WeakMap();
-  var worker;
-  var idle;
+  var slots = Array.from({ length: globalThis.navigator?.hardwareConcurrency >= 4 ? 2 : 1 }, () => ({}));
+  var waiting = [];
   var unavailable = false;
-  var queue = Promise.resolve();
-  function stopWorker() {
-    worker?.terminate();
-    worker = null;
+  function stopWorker(slot) {
+    slot.worker?.terminate();
+    slot.worker = null;
   }
-  async function analyse(ground, n, step) {
-    clearTimeout(idle);
+  async function analyse(slot, ground, n, step) {
+    clearTimeout(slot.idle);
     let timeout;
     try {
-      if (!worker) {
+      if (!slot.worker) {
         const url = URL.createObjectURL(new Blob([detectorScript()], { type: "text/javascript" }));
         try {
-          worker = new Worker(url, { name: "Lost Tracks" });
+          slot.worker = new Worker(url, { name: "Lost Tracks" });
         } finally {
           URL.revokeObjectURL(url);
         }
       }
+      const { worker } = slot;
       const mask = await new Promise((resolve, reject) => {
         timeout = setTimeout(reject, 1e4);
         worker.onmessage = (e) => resolve(e.data);
@@ -3605,13 +3609,24 @@
         worker.postMessage({ h: ground.h, n, step });
       });
       ground.marks = benchMarks(mask, n);
-      idle = setTimeout(stopWorker, 15e3);
+      slot.idle = setTimeout(stopWorker, 15e3, slot);
     } catch {
-      stopWorker();
+      stopWorker(slot);
       unavailable = true;
     } finally {
       clearTimeout(timeout);
     }
+  }
+  async function drain(slot) {
+    slot.busy = true;
+    while (waiting.length) {
+      const { ground, width, step, signals, resolve } = waiting.shift();
+      if (!unavailable && signals.some((s) => !s.aborted) && ground.marks === void 0)
+        await analyse(slot, ground, width, step);
+      ground.job = null;
+      resolve();
+    }
+    slot.busy = false;
   }
   function showTracks(settings, resources) {
     return settings.tracks && (!settings.hideRoads || resources?.roads?.data);
@@ -3620,12 +3635,20 @@
     if (unavailable || signal.aborted || step < TRACK_STEP.min || step > TRACK_STEP.max) return;
     const ground = groundOf(heights, width, step);
     if (ground.marks !== void 0) return;
-    const job = queue.then(() => {
-      if (!unavailable && !signal.aborted && ground.marks === void 0)
-        return analyse(ground, width, step);
+    if (ground.job) {
+      ground.job.signals.push(signal);
+      return ground.job.promise;
+    }
+    const job = ground.job = { ground, width, step, signals: [signal] };
+    job.promise = new Promise((resolve) => {
+      job.resolve = resolve;
     });
-    queue = job;
-    return job;
+    waiting.push(job);
+    queueMicrotask(() => {
+      const slot = slots.find((s) => !s.busy);
+      if (slot && waiting.length) drain(slot);
+    });
+    return job.promise;
   }
   function groundOf(heights, n, step) {
     let ground = grounds.get(heights);
@@ -4893,7 +4916,7 @@
   var SIZE4 = 256;
   async function encodePng(rgba) {
     const canvas = new OffscreenCanvas(SIZE4, SIZE4);
-    canvas.getContext("2d").putImageData(new ImageData(rgba, SIZE4, SIZE4), 0, 0);
+    canvas.getContext("2d", { willReadFrequently: true }).putImageData(new ImageData(rgba, SIZE4, SIZE4), 0, 0);
     return (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
   }
   function hasGround({ heights, width }) {
@@ -4904,19 +4927,19 @@
   }
   function fillGaps({ heights, width }) {
     if (!heights.includes(NaN)) return heights;
-    const filled = heights.slice(), queue2 = new Int32Array(heights.length);
+    const filled = heights.slice(), queue = new Int32Array(heights.length);
     let end = 0;
     for (let i = 0; i < filled.length; i++) {
-      if (Number.isFinite(filled[i])) queue2[end++] = i;
+      if (Number.isFinite(filled[i])) queue[end++] = i;
       else filled[i] = NaN;
     }
     if (end === filled.length) return filled;
     for (let at = 0; at < end; at++) {
-      const i = queue2[at], x = i % width;
+      const i = queue[at], x = i % width;
       const spread = (j) => {
         if (filled[j] === filled[j]) return;
         filled[j] = filled[i];
-        queue2[end++] = j;
+        queue[end++] = j;
       };
       if (x) spread(i - 1);
       if (x < width - 1) spread(i + 1);
@@ -5216,7 +5239,7 @@
       const pending = /* @__PURE__ */ new Set();
       function status() {
         if (!map) return;
-        const waiting = [...tiles.values()].filter((t) => !t.data && !t.error).length;
+        const waiting2 = [...tiles.values()].filter((t) => !t.data && !t.error).length;
         const failed = [...tiles.values()].some((t) => t.error);
         const visible = [...tiles.values()].filter((t) => t.covered);
         let text = "";
@@ -5224,7 +5247,7 @@
         else if (!bounds.intersects(map.getBounds())) text = "Outside Queensland coverage.";
         else if (map.getZoom() < terrain.minzoom) text = `Zoom in to level ${terrain.minzoom} to load terrain.`;
         else if (in3d() && warning) return panel.status(warning, warning.includes("failed"));
-        else if (waiting) text = `Loading terrain · ${waiting} tiles left`;
+        else if (waiting2) text = `Loading terrain · ${waiting2} tiles left`;
         else if (failed) text = "Some tiles failed. Retry or choose another survey.";
         else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
         else if (settings.tracks && map.getZoom() < terrain.maxzoom) text = `Zoom in to level ${terrain.maxzoom} for possible benches.`;
@@ -8304,14 +8327,14 @@
             sourceIndex: entry.sourceIndex,
             points: entry.points.map(() => null)
           }));
-          const flat = [], slots = [];
+          const flat = [], slots2 = [];
           plan.paths.forEach((entry, pathIdx) => entry.points.forEach((point, pointIdx) => {
             const cacheKey = point[0] + "," + point[1];
             const hit = cache.get(cacheKey);
             if (hit) projected[pathIdx].points[pointIdx] = hit;
             else {
               flat.push(point);
-              slots.push([pathIdx, pointIdx, cacheKey]);
+              slots2.push([pathIdx, pointIdx, cacheKey]);
             }
           }));
           const draw = () => {
@@ -8335,7 +8358,7 @@
             if (Array.isArray(pixels) && pixels.length === flat.length) {
               pixels.forEach((pixel, i) => {
                 if (!pixel || !Number.isFinite(pixel[0]) || !Number.isFinite(pixel[1])) return;
-                const [pathIdx, pointIdx, cacheKey] = slots[i];
+                const [pathIdx, pointIdx, cacheKey] = slots2[i];
                 projected[pathIdx].points[pointIdx] = pixel;
                 cache.set(cacheKey, pixel);
                 if (cache.size > 4096) cache.delete(cache.keys().next().value);
@@ -8518,8 +8541,8 @@
       _pump() {
         const max = L.Browser && L.Browser.mobile ? 4 : 8;
         if (this._neighbours.size) {
-          const waiting = this._queue.filter((tile) => tile && !tile.removed && !tile.loaded && !tile.loading);
-          this._queue = [...new Set(waiting.filter((tile) => !tile.owner).concat(waiting.filter((tile) => tile.owner)))];
+          const waiting2 = this._queue.filter((tile) => tile && !tile.removed && !tile.loaded && !tile.loading);
+          this._queue = [...new Set(waiting2.filter((tile) => !tile.owner).concat(waiting2.filter((tile) => tile.owner)))];
         }
         while (this._inflight < max && this._queue.length) {
           const tile = this._queue.shift();
@@ -17055,11 +17078,11 @@
       _lookup.push(cb);
       return;
     }
-    const waiting = _lookup = [cb];
+    const waiting2 = _lookup = [cb];
     const done = (tok, reason) => {
       _lookup = null;
       if (tok) storeToken(tok);
-      for (const fn of waiting) fn(tok, reason);
+      for (const fn of waiting2) fn(tok, reason);
     };
     gmGet(CFG.ALLTRAILS_PAGE, { anonymous: false, timeout: 25e3 }, (err, r) => {
       if (err || !r) {

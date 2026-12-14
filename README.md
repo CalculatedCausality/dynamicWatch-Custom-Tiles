@@ -379,6 +379,12 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.39.2
+
+- Lost Tracks can analyse two different tiles at once when the browser reports at least four logical processors. Both map views share the results and skip queued tiles that have left the view.
+- Reduce startup work when Lost Tracks checks the first few tiles for hillside benches.
+- Prepare LiDAR tiles for the standard 3D map without sending the pixels to the graphics card just to read them back for PNG encoding.
+
 ### Release notes — 7.39.1
 
 - Skip redundant flat-map updates while rotating in 3D. Reuse LiDAR downloads when tiles briefly leave the view, and avoid copying complete height tiles.
