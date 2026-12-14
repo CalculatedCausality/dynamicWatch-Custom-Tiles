@@ -314,6 +314,17 @@ try {
 	assert.equal(first.colours, 1);
 	assert.equal(first.opacity, 1);
 	assert.deepEqual(first.order, ["background", "raster", "line", "sky"]); // route above LiDAR
+	assert.equal(await page.evaluate(() => {
+		const mb = mode3d._mbMap;
+		let moves = 0;
+		const count = () => moves++;
+		m.on("move", count);
+		mb.events.fire("movestart");
+		for (let i = 0; i < 12; i++) mb.events.fire("move");
+		mb.events.fire("moveend");
+		m.off("move", count);
+		return moves;
+	}), 0, "rotation alone must not move the flat map");
 	// An unrelated sync must leave both LiDAR sources and the terrain alone.
 	assert.deepEqual(await page.evaluate(() => {
 		mode3d._syncOverlaysImpl(m, mode3d._mbMap);

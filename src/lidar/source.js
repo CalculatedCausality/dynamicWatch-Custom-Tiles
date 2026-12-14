@@ -27,6 +27,7 @@ const abortError = () => {
 // One queue for every terrain request, however many sources exist.
 let _active = 0;
 const _waiting = [];
+const activeTiles = new WeakSet();
 function pump() {
 	while (_active < CONCURRENCY && _waiting.length) _waiting.shift()();
 }
@@ -38,6 +39,7 @@ function request(query, path, json, signal) {
 		const settle = (fn, value) => {
 			if (settled) return;
 			settled = true;
+			activeTiles.delete(signal);
 			signal.removeEventListener("abort", onAbort);
 			if (running) _active--;
 			fn(value);
@@ -51,6 +53,7 @@ function request(query, path, json, signal) {
 		};
 		const start = () => {
 			running = true;
+			if (path === "/exportImage") activeTiles.add(signal);
 			_active++;
 			try {
 				handle = gmGet(SERVICE + path + "?" + new URLSearchParams(query), {
@@ -96,11 +99,15 @@ function share(jobs, key, run, signal) {
 		const controller = new AbortController();
 		job = { waiters: 0, controller };
 		jobs.set(key, job);
-		const forget = () => { if (jobs.get(key) === job) jobs.delete(key); };
+		const forget = () => {
+			clearTimeout(job.cancel);
+			if (jobs.get(key) === job) jobs.delete(key);
+		};
 		controller.signal.addEventListener("abort", forget);
 		job.promise = run(controller.signal);
 		job.promise.then(forget, forget);
 	}
+	clearTimeout(job.cancel);
 	job.waiters++;
 	return new Promise((resolve, reject) => {
 		let done = false;
@@ -113,7 +120,13 @@ function share(jobs, key, run, signal) {
 			if (done) return;
 			leave();
 			reject(abortError());
-			if (!job.waiters) job.controller.abort();
+			if (job.waiters) return;
+			// During rotation an edge tile can leave and re-enter the view
+			// within a few frames. Reuse its download, but never start a
+			// queued request after its last consumer has gone.
+			if (activeTiles.has(job.controller.signal))
+				job.cancel = setTimeout(() => job.controller.abort(), 300);
+			else job.controller.abort();
 		};
 		if (signal) signal.addEventListener("abort", onAbort);
 		job.promise.then(

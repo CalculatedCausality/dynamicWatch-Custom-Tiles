@@ -379,6 +379,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.39.1
+
+- Skip redundant flat-map updates while rotating in 3D. Reuse LiDAR downloads when tiles briefly leave the view, and avoid copying complete height tiles.
+
 ### Release notes — 7.39.0
 
 - Use the planner’s standard 3D button for QLD LiDAR. Terrain, route lines and overlays now share the same map, camera and gestures.

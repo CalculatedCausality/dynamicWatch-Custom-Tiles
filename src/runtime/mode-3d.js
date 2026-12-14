@@ -1903,11 +1903,15 @@ export class Mode3DController {
 				// declare tileSize: 256 while Mapbox defaults to 512.
 				// Without the +1, the mirrored basemap renders at
 				// half the user's expected scale.
-				this._syncingView = true;
-				try {
-					map.setView([c.lat, c.lng], Math.round(z + 1),
-						{ animate: false });
-				} finally { this._syncingView = false; }
+				// Bearing and pitch alone don't move the flat map. setView
+				// would still fire Leaflet move events and update hidden layers.
+				const zoom = Math.round(z + 1);
+				if (map.getZoom() !== zoom || !map.getCenter().equals([c.lat, c.lng])) {
+					this._syncingView = true;
+					try {
+						map.setView([c.lat, c.lng], zoom, { animate: false });
+					} finally { this._syncingView = false; }
+				}
 				// Skip the per-frame marker sync while the pane is
 				// hidden — it's invisible, no point projecting.
 				if (!this._isMoving) {

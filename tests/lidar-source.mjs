@@ -57,6 +57,34 @@ test("shared requests detach independently; clear cancels queued and active work
 	assert.equal(aborted, 4);
 });
 
+test("a returning edge tile reuses an active download; abandoned work still stops", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const source = createTerrainSource(), requests = [];
+	let aborted = 0;
+	globalThis.GM_xmlhttpRequest = req => {
+		requests.push(req);
+		return { abort() { aborted++; } };
+	};
+	const leave = async () => {
+		const ctrl = new AbortController();
+		const result = source.load(tile, "latest", ctrl.signal);
+		ctrl.abort();
+		await assert.rejects(result, { name: "AbortError" });
+	};
+	await leave();
+	t.mock.timers.tick(100);
+	const reused = source.load(tile);
+	t.mock.timers.tick(400);
+	assert.equal(aborted, 0);
+	assert.equal(requests.length, 1);
+	requests[0].onload({ status: 200, response: terrainTiff(requests[0].url) });
+	await reused;
+	source.clear();
+	await leave();
+	t.mock.timers.tick(400);
+	assert.equal(aborted, 1);
+});
+
 test("bad heights are retried; least recently used tiles expire", async () => {
 	const source = createTerrainSource();
 	let calls = 0;

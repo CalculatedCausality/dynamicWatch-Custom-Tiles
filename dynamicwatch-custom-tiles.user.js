@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.39.0
+// @version      7.39.1
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -2767,15 +2767,14 @@
           const c = this._mbMap.getCenter();
           const z = this._mbMap.getZoom();
           if (!isFinite(c.lat) || !isFinite(c.lng) || !isFinite(z)) return;
-          this._syncingView = true;
-          try {
-            map.setView(
-              [c.lat, c.lng],
-              Math.round(z + 1),
-              { animate: false }
-            );
-          } finally {
-            this._syncingView = false;
+          const zoom = Math.round(z + 1);
+          if (map.getZoom() !== zoom || !map.getCenter().equals([c.lat, c.lng])) {
+            this._syncingView = true;
+            try {
+              map.setView([c.lat, c.lng], zoom, { animate: false });
+            } finally {
+              this._syncingView = false;
+            }
           }
           if (!this._isMoving) {
             this._syncMarkersToMapbox(map, this._mbMap);
@@ -3101,6 +3100,7 @@
   };
   var _active = 0;
   var _waiting = [];
+  var activeTiles = /* @__PURE__ */ new WeakSet();
   function pump() {
     while (_active < CONCURRENCY && _waiting.length) _waiting.shift()();
   }
@@ -3110,6 +3110,7 @@
       const settle = (fn, value) => {
         if (settled) return;
         settled = true;
+        activeTiles.delete(signal);
         signal.removeEventListener("abort", onAbort);
         if (running) _active--;
         fn(value);
@@ -3123,6 +3124,7 @@
       };
       const start = () => {
         running = true;
+        if (path === "/exportImage") activeTiles.add(signal);
         _active++;
         try {
           handle = gmGet(SERVICE + path + "?" + new URLSearchParams(query), {
@@ -3172,12 +3174,14 @@
       job = { waiters: 0, controller };
       jobs.set(key, job);
       const forget = () => {
+        clearTimeout(job.cancel);
         if (jobs.get(key) === job) jobs.delete(key);
       };
       controller.signal.addEventListener("abort", forget);
       job.promise = run(controller.signal);
       job.promise.then(forget, forget);
     }
+    clearTimeout(job.cancel);
     job.waiters++;
     return new Promise((resolve, reject) => {
       let done = false;
@@ -3190,7 +3194,10 @@
         if (done) return;
         leave();
         reject(abortError());
-        if (!job.waiters) job.controller.abort();
+        if (job.waiters) return;
+        if (activeTiles.has(job.controller.signal))
+          job.cancel = setTimeout(() => job.controller.abort(), 300);
+        else job.controller.abort();
       };
       if (signal) signal.addEventListener("abort", onAbort);
       job.promise.then(
@@ -4837,6 +4844,7 @@
     return false;
   }
   function fillGaps({ heights, width }) {
+    if (!heights.includes(NaN)) return heights;
     const filled = heights.slice(), queue = new Int32Array(heights.length);
     let end = 0;
     for (let i = 0; i < filled.length; i++) {

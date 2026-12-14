@@ -22,6 +22,8 @@ function hasGround({ heights, width }) {
 // A copy with every gap taking the height of the nearest ground, in grid
 // steps. The margin takes part so that neighbouring tiles fill alike.
 function fillGaps({ heights, width }) {
+	// Complete tiles need neither a working copy nor a flood-fill queue.
+	if (!heights.includes(NaN)) return heights;
 	const filled = heights.slice(), queue = new Int32Array(heights.length);
 	let end = 0;
 	for (let i = 0; i < filled.length; i++) {
