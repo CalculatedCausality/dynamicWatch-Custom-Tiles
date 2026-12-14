@@ -239,12 +239,15 @@ try {
 	await page.mouse.wheel(0, 300);
 	await page.waitForFunction(zoom => !window._dwMb.isMoving() && window._dwMb.getZoom() < zoom - 0.2,
 		start.zoom, { timeout: 30000 });
-	await checkTerrain("dw-terrain-dem", 3, "after pan and zoom");
+	const moved = await checkTerrain("dw-terrain-dem", 3, "after pan and zoom");
 
 	// Mapbox's global heights are coarser, so only a gross mismatch is a fault.
 	await press("close");
 	assert.equal(await panel.count(), 0);
 	const last = await checkTerrain("mapbox-dem", 40, "LiDAR off");
+	assert.ok(Math.abs(last.zoom - moved.zoom) < 0.01, "Switching terrain changed the camera zoom");
+	assert.ok(Math.abs(last.lat - moved.lat) < 0.00001 && Math.abs(last.lng - moved.lng) < 0.00001,
+		"Switching terrain moved the camera");
 	assert.ok(mapboxTiles > 0, "No Mapbox terrain tiles loaded");
 
 	await toggle3d();

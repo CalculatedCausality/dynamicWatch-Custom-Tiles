@@ -1545,7 +1545,6 @@
         pitch: 60,
         // Tilt for the actual 3D effect
         bearing: 0,
-        antialias: true,
         attributionControl: false,
         // Mapbox owns gestures while 3D is on: drag pans, scroll
         // zooms, right-drag (or ctrl+drag) rotates/pitches.
@@ -2282,7 +2281,8 @@
       const exaggeration = terrain?.exaggeration ?? 1.5;
       const id = "dw-terrain-dem";
       if (this._terrainKey === key && this._terrainLift === exaggeration) return;
-      if (this._terrainKey !== key && mb.getTerrain?.()) mb.setTerrain(null);
+      const camera = this._terrainKey !== key && mb.getTerrain?.() ? { center: mb.getCenter(), zoom: mb.getZoom() } : null;
+      if (camera) mb.setTerrain(null);
       if (this._terrainKey && this._terrainKey !== key && mb.getSource(id)) mb.removeSource(id);
       if (key && this._terrainKey !== key) {
         const { minzoom, maxzoom, bounds } = terrain;
@@ -2300,6 +2300,7 @@
       mb.setTerrain({ source: key ? id : "mapbox-dem", exaggeration });
       this._terrainKey = key;
       this._terrainLift = exaggeration;
+      if (camera && Math.abs(mb.getZoom() - camera.zoom) > 1e-3) mb.jumpTo(camera);
     }
     // Drop every previously-mirrored overlay, then re-add the
     // currently active ones. Called on layeradd/layerremove so

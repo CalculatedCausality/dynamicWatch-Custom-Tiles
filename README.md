@@ -382,6 +382,7 @@ bash tests/run.sh --ci   # plain text output
 ### Release notes — 7.39.0
 
 - Use the planner’s standard 3D button for QLD LiDAR. Terrain, route lines and overlays now share the same map, camera and gestures.
+- Use Mapbox’s default smoothing for faster 3D drawing and keep wheel zoom from also moving the hidden flat map.
 
 ### Release notes — 7.38.4
 

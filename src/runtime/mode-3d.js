@@ -457,7 +457,6 @@ export class Mode3DController {
 			zoom: Math.max(0, z - 1),  // Mapbox zoom is offset 1 below Leaflet
 			pitch: 60,                  // Tilt for the actual 3D effect
 			bearing: 0,
-			antialias: true,
 			attributionControl: false,
 			// Mapbox owns gestures while 3D is on: drag pans, scroll
 			// zooms, right-drag (or ctrl+drag) rotates/pitches.
@@ -1315,9 +1314,11 @@ export class Mode3DController {
 		const exaggeration = terrain?.exaggeration ?? 1.5;
 		const id = "dw-terrain-dem";
 		if (this._terrainKey === key && this._terrainLift === exaggeration) return;
+		const camera = this._terrainKey !== key && mb.getTerrain?.()
+			? { center: mb.getCenter(), zoom: mb.getZoom() } : null;
 		// A direct source change transitions from the previous DEM. Detach
 		// first so Mapbox never references a source we just removed.
-		if (this._terrainKey !== key && mb.getTerrain?.()) mb.setTerrain(null);
+		if (camera) mb.setTerrain(null);
 		if (this._terrainKey && this._terrainKey !== key && mb.getSource(id)) mb.removeSource(id);
 		if (key && this._terrainKey !== key) {
 			const { minzoom, maxzoom, bounds } = terrain;
@@ -1328,6 +1329,7 @@ export class Mode3DController {
 		mb.setTerrain({ source: key ? id : "mapbox-dem", exaggeration });
 		this._terrainKey = key;
 		this._terrainLift = exaggeration;
+		if (camera && Math.abs(mb.getZoom() - camera.zoom) > 0.001) mb.jumpTo(camera);
 	}
 
 	// Drop every previously-mirrored overlay, then re-add the
