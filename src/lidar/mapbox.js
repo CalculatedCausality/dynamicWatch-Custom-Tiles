@@ -7,7 +7,8 @@ const SIZE = 256;
 
 async function encodePng(rgba) {
 	const canvas = new OffscreenCanvas(SIZE, SIZE);
-	canvas.getContext("2d").putImageData(new ImageData(rgba, SIZE, SIZE), 0, 0);
+	// Written once and read straight back: keep the pixels off the GPU.
+	canvas.getContext("2d", { willReadFrequently: true }).putImageData(new ImageData(rgba, SIZE, SIZE), 0, 0);
 	return (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
 }
 
