@@ -52,7 +52,8 @@ test("culling changes no pixel, joins stay shut and gaps stay open while draggin
 				for (let i = 0; i < pixels.length; i += 4) n += pixels[i] === 209 && pixels[i + 1] === 219 && pixels[i + 2] === 217;
 				return n;
 			};
-			const join = [false, true].map(moving => bare(shot({ tilt: 0, bearing: 0.6, x: 0, y: 0, span: 120, moving })));
+			const modes = [{}, { moving: true }, { moving: true, preview: true }];
+			const join = modes.map(mode => bare(shot({ tilt: 0, bearing: 0.6, x: 0, y: 0, span: 120, ...mode })));
 			const holed = { x: 0, y: 0, data: { heights: new Float32Array(288 * 288).fill(300), width: 288 } };
 			const rgba = new Uint8Array(257 * 257 * 4).fill(100);
 			for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
@@ -62,13 +63,14 @@ test("culling changes no pixel, joins stay shut and gaps stay open while draggin
 				rgba[(y * 257 + x) * 4 + 3] = 0;
 			}
 			renderer.upload(holed, rgba);
-			const gap = [false, true].map(moving => bare(shot({ tilt: 0, span: 120, moving }, [holed])) / 4);
+			const gap = modes.map(mode => bare(shot({ tilt: 0, span: 120, ...mode }, [holed])) / 4);
 			renderer.destroy();
 			return { views, join, gap };
 		}, "data:text/javascript," + encodeURIComponent(code));
 		for (const view of views) assert.ok(view.same, `tile wrongly skipped: ${JSON.stringify(view)}`);
 		assert.ok(views.some(v => v.drawn < 25), "nothing skipped");
-		assert.deepEqual(join, [0, 0]);
+		assert.deepEqual(join, [0, 0, 0]);
+		assert.equal(gap[2], gap[1], "slow frames must not widen terrain gaps");
 		const [settled, moving] = gap; // in samples: two pixels each way per sample
 		assert.ok(settled >= 400 && settled <= 530, `settled gap ${settled}`);
 		assert.ok(moving >= settled - 1 && moving <= 30 * 30, `gap while dragging ${moving}`);

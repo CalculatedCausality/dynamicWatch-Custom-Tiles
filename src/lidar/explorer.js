@@ -21,12 +21,14 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
 	let bearing = 0, tilt = Math.PI / 4, centre = null;
 	let raf, idle, moving = false, closed = false, dirty = true;
+	let lastFrame, slowFrames = 0, preview = false;
+	let width, height;
 	let zoom, tiles = new Map(), previous = null;
 	const fingers = new Map();
 	const scale = z => 2 ** (DETAIL - z);
 	const step = () => 40075016.68557849 / (256 * 2 ** DETAIL) *
 		Math.cos(map.unproject(camera, DETAIL).lat * Math.PI / 180);
-	const aspect = () => canvas.height / canvas.width;
+	const aspect = () => height / width;
 	function dispose(tile) {
 		tile.abort.abort();
 		clearComparison(tile);
@@ -112,9 +114,28 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 		const value = heights[(16 + Math.round(y % 256)) * width + 16 + Math.round(x % 256)];
 		return Number.isFinite(value) ? value : null;
 	}
-	function draw() {
+	// Only trade resolution for speed during sustained slow gestures. Keep
+	// CSS pixels, camera coordinates and tile selection at the original size.
+	function motionQuality(time) {
+		if (moving && !preview) {
+			const elapsed = time - lastFrame;
+			slowFrames = elapsed > 25 && elapsed < 160 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+			lastFrame = time;
+			if (slowFrames >= 2) preview = true;
+		} else if (!moving) {
+			lastFrame = undefined;
+			slowFrames = 0;
+			preview = false;
+		}
+		const ratio = preview ? 0.5 : 1;
+		const w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
+		if (canvas.width !== w) canvas.width = w;
+		if (canvas.height !== h) canvas.height = h;
+	}
+	function draw(time) {
 		raf = null;
 		if (closed) return;
+		motionQuality(time);
 		if (dirty) refresh();
 		const start = performance.now();
 		let pending = 0, failed = 0, ready = 0;
@@ -143,7 +164,7 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 			x: camera.x / factor, y: camera.y / factor, step: unit * factor,
 			span: span * unit, bearing, tilt, centre: centre ?? 0, lift: settings.exaggeration,
 			// A queued repaint guarantees a later frame at full resolution.
-			moving: moving || raf != null,
+			moving: moving || raf != null, preview,
 		});
 		const metres = Math.round(span * unit);
 		const info = `${metres >= 1000 ? (metres / 1000).toFixed(1) + " km" : metres + " m"} across` +
@@ -181,8 +202,8 @@ export function openExplorer({ map, source, settings, onClose, onStatus }) {
 	function magnify(ratio) { span = clamp(span * ratio, 40, 16384); }
 	function resize() {
 		const ratio = Math.min(2, window.devicePixelRatio || 1);
-		canvas.width = Math.max(1, Math.round(canvas.clientWidth * ratio));
-		canvas.height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+		width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+		height = Math.max(1, Math.round(canvas.clientHeight * ratio));
 		dirty = true;
 		requestDraw();
 	}

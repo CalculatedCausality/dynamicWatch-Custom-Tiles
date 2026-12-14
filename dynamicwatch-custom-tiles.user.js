@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.38.2
+// @version      7.38.3
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -3699,6 +3699,7 @@ void main() {
           tile.low = Infinity;
           tile.high = -Infinity;
           for (const h of heights) {
+            if (h !== h) tile.hasGaps = true;
             if (h < tile.low) tile.low = h;
             if (h > tile.high) tile.high = h;
           }
@@ -3708,7 +3709,7 @@ void main() {
         bind(1, tile.tint);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 257, 257, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
       },
-      draw(tiles, { centre, bearing, tilt, span, step, x, y, lift, moving }) {
+      draw(tiles, { centre, bearing, tilt, span, step, x, y, lift, moving, preview }) {
         const aspect = canvas.height / canvas.width;
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -3718,7 +3719,9 @@ void main() {
         gl.uniform1f(u.centre, centre);
         gl.uniform1f(u.lift, lift);
         gl.uniform1f(u.stepSize, step);
-        const { buffer, count } = grid(moving ? 4 : 1);
+        if (preview) tiles = Array.from(tiles);
+        const coarse = preview && !tiles.some((t) => t.hasGaps);
+        const { buffer, count } = grid(moving ? coarse ? 8 : 4 : 1);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
         const cos = Math.cos(bearing), sin = Math.sin(bearing);
         const reach = 128 * step * (Math.abs(cos) + Math.abs(sin));
@@ -4903,11 +4906,13 @@ void main() {
     let span = clamp(440 * 2 ** (DETAIL - map.getZoom()), 80, 16384);
     let bearing = 0, tilt = Math.PI / 4, centre = null;
     let raf, idle, moving = false, closed = false, dirty = true;
+    let lastFrame, slowFrames = 0, preview = false;
+    let width, height;
     let zoom, tiles = /* @__PURE__ */ new Map(), previous = null;
     const fingers = /* @__PURE__ */ new Map();
     const scale = (z) => 2 ** (DETAIL - z);
     const step = () => 4007501668557849e-8 / (256 * 2 ** DETAIL) * Math.cos(map.unproject(camera, DETAIL).lat * Math.PI / 180);
-    const aspect = () => canvas.height / canvas.width;
+    const aspect = () => height / width;
     function dispose(tile) {
       tile.abort.abort();
       clearComparison(tile);
@@ -4944,11 +4949,11 @@ void main() {
     function refresh() {
       dirty = false;
       const cos = Math.abs(Math.cos(bearing)), sin = Math.abs(Math.sin(bearing));
-      const height = span * aspect() / Math.cos(tilt);
-      const w = span * cos + height * sin, h = span * sin + height * cos;
-      const width = Math.max(w, h);
-      const ratio = width / (256 * scale(zoom));
-      const z = ratio >= 1.45 && ratio <= 3.65 ? zoom : clamp(DETAIL - Math.ceil(Math.log2(width / 800)), 12, DETAIL);
+      const height2 = span * aspect() / Math.cos(tilt);
+      const w = span * cos + height2 * sin, h = span * sin + height2 * cos;
+      const width2 = Math.max(w, h);
+      const ratio = width2 / (256 * scale(zoom));
+      const z = ratio >= 1.45 && ratio <= 3.65 ? zoom : clamp(DETAIL - Math.ceil(Math.log2(width2 / 800)), 12, DETAIL);
       if (zoom !== z) {
         if ([...tiles.values()].some((t) => t.tint)) {
           discardPrevious();
@@ -4984,13 +4989,30 @@ void main() {
       const x = camera.x / scale(level), y = camera.y / scale(level);
       const tile = set.get(`${Math.floor(x / 256)}/${Math.floor(y / 256)}`);
       if (!tile?.tint) return null;
-      const { heights, width } = tile.data;
-      const value = heights[(16 + Math.round(y % 256)) * width + 16 + Math.round(x % 256)];
+      const { heights, width: width2 } = tile.data;
+      const value = heights[(16 + Math.round(y % 256)) * width2 + 16 + Math.round(x % 256)];
       return Number.isFinite(value) ? value : null;
     }
-    function draw() {
+    function motionQuality(time) {
+      if (moving && !preview) {
+        const elapsed = time - lastFrame;
+        slowFrames = elapsed > 25 && elapsed < 160 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+        lastFrame = time;
+        if (slowFrames >= 2) preview = true;
+      } else if (!moving) {
+        lastFrame = void 0;
+        slowFrames = 0;
+        preview = false;
+      }
+      const ratio = preview ? 0.5 : 1;
+      const w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+    }
+    function draw(time) {
       raf = null;
       if (closed) return;
+      motionQuality(time);
       if (dirty) refresh();
       const start = performance.now();
       let pending = 0, failed = 0, ready = 0;
@@ -5025,7 +5047,8 @@ void main() {
         centre: centre ?? 0,
         lift: settings.exaggeration,
         // A queued repaint guarantees a later frame at full resolution.
-        moving: moving || raf != null
+        moving: moving || raf != null,
+        preview
       });
       const metres = Math.round(span * unit);
       const info = `${metres >= 1e3 ? (metres / 1e3).toFixed(1) + " km" : metres + " m"} across · ${Math.round((bearing * 180 / Math.PI % 360 + 360) % 360)}°`;
@@ -5067,8 +5090,8 @@ void main() {
     }
     function resize() {
       const ratio = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.max(1, Math.round(canvas.clientWidth * ratio));
-      canvas.height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+      height = Math.max(1, Math.round(canvas.clientHeight * ratio));
       dirty = true;
       requestDraw();
     }

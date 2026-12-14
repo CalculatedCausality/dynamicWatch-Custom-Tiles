@@ -92,6 +92,7 @@ export function terrainRenderer(canvas) {
 				tile.low = Infinity;
 				tile.high = -Infinity;
 				for (const h of heights) { // NaN fails both comparisons
+					if (h !== h) tile.hasGaps = true;
 					if (h < tile.low) tile.low = h;
 					if (h > tile.high) tile.high = h;
 				}
@@ -101,7 +102,7 @@ export function terrainRenderer(canvas) {
 			bind(1, tile.tint);
 			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 257, 257, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
 		},
-		draw(tiles, { centre, bearing, tilt, span, step, x, y, lift, moving }) {
+		draw(tiles, { centre, bearing, tilt, span, step, x, y, lift, moving, preview }) {
 			const aspect = canvas.height / canvas.width;
 			gl.viewport(0, 0, canvas.width, canvas.height);
 			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -111,7 +112,11 @@ export function terrainRenderer(canvas) {
 			gl.uniform1f(u.centre, centre);
 			gl.uniform1f(u.lift, lift);
 			gl.uniform1f(u.stepSize, step);
-			const { buffer, count } = grid(moving ? 4 : 1); // one spacing for every tile, so joins stay shut
+			// Keep every tile on the same grid. Don't widen missing-ground
+			// boundaries on the faster preview mesh.
+			if (preview) tiles = Array.from(tiles);
+			const coarse = preview && !tiles.some(t => t.hasGaps);
+			const { buffer, count } = grid(moving ? (coarse ? 8 : 4) : 1);
 			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
 			const cos = Math.cos(bearing), sin = Math.sin(bearing);
 			const reach = 128 * step * (Math.abs(cos) + Math.abs(sin));
