@@ -108,8 +108,9 @@ test("local relief tints banks warm and hollows blue, and ignores the hillside",
 });
 
 test("missing heights are transparent and do not spread or leave dark rims", () => {
-	const t = tile(x => 100 + 0.2 * x, 1, 0);
-	const whole = renderTerrain(t);
+	const solid = tile(x => 100 + 0.2 * x, 1, 0);
+	const whole = renderTerrain(solid);
+	const t = { ...solid, heights: solid.heights.slice() }; // drawn heights must not change
 	for (let y = 60; y < 80; y++) for (let x = 60; x < 80; x++) t.heights[y * N + x] = NaN;
 	for (const mode of ["shade", "relief", "slope"]) {
 		const px = renderTerrain(t, { mode, tracks: true });
@@ -191,6 +192,35 @@ test("no candidates are drawn where the resolution cannot support them", () => {
 	assert.equal(marked(renderTerrain(tile(bench(22, 4, wavy)), {})), 0, "off unless asked for");
 });
 
+test("redrawing kept ground matches a first drawing exactly", () => {
+	const ground = bench(22, 4, wavy);
+	const photo = { data: Uint8ClampedArray.from({ length: 257 * 257 * 4 }, (_, i) => i * 37 % 256) };
+	const roads = { data: Uint8Array.from({ length: 257 * 257 }, (_, i) => i % 257 < 90 ? 1 : 0) };
+	const draws = [];
+	for (const mode of ["shade", "relief", "slope"]) for (const mesh of [false, true]) draws.push(
+		[{ mode, azimuth: 20, altitude: 60 }, mesh, {}],
+		[{ mode, tracks: true, exaggeration: 3 }, mesh, {}],
+		[{ mode, tracks: true, hideRoads: true, blend: 30 }, mesh, { photo, roads }],
+		[{ mode, tracks: true, hideRoads: true }, mesh, { roads: { failed: true } }],
+		[{ mode, blend: 80 }, mesh, { reference: { data: tile(ground, 1.06, 0.3) } }],
+	);
+	for (const step of [0.27, 0.53, 1.06, 8.5]) for (const gaps of [false, true]) {
+		const t = tile(ground, step);
+		if (gaps) for (let i = 0; i < N * N; i++) if (hash(i % N >> 3, i / N >> 3) > 0.9) t.heights[i] = NaN;
+		for (const draw of [...draws, ...draws]) {
+			const fresh = renderTerrain({ ...t, heights: t.heights.slice() }, ...draw);
+			const kept = renderTerrain(t, ...draw);
+			assert.ok(Buffer.from(kept.buffer).equals(Buffer.from(fresh.buffer)), JSON.stringify({ step, gaps, draw: draw[0] }));
+			kept.fill(7); // the caller owns what it is given
+		}
+	}
+	// The same heights at another spacing are different ground.
+	const t = tile(ground, 1.06);
+	renderTerrain(t, { mode: "slope", tracks: true });
+	assert.deepEqual(renderTerrain({ ...t, step: 0.53 }, { mode: "slope", tracks: true }),
+		renderTerrain({ ...t, heights: t.heights.slice(), step: 0.53 }, { mode: "slope", tracks: true }));
+});
+
 test("bad input is refused and source heights are untouched", () => {
 	assert.throws(() => renderTerrain({ heights: new Float32Array(4), width: 2, step: 1 }), RangeError);
 	assert.throws(() => renderTerrain({ heights: new Float32Array(N * N), width: N, step: 0 }), RangeError);
@@ -202,11 +232,16 @@ test("bad input is refused and source heights are untouched", () => {
 
 test("timing", () => {
 	const t = tile(bench(25, 4, wavy));
-	for (const s of [{}, { mode: "relief" }, { mode: "slope" }, { tracks: true }]) {
+	for (const s of [{}, { mode: "relief" }, { mode: "slope" }, { tracks: true }]) for (const redraw of [false, true]) {
 		const ms = [];
-		for (let i = 0; i < 12; i++) { const a = performance.now(); renderTerrain(t, s); ms.push(performance.now() - a); }
+		for (let i = 0; i < 12; i++) {
+			const ground = redraw ? t : { ...t, heights: t.heights.slice() };
+			const a = performance.now();
+			renderTerrain(ground, s);
+			ms.push(performance.now() - a);
+		}
 		ms.sort((a, b) => a - b);
-		console.log(`  ${JSON.stringify(s)}: median ${ms[6].toFixed(1)} ms`);
+		console.log(`  ${JSON.stringify(s)} ${redraw ? "redraw" : "first"}: median ${ms[6].toFixed(1)} ms`);
 		assert.ok(ms[0] < 400); // generous: shared machine
 	}
 });
