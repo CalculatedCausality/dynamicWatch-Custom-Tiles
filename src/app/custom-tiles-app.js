@@ -1,6 +1,7 @@
 import { CFG, DW_LAYER_GROUPS, DW_OVERLAY_GROUPS } from "../config.js";
 import { arcgisIdentify, makeHoverIdentify } from "../layers/hover-identify.js";
 import { Mode3DButton, Mode3DController } from "../runtime/mode-3d.js";
+import { LidarProvider } from "../lidar/layer.js";
 import { LayerManagerUI } from "../ui/layer-manager-ui.js";
 import {
 	AppleMapsLayerProvider,
@@ -338,6 +339,7 @@ export class CustomTilesApp {
 			addOverlay(CFG.LAYER_SCC_APPS,   new SccApplicationsLayerProvider());
 			addOverlay(CFG.LAYER_QPWS,       new QpwsLayerProvider());
 			addOverlay(CFG.LAYER_RELIEF,     new QldReliefLayerProvider());
+			addOverlay(CFG.LAYER_LIDAR, new LidarProvider());
 			addOverlay(CFG.LAYER_NATIONAL_PARKS,
 				new NationalParksLayerProvider());
 			addOverlay(CFG.LAYER_MINE_SHAFTS, new MineShaftsLayerProvider());

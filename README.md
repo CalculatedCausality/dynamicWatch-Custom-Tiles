@@ -58,6 +58,7 @@ Overlays toggle on top of whichever base layer is active. They're grouped by wha
 | **SCC Applications** | Sunshine Coast Council development/building/plumbing applications as colour-coded markers; an on-map submenu picks current vs decided sets; popups carry the full record, property history, documents, and a deep link into Development.i |
 | **QPWS Estate** | Protected areas, walking tracks, great walks, MTB/horse/trail-bike trails; hover for name + type |
 | **QLD Relief** | Hillshade overlay at ~45% opacity for terrain context |
+| **QLD LiDAR** | Stream Queensland ground heights as you move. Adjustable shading, survey years, 3D terrain and experimental Lost Tracks. |
 
 **Infrastructure**
 
@@ -248,6 +249,16 @@ On dynamic.watch pages, open your userscript manager's menu (the Tampermonkey ic
 
 ---
 
+### Explore Queensland terrain
+
+Turn on **Property → QLD LiDAR** and zoom to level 12 or closer. The **Service mosaic** may use coarser elevation data outside LiDAR coverage. **Years here** checks the centre of the current view. Pick a survey to keep that survey as you pan; gaps outside it stay blank. Check again after moving, or switch back to the mosaic.
+
+Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity in 2D to compare with the underlying map. **3D terrain** opens a separate WebGL 2 view: drag to rotate and tilt, right-drag or Shift-drag to pan, scroll to zoom. On touchscreens use two fingers to pan and pinch. Press **N** for north, **R** to retry failed tiles, or **Esc** to return to the new location in 2D.
+
+At zoom 17 or closer, **Lost Tracks** highlights possible hillside benches in magenta. It looks for a strip of flatter ground between steeper banks, independent of your route. Natural ledges and modern earthworks can match. Narrow paths, flat terrain and sparse ground returns under trees can hide tracks. Grid spacing is not measurement accuracy. Check other survey years, historical maps and imagery before interpreting a mark. A mark establishes neither a historical track nor a right of access.
+
+Derived from the State of Queensland DEM Time Series (CC BY-NC, non-commercial use, no warranty). See the layer panel for attribution and terms.
+
 ## Manual install (if the one-click link above doesn't work)
 
 If Tampermonkey doesn't pop the install dialog for some reason — for example, because the GitHub raw URL hits a download instead of an `installable` redirect:
@@ -270,6 +281,7 @@ Quick-reference table — what you need to log in to for each layer to render.
 | QLD Roads / Labels | No | Same QLD bearer token | Auto-injected with QLD bases |
 | QLD Topo | No | None | Public open WMTS |
 | QLD Relief | No | None | Public QLD basemap tile cache |
+| QLD LiDAR | No | None | Public Queensland DEM Time Series, floating-point GeoTIFF |
 | Australia Cadastre | No | None | Per-state public ArcGIS services + national Geoscape fallback (WA/ACT/NT) |
 | QPWS Estate / National Parks | No | None | Public ArcGIS MapServer |
 | Historic Mines | No | None | GSQ MiningResources public ArcGIS MapServer (same host as cadastre) |
@@ -356,6 +368,13 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-raster-security.mjs`** — verifies public QLD Topo raster tiles in 2D and 3D under normal Chromium CORS and site-isolation rules.
 - **`e2e/verify-route-pois.mjs`** — presses the POI button on a saved route and checks route-ordered pins, category filtering, popups, adding a POI as a waypoint (including distance names), climbs, creek crossings and track sections on the route, removing a waypoint with a row's tick, refreshing names, Build Up Ahead (adding, one-step Undo, replacing only its own waypoints), list clicks opening popups beside the panel, the script's toolbar buttons being spaced and labelled like the native ones, and that no click leaks through to the planner. Run with `npm run e2e:route-pois`; also part of `npm run test:live`.
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
+
+- **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet 1.9.4 and Chromium WebGL 2 check with synthetic GeoTIFFs. Source and terrain analysis checks run in the offline suite.
+
+### Release notes — 7.38.0
+
+- Explore Queensland ground heights while panning and zooming in 2D or 3D. Select local survey years, adjust lighting and height, and switch between hillshade, local relief and slope.
+- Lost Tracks highlights possible hillside benches without needing a planned route. These experimental marks are not verified tracks or access information.
 
 ### Release notes — 7.37.5
 

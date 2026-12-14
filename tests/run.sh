@@ -71,6 +71,7 @@ if [ "$MODE" != live ]; then
 	UNIT_RC=$RUN_RC
 
 	run_suite "source regressions (no network)" node --test \
+		"$HERE/lidar-source.mjs" "$HERE/lidar-relief.mjs" \
 		"$HERE/polling-data-layer.mjs" "$HERE/viewport-layers.mjs" \
 		"$HERE/vexcel-capture.mjs" "$HERE/vexcel-tile-batch.mjs" "$HERE/vexcel-drop.mjs" \
 		"$HERE/vexcel-http.mjs" "$HERE/vexcel-protocol-report.mjs" \

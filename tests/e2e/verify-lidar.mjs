@@ -1,0 +1,120 @@
+// LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+import { terrainTiff } from "../lidar-fixture.mjs";
+
+const { outputFiles: [bundle] } = await build({
+	entryPoints: [new URL("../../src/lidar/layer.js", import.meta.url).pathname],
+	bundle: true, globalName: "terrain", write: false,
+});
+const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+try {
+	const page = await browser.newPage({ viewport: { width: 820, height: 550 } });
+	const errors = [];
+	page.on("pageerror", e => errors.push(e.message));
+	page.setDefaultTimeout(15000);
+	await page.route("**/*", r => r.abort());
+	await page.setContent("<style>body{margin:0}#map{height:100vh}</style><div id=map></div>");
+	await page.addStyleTag({ path: join(process.env.LEAFLET_DIR, "leaflet.css") });
+	await page.addScriptTag({ path: join(process.env.LEAFLET_DIR, "leaflet.js") });
+	await page.addScriptTag({ content: bundle.text });
+	await page.addScriptTag({ content: terrainTiff.toString() });
+	await page.evaluate(() => {
+		window.calls = [];
+		window.GM_xmlhttpRequest = req => {
+			const q = new URL(req.url).searchParams;
+			calls.push(q);
+			const timer = setTimeout(() => req.onload(q.has("bbox")
+				? { status: 200, response: terrainTiff(req.url) }
+				: { status: 200, responseText: JSON.stringify(q.has("returnIdsOnly") ? { objectIds: [42] }
+					: { features: [{ attributes: { name: "Forest_2022", year: 2022 } }] }) }), 5);
+			return { abort: () => clearTimeout(timer) };
+		};
+		window.m = L.map("map", { zoomAnimation: false, fadeAnimation: false }).setView([-26.63, 152.87], 17);
+		window.clicks = 0;
+		m.on("click", () => clicks++);
+		window.overlay = new terrain.LidarProvider().create().addTo(m);
+		window.panel = document.querySelector(".dw-lidar-panel").shadowRoot;
+		window.statusText = () => panel.getElementById("notice").textContent;
+		// Read the actual framebuffer before the compositor clears it.
+		const draw = WebGL2RenderingContext.prototype.drawElements;
+		WebGL2RenderingContext.prototype.drawElements = function (...args) {
+			draw.apply(this, args);
+			if (window.painted) return;
+			const pixels = new Uint8Array(64 * 64 * 4);
+			this.readPixels(378, 243, 64, 64, this.RGBA, this.UNSIGNED_BYTE, pixels);
+			window.painted = new Set(pixels.filter((_, i) => i % 4 === 0)).size > 5;
+		};
+	});
+	const flat = () => page.waitForFunction(() => statusText().includes("Grid spacing"));
+	const ready = () => page.waitForFunction(() => statusText().includes("Centre "));
+	const count = () => page.evaluate(() => calls.length);
+	await flat();
+	const initial = await count();
+	await page.evaluate(() => m.panBy([1150, 0], { animate: false }));
+	await flat();
+	const moved = await count();
+	assert.ok(moved > initial);
+	const sample = () => document.querySelector(".dw-lidar-grid canvas").toDataURL();
+	const before = await page.evaluate(sample);
+	await page.locator("#azimuth").press("Home");
+	await page.waitForFunction(old => document.querySelector(".dw-lidar-grid canvas").toDataURL() !== old, before);
+	await page.locator("#tracks").check();
+	assert.equal(await count(), moved);
+	await page.locator("#find").click();
+	await page.locator("#survey").selectOption("Forest_2022");
+	await flat();
+	assert.ok(await page.evaluate(() => calls.at(-1).has("mosaicRule")));
+	const start = await page.evaluate(() => m.getCenter().lng);
+	await page.locator("#view").click();
+	await ready();
+	assert.ok(await page.evaluate(() => window.painted));
+	assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
+	const drag = async button => {
+		await page.mouse.move(460, 240);
+		await page.mouse.down({ button });
+		await page.mouse.move(50, 290, { steps: 4 });
+		await page.mouse.up({ button });
+	};
+	await drag("left");
+	await page.waitForFunction(() => !statusText().includes("· 0°"));
+	await page.keyboard.press("n");
+	await drag("right");
+	await page.locator("#find").click();
+	await page.waitForFunction(lng => JSON.parse(calls.filter(q => q.has("geometry")).at(-1).get("geometry")).x !== lng, start);
+	await page.mouse.move(180, 200);
+	await page.mouse.wheel(0, 650);
+	await page.waitForFunction(() => statusText().includes("Zoom in for benches"));
+	const cdp = await page.context().newCDPSession(page);
+	const touch = (type, xs) => cdp.send("Input.dispatchTouchEvent", {
+		type, touchPoints: xs.map((x, id) => ({ x, y: 250, id })),
+	});
+	await touch("touchStart", [220, 285]);
+	await touch("touchMove", [100, 395]);
+	await touch("touchEnd", []);
+	await ready();
+	await page.locator("#survey").selectOption("latest");
+	await page.waitForFunction(() => statusText().includes("Centre ") &&
+		!calls.filter(q => q.has("bbox")).at(-1).has("mosaicRule"));
+	await page.keyboard.press("Escape");
+	await page.locator(".dw-lidar-grid canvas.leaflet-tile-loaded").first().waitFor();
+	assert.notEqual(await page.evaluate(() => m.getCenter().lng), start);
+	assert.equal(await page.evaluate(() => clicks), 0);
+	for (const mode of ["dw-3d-active", "dw-vex-perspective-active"]) {
+		await page.locator("#view").click();
+		await page.locator(".dw-lidar-explorer").waitFor();
+		await page.evaluate(name => m.getContainer().classList.add(name), mode);
+		await page.locator(".dw-lidar-explorer").waitFor({ state: "detached" });
+		assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
+		await page.evaluate(name => m.getContainer().classList.remove(name), mode);
+		await page.locator(".dw-lidar-grid canvas.leaflet-tile-loaded").first().waitFor();
+	}
+	await page.locator("#close").click();
+	assert.equal(await page.locator(".dw-lidar-panel,.dw-lidar-grid,.dw-lidar-explorer").count(), 0);
+	assert.deepEqual(errors, []);
+	console.log("PASS: Leaflet streaming, relighting, surveys, Lost Tracks, WebGL, orbit, pan, zoom, isolation and teardown");
+} finally {
+	await browser.close();
+}

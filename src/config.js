@@ -156,6 +156,7 @@ export const CFG = {
 	LAYER_CADASTRE: "Australia Cadastre",
 	LAYER_QPWS:    "QPWS Estate",
 	LAYER_RELIEF:  "QLD Relief",
+	LAYER_LIDAR: "QLD LiDAR",
 	LAYER_NATIONAL_PARKS: "National Parks",
 	LAYER_HIST_MINES: "Historic Mines",
 	LAYER_MINE_SHAFTS: "Mine Shafts",
@@ -526,7 +527,7 @@ export const DW_OVERLAY_GROUPS = [
 	{
 		header: "Property",
 		names:  [CFG.LAYER_CADASTRE, CFG.LAYER_POSTCODES, CFG.LAYER_SUBURBS, CFG.LAYER_EASEMENTS, CFG.LAYER_PASTORAL, CFG.LAYER_STATE_LAND, CFG.LAYER_LAND_USE, CFG.LAYER_SCC_APPS,
-		         CFG.LAYER_QPWS, CFG.LAYER_RELIEF],
+		         CFG.LAYER_QPWS, CFG.LAYER_RELIEF, CFG.LAYER_LIDAR],
 	},
 	{
 		header: "Infrastructure",
