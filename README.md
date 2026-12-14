@@ -384,6 +384,7 @@ bash tests/run.sh --ci   # plain text output
 ### Release notes — 7.39.3
 
 - QLD LiDAR shares the historical imagery toolbar area. Change surface and opacity directly, and open just the controls you need.
+- In close-up 3D views, distant LiDAR shading uses fewer tiles while nearby shading keeps full detail. This does not change the elevation model.
 
 ### Release notes — 7.39.2
 

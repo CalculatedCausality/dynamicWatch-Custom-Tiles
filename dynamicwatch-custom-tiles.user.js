@@ -1082,7 +1082,7 @@
 
   // src/runtime/mode-3d-sync.js
   function rasterKey(spec) {
-    return spec ? `${spec.url}|${spec.maxzoom}` : "";
+    return spec ? `${spec.url}|${spec.maxzoom}|${spec.displaySize || 256}` : "";
   }
   function planRasterOverlays(existing, specs, force = false) {
     const wanted = /* @__PURE__ */ new Map();
@@ -2358,7 +2358,10 @@
       const rasters = this._overlayRasters || (this._overlayRasters = /* @__PURE__ */ new Map());
       const specs = this._extractOverlayLayers(map);
       this._syncTerrain(mbMap, specs.find((s) => s.terrain?.enabled)?.terrain);
-      const plan = planRasterOverlays(rasters, specs, force);
+      const plan = planRasterOverlays(rasters, specs.flatMap((spec) => spec.terrain ? [
+        { ...spec, zoomRange: { maxzoom: spec.maxzoom } },
+        { ...spec, zoomRange: { minzoom: spec.maxzoom }, displaySize: 512 }
+      ] : spec), force);
       for (const { key, entry } of plan.remove) {
         drop([entry.id], [entry.id]);
         rasters.delete(key);
@@ -2377,7 +2380,7 @@
           mbMap.addSource(id, {
             type: "raster",
             tiles: [spec.url],
-            tileSize: 256,
+            tileSize: spec.displaySize || 256,
             maxzoom: spec.maxzoom,
             ...spec.terrain && { minzoom: spec.terrain.minzoom, bounds: spec.terrain.bounds }
           });
@@ -2386,6 +2389,7 @@
             id,
             type: "raster",
             source: id,
+            ...spec.zoomRange,
             paint: {
               "raster-opacity": spec.opacity,
               "raster-fade-duration": 0,

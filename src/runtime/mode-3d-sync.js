@@ -4,7 +4,7 @@
 // Identity of a mirrored raster source. Two specs with the same key draw the
 // same tiles, so the existing Mapbox source can stay (no refetch, no flash).
 export function rasterKey(spec) {
-	return spec ? `${spec.url}|${spec.maxzoom}` : "";
+	return spec ? `${spec.url}|${spec.maxzoom}|${spec.displaySize || 256}` : "";
 }
 
 // Decide which mirrored raster overlays to drop and which to add.

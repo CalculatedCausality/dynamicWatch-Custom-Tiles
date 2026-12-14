@@ -1406,7 +1406,13 @@ export class Mode3DController {
 		const rasters = this._overlayRasters || (this._overlayRasters = new Map());
 		const specs = this._extractOverlayLayers(map);
 		this._syncTerrain(mbMap, specs.find(s => s.terrain?.enabled)?.terrain);
-		const plan = planRasterOverlays(rasters, specs, force);
+		// Once even a 512px display tile reaches native resolution nearby,
+		// let Mapbox step down the distant colour tiles sooner. Both zoom
+		// ranges share the PNG cache. Never change the elevation source.
+		const plan = planRasterOverlays(rasters, specs.flatMap(spec => spec.terrain ? [
+			{ ...spec, zoomRange: { maxzoom: spec.maxzoom } },
+			{ ...spec, zoomRange: { minzoom: spec.maxzoom }, displaySize: 512 },
+		] : spec), force);
 		for (const { key, entry } of plan.remove) {
 			drop([entry.id], [entry.id]);
 			rasters.delete(key);
@@ -1423,12 +1429,12 @@ export class Mode3DController {
 			try {
 				mbMap.addSource(id, {
 					type: "raster", tiles: [spec.url],
-					tileSize: 256, maxzoom: spec.maxzoom,
+					tileSize: spec.displaySize || 256, maxzoom: spec.maxzoom,
 					...(spec.terrain && { minzoom: spec.terrain.minzoom, bounds: spec.terrain.bounds }),
 				});
 				if (spec.terrain) prepareTerrainTiles(mbMap.getSource(id), spec.key);
 				mbMap.addLayer({
-					id, type: "raster", source: id,
+					id, type: "raster", source: id, ...spec.zoomRange,
 					paint: {
 						"raster-opacity": spec.opacity,
 						"raster-fade-duration": 0,

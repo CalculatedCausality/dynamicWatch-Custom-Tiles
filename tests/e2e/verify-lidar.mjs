@@ -405,8 +405,11 @@ try {
 		window.scene = () => {
 			const mb = mode3d._mbMap;
 			const colour = mb.layers.filter(l => l.type === "raster" && l.id !== "active-base");
+			const active = colour.filter(l => (l.minzoom ?? 0) <= mb.getZoom() && mb.getZoom() < (l.maxzoom ?? 24));
 			return { terrain: mb.terrain?.source, dem: mb.sources["dw-terrain-dem"]?.type,
-				colours: colour.length, opacity: colour[0]?.paint["raster-opacity"],
+				colours: active.length, opacity: active[0]?.paint["raster-opacity"],
+				ranges: colour.map(l => [l.minzoom, l.maxzoom, mb.sources[l.source].tileSize, l.paint["raster-opacity"]]),
+				heightSize: mb.sources["dw-terrain-dem"]?.tileSize,
 				order: mb.layers.map(l => l.type), loads: JSON.stringify(mb.loads) };
 		};
 	});
@@ -436,7 +439,9 @@ try {
 	assert.equal(first.dem, "raster-dem");
 	assert.equal(first.colours, 1);
 	assert.equal(first.opacity, 1);
-	assert.deepEqual(first.order, ["background", "raster", "line", "sky"]); // route above LiDAR
+	assert.deepEqual(first.ranges, [[undefined, 17, 256, 1], [17, undefined, 512, 1]]);
+	assert.equal(first.heightSize, 256);
+	assert.deepEqual(first.order, ["background", "raster", "raster", "line", "sky"]); // route above both ranges
 	assert.equal(await page.evaluate(() => {
 		const mb = mode3d._mbMap;
 		let moves = 0;
@@ -448,7 +453,7 @@ try {
 		m.off("move", count);
 		return moves;
 	}), 0, "rotation alone must not move the flat map");
-	// An unrelated sync must leave both LiDAR sources and the terrain alone.
+	// An unrelated sync must leave both colour ranges and the terrain alone.
 	assert.deepEqual(await page.evaluate(() => {
 		mode3d._syncOverlaysImpl(m, mode3d._mbMap);
 		return scene();
@@ -457,6 +462,7 @@ try {
 	await checkCompact();
 	await slide("opacity", 50);
 	await page.waitForFunction(() => scene().colours === 1 && scene().opacity === 0.5);
+	assert.deepEqual(await page.evaluate(() => scene().ranges.map(r => r[3])), [0.5, 0.5]);
 	// A new survey must replace the heights as well as the picture, whether
 	// the controller swaps tile addresses or rebuilds the sources.
 	await page.evaluate(() => {
@@ -465,7 +471,7 @@ try {
 		for (const [id, source] of Object.entries(mb.sources))
 			if (id === "dw-terrain-dem" || source.type === "raster") old[id] = { source, tiles: String(source.tiles) };
 	});
-	assert.equal(await page.evaluate(() => Object.keys(old).length), 2);
+	assert.equal(await page.evaluate(() => Object.keys(old).length), 3);
 	await showTab("compareTab");
 	await page.locator("#survey").selectOption("latest");
 	await fold();
@@ -491,6 +497,7 @@ try {
 	await enter3d();
 	await page.locator("#close").click();
 	await page.waitForFunction(() => scene().terrain === "mapbox-dem" && !scene().colours);
+	assert.deepEqual(await page.evaluate(() => scene().ranges), []);
 	// Enabling LiDAR after the standard 3D view is open uses the same map.
 	await page.evaluate(() => { window.originalMap = mode3d._mbMap; overlay.addTo(m); });
 	await page.waitForFunction(() => scene().terrain === "dw-terrain-dem" && scene().colours === 1);
