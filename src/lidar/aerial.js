@@ -11,6 +11,7 @@ import { TERRAIN_PAD, terrainTileFrame } from "./source.js";
 
 const SIZE = 257;
 const CONCURRENCY = 4;
+const CACHE_MAX = 80; // 264 kB each, about 21 MB in all
 
 const abortError = () => Object.assign(new Error("Aerial request cancelled"), { name: "AbortError" });
 
@@ -114,15 +115,27 @@ async function decode(buffer) {
 	} finally { bitmap.close(); }
 }
 
+// Decoded tiles, least recently used first. Shared by the 2D map and 3D view.
+const _tiles = new Map();
+
 /**
  * One project's photo over an XYZ tile → 257x257 RGBA, north row first, with
  * one pixel centred on each mesh vertex 0..256. Neighbouring tiles therefore
  * share identical edge pixels. Ground the project does not cover has alpha 0.
- * Not cached. Rejects with an AbortError on cancellation, else the reason.
+ * Recent tiles are cached and shared between callers: treat them as read-only.
+ * Rejects with an AbortError on cancellation, else the reason; neither is cached.
  */
 export async function loadAerial(tile, id, signal) {
 	if (!id || typeof id !== "string") throw new RangeError("Invalid aerial project");
 	const frame = terrainTileFrame(tile); // starts PAD samples outside the tile
+	if (signal?.aborted) throw abortError();
+	const key = [tile.z, tile.x, tile.y, id].join("/");
+	const hit = _tiles.get(key);
+	if (hit) {
+		_tiles.delete(key);
+		_tiles.set(key, hit);
+		return hit;
+	}
 	const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
 	const { response } = await request("/exportImage", {
 		bbox: [west, north - SIZE * frame.cell, west + SIZE * frame.cell, north].join(","),
@@ -137,5 +150,8 @@ export async function loadAerial(tile, id, signal) {
 	}, "arraybuffer", signal);
 	const rgba = await decode(response);
 	if (signal?.aborted) throw abortError();
+	_tiles.delete(key); // a repeat load may have finished first
+	_tiles.set(key, rgba);
+	if (_tiles.size > CACHE_MAX) _tiles.delete(_tiles.keys().next().value);
 	return rgba;
 }

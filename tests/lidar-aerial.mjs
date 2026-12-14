@@ -112,3 +112,48 @@ test("service errors and unexpected images reject without holding a slot", async
 	size = 257;
 	assert.equal(await loadAerial(tile, "A"), pixels);
 });
+
+test("decoded tiles are reused per project and position, least recently used dropped first", async () => {
+	let sent = 0;
+	globalThis.GM_xmlhttpRequest = req => { sent++; req.onload({ status: 200, response: png }); };
+	const at = (i, id = "LRU", z = 17) => loadAerial({ x: i, y: 1, z }, id);
+	const fetches = async (load, count, why) => {
+		const before = sent;
+		assert.equal(await load(), pixels);
+		assert.equal(sent - before, count, why);
+	};
+	await fetches(() => at(0), 1, "first load");
+	await fetches(() => at(0), 0, "repeat");
+	await fetches(() => at(0, "Other"), 1, "another project");
+	await fetches(() => at(0, "LRU", 16), 1, "another zoom");
+	await fetches(() => loadAerial({ x: 0, y: 2, z: 17 }, "LRU"), 1, "another row");
+
+	const cancelled = AbortSignal.abort();
+	await assert.rejects(loadAerial({ x: 0, y: 1, z: 17 }, "LRU", cancelled), { name: "AbortError" });
+
+	for (let i = 0; i < 80; i++) await at(i); // fills the cache
+	await fetches(() => at(0), 0, "oldest tile still held, now newest");
+	await fetches(() => at(80), 1, "one over the limit");
+	await fetches(() => at(0), 0, "recently used tile kept");
+	await fetches(() => at(2), 0, "only one tile dropped");
+	await fetches(() => at(1), 1, "least recently used tile dropped");
+});
+
+test("failed and cancelled loads are not cached", async () => {
+	const load = signal => loadAerial(tile, "Uncached", signal);
+	let sent = 0, response = null;
+	globalThis.GM_xmlhttpRequest = req => { sent++; req.onload({ status: 200, response }); };
+	await assert.rejects(load(), /no image/);
+	response = png;
+	size = 256;
+	await assert.rejects(load(), /wrong image size/);
+	size = 257;
+	const controller = new AbortController();
+	const decoding = load(controller.signal);
+	controller.abort();
+	await assert.rejects(decoding, { name: "AbortError" });
+	assert.equal(await load(), pixels);
+	assert.equal(sent, 4);
+	await load();
+	assert.equal(sent, 4);
+});
