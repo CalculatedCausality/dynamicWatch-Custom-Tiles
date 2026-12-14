@@ -236,6 +236,52 @@ try {
 	assert.ok(await page.evaluate(() => window.painted));
 	assert.equal(await page.locator(".dw-lidar-grid").count(), 0);
 	await relight("uploads");
+	// Feed the explorer 50 ms frames however fast this machine is. Its clock
+	// only advances when it draws, so waiting between events can't skew it.
+	async function slowOrbit() {
+		const full = await page.evaluate(() => {
+			const canvas = document.querySelector(".dw-lidar-explorer");
+			const size = () => [canvas.width, canvas.height, canvas.clientWidth, canvas.clientHeight].join();
+			const ratio = Math.min(2, devicePixelRatio);
+			const native = window.requestAnimationFrame;
+			let clock = performance.now();
+			window.slow = { frames: [], grid: stats.lastGrid, requests: calls.length, native,
+				full: [canvas.clientWidth * ratio, canvas.clientHeight * ratio, canvas.clientWidth, canvas.clientHeight].map(Math.round).join() };
+			window.requestAnimationFrame = callback => native.call(window, () => {
+				callback(clock += 50);
+				slow.frames.push({ size: size(), grid: stats.lastGrid });
+			});
+			return size() === slow.full && slow.full;
+		});
+		assert.ok(full, "Explorer should start at full resolution");
+		await page.mouse.move(460, 240);
+		await page.mouse.down();
+		for (let i = 1; i <= 30; i++) {
+			await page.mouse.move(460 + (i % 4 < 2 ? 3 : -3) + i % 2, 240);
+			await page.evaluate(() => new Promise(resolve => slow.native.call(window, resolve)));
+		}
+		const gesture = await page.evaluate(() => slow.frames.slice());
+		await page.mouse.up();
+		// Full size alone isn't enough: resizing clears the canvas, so the
+		// last frame must also have been drawn at full size and mesh detail.
+		await page.waitForFunction(() => {
+			const last = slow.frames.at(-1);
+			return last.size === slow.full && last.grid === slow.grid;
+		}, null, { polling: 50 });
+		const requests = await page.evaluate(() => {
+			window.requestAnimationFrame = slow.native;
+			return calls.length - slow.requests;
+		});
+		const [width, height, ...css] = full.split(",").map(Number);
+		const sizes = gesture.map(f => f.size.split(",").map(Number));
+		const smallest = sizes.reduce((a, b) => b[0] * b[1] < a[0] * a[1] ? b : a);
+		console.log("slow orbit", { frames: gesture.length, full: [width, height], smallest: smallest.slice(0, 2), requests });
+		assert.ok(gesture.length >= 25, `Expected a sustained gesture, saw ${gesture.length} frames`);
+		assert.ok(smallest[0] < width && smallest[1] < height, "Slow frames should shrink the drawing buffer");
+		for (const size of sizes) assert.deepEqual(size.slice(2), css, "CSS size must not change");
+		assert.equal(requests, 0, "A small orbit must not request tiles");
+	}
+	await slowOrbit();
 	const drag = async button => {
 		await page.mouse.move(460, 240);
 		await page.mouse.down({ button });
