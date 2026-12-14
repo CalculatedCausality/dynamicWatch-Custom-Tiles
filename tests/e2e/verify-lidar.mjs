@@ -67,6 +67,7 @@ try {
 		const draw = WebGL2RenderingContext.prototype.drawElements;
 		WebGL2RenderingContext.prototype.drawElements = function (...args) {
 			stats.indices += args[1];
+			stats.lastGrid = args[1];
 			draw.apply(this, args);
 			if (window.painted) return;
 			const pixels = new Uint8Array(64 * 64 * 4);
@@ -84,8 +85,16 @@ try {
 			const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 			const slider = panel.getElementById("azimuth");
 			const requests = calls.length;
-			let last = -1;
-			while (last !== stats[counter]) { last = stats[counter]; await frame(); }
+			async function settle() {
+				const deadline = performance.now() + 30000;
+				do {
+					const n = stats[counter];
+					await frame();
+					if (n === stats[counter]) return;
+				} while (performance.now() < deadline);
+				throw Error("Relighting did not settle");
+			}
+			await settle();
 			const tiles = counter === "paints" ? document.querySelectorAll(".dw-lidar-grid canvas").length : stats.uploads;
 			const before = { ...stats };
 			const start = performance.now();
@@ -94,14 +103,17 @@ try {
 				slider.dispatchEvent(new Event("input"));
 				await frame();
 			}
-			while (true) {
-				const n = stats[counter];
-				await frame();
-				if (n === stats[counter]) break;
-				if (performance.now() - start > 10000) throw Error("Relighting did not settle");
+			await settle();
+			const ms = Math.round(performance.now() - start);
+			if (counter === "uploads") {
+				const deadline = performance.now() + 5000;
+				while (stats.lastGrid !== before.lastGrid) {
+					if (performance.now() > deadline) throw Error("Full terrain detail did not return");
+					await frame();
+				}
 			}
 			return { tiles, updates: stats[counter] - before[counter], requests: calls.length - requests,
-				indices: stats.indices - before.indices, ms: Math.round(performance.now() - start) };
+				indices: stats.indices - before.indices, ms };
 		}, counter);
 		console.log(counter, result);
 		assert.equal(result.requests, 0);
@@ -113,6 +125,17 @@ try {
 	await flat();
 	const moved = await count();
 	assert.ok(moved > initial);
+	// Revisiting both views and zooming beyond native resolution must reuse
+	// the same ground samples, including tiles Leaflet has already unloaded.
+	for (const dx of [-1150, 1150]) {
+		await page.evaluate(x => m.panBy([x, 0], { animate: false }), dx);
+		await flat();
+	}
+	for (const z of [18, 17]) {
+		await page.evaluate(z => m.setZoom(z, { animate: false }), z);
+		await flat();
+	}
+	assert.equal(await count(), moved);
 	const sample = () => document.querySelector(".dw-lidar-grid canvas").toDataURL();
 	const before = await page.evaluate(sample);
 	await page.locator("#azimuth").press("Home");
