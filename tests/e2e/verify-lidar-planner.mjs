@@ -105,6 +105,11 @@ try {
 	};
 	await waitFlat();
 	console.log("Planner: terrain loaded");
+	assert.ok(await panel.locator("#body").isHidden());
+	const bar = await panel.boundingBox();
+	const mapBox = await page.locator(".leaflet-container").first().boundingBox();
+	assert.ok(bar.height <= 44 && Math.abs(bar.y - mapBox.y - 10) < 2 &&
+		Math.abs(bar.x + bar.width / 2 - mapBox.x - mapBox.width / 2) < 2, "Expected a slim top-centre toolbar");
 	if (process.env.LIDAR_PANEL_SHOT) await panel.screenshot({
 		path: process.env.LIDAR_PANEL_SHOT, style: ".modal,.modal-backdrop{display:none!important}",
 	});
@@ -151,6 +156,8 @@ try {
 	assert.ok(order.points >= 20, `Too few places show both terrain and basemap: ${JSON.stringify(order)}`);
 	assert.equal(order.above, order.points, `LiDAR is hidden under the basemap: ${JSON.stringify(order)}`);
 	console.log("Planner: LiDAR above basemap", order.bases.join(", "), "at", order.points, "points");
+	await press("fold");
+	await press("compareTab");
 	await press("find");
 	await page.waitForFunction(() => document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("survey").length >= 3);
 	await page.evaluate(() => {
@@ -161,8 +168,10 @@ try {
 	});
 	await waitFlat();
 	console.log("Planner: two elevation surveys loaded");
+	await press("tracksTab");
 	await press("tracks");
 	await press("hideRoads");
+	await press("compareTab");
 	await page.evaluate(() => selectTerrain("comparison", "aerial"));
 	await page.waitForFunction(() => document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("aerial").length > 1);
 	await page.evaluate(() => selectTerrain("aerial", document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("aerial").options[1].value));
@@ -178,8 +187,11 @@ try {
 	// 3D is the planner's own map and toolbar button; the LiDAR panel has no separate view.
 	assert.equal(await panel.locator("#view").count(), 0, "The LiDAR panel still has its own 3D button");
 	// Keep Lost Tracks active in 3D. It must not change the surveyed heights.
+	await press("tracksTab");
 	await press("hideRoads");
+	await press("compareTab");
 	await page.evaluate(() => selectTerrain("comparison", "none"));
+	await press("fold");
 	await waitFlat();
 	const survey = await page.evaluate(() =>
 		document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("survey").value);

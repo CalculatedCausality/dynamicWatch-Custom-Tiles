@@ -1,5 +1,7 @@
 # Map layers
 
+- Keep map controls compact like the historical imagery bar. Use `mountMapBar` for top-centre controls, reveal settings on request, and check narrow widths with both bars active.
+
 - Use the planner's standard 3D toggle, camera, gestures and route renderer for every layer. Supply data through the shared Mapbox bridge rather than building another viewer. Check activation in either order, ordinary terrain after removal, and the position and zoom on return to 2D.
 - For overlay visibility, check the composited screen with an opaque basemap. Reading a layer's canvas alone cannot show whether it is underneath another layer.
 - For 3D performance checks, use `LIDAR_GPU=1` with `tests/e2e/verify-lidar-planner.mjs` to enable GPU and check the actual Mapbox renderer. In WSL select the test adapter per process with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` or `Intel`. If `DISPLAY` is unset and the WSLg socket `/tmp/.X11-unix/X0` exists, use `DISPLAY=:0` for the test. Report fresh and cached tiles separately; SwiftShader is software.

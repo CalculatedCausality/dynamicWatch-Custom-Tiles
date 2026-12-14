@@ -2,6 +2,7 @@ import { CFG, DW_LAYER_GROUPS, DW_OVERLAY_GROUPS } from "../config.js";
 import { arcgisIdentify, makeHoverIdentify } from "../layers/hover-identify.js";
 import { Mode3DButton, Mode3DController } from "../runtime/mode-3d.js";
 import { LidarProvider } from "../lidar/layer.js";
+import { mountMapBar } from "../ui/map-bar.js";
 import { LayerManagerUI } from "../ui/layer-manager-ui.js";
 import {
 	AppleMapsLayerProvider,
@@ -1101,7 +1102,7 @@ export class CustomTilesApp {
 			applyIdx(newIdx, true);
 		});
 
-		let attachedMap = null;
+		let attachedMap = null, detach;
 		const onChange = () => update();
 
 		return {
@@ -1111,14 +1112,14 @@ export class CustomTilesApp {
 			addTo(map) {
 				if (attachedMap === map) return;
 				attachedMap = map;
-				map.getContainer().appendChild(bar);
+				detach = mountMapBar(map, bar);
 				adapter.layer.on(adapter.event, onChange);
 				update();
 			},
 			remove() {
 				if (!attachedMap) return;
 				adapter.layer.off(adapter.event, onChange);
-				if (bar.parentNode) bar.parentNode.removeChild(bar);
+				detach();
 				attachedMap = null;
 			},
 		};
@@ -1145,10 +1146,10 @@ export class CustomTilesApp {
 			".dw-back-link { font-size: 11px; color: #888; text-decoration: none; cursor: pointer; }",
 			".dw-back-link:hover { color: #333; text-decoration: underline; }",
 			// Keep the shared date bar above map panes and below the Vexcel compass.
-			".dw-history-bar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1160; display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: rgba(255,255,255,0.95); border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,0.35); font-size: 11px; font-family: sans-serif; white-space: nowrap; pointer-events: auto; width: min(82vw, 720px); box-sizing: border-box; }",
+			".dw-history-bar { display:flex;align-items:center;gap:8px;padding:5px 10px;font:11px sans-serif;white-space:nowrap;width:100%;flex:none; }",
 			".dw-history-slider { flex: 1; min-width: 0; margin: 0; accent-color: #4a8; cursor: pointer; }",
 			".dw-history-slider:disabled { cursor: not-allowed; opacity: 0.4; }",
-			".dw-history-bar-label { min-width: 130px; text-align: right; color: #333; font-variant-numeric: tabular-nums; }",
+			".dw-history-bar-label { width:min(130px,45%);overflow:hidden;text-overflow:ellipsis;text-align:right;color:#333;font-variant-numeric:tabular-nums; }",
 			".dw-vxh-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: #fff; border: 1px solid #bbb; border-radius: 3px; font-size: 11px; color: #444; text-decoration: none; cursor: pointer; flex-shrink: 0; }",
 			".dw-vxh-btn:hover:not(.dw-vxh-disabled) { background: #e8f0fb; color: #000; border-color: #888; }",
 			".dw-vxh-disabled { opacity: 0.3; cursor: default; pointer-events: none; }",

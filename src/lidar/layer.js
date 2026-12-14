@@ -31,13 +31,13 @@ export class LidarProvider {
 			const failed = [...tiles.values()].some(t => t.error);
 			const visible = [...tiles.values()].filter(t => t.covered);
 			let text = "";
-			if (map.getContainer().classList.contains("dw-vex-perspective-active")) text = "Return to the flat map to explore LiDAR.";
-			else if (!bounds.intersects(map.getBounds())) text = "Outside Queensland coverage.";
-			else if (map.getZoom() < terrain.minzoom) text = `Zoom in to level ${terrain.minzoom} to load terrain.`;
+			if (map.getContainer().classList.contains("dw-vex-perspective-active")) return panel.hint("Return to the flat map to explore LiDAR.");
+			if (!bounds.intersects(map.getBounds())) return panel.hint("Outside Queensland coverage.");
+			if (map.getZoom() < terrain.minzoom) return panel.hint(`Zoom in to level ${terrain.minzoom} to load terrain.`);
 			else if (in3d() && warning) return panel.status(warning, warning.includes("failed"));
 			else if (waiting) text = `Loading terrain · ${waiting} tiles left`;
 			else if (failed) text = "Some tiles failed. Retry or choose another survey.";
-			else if (tiles.size && !visible.length) text = "No heights here. Try another survey.";
+			else if (tiles.size && !visible.length) return panel.hint("No heights here. Try another survey.");
 			else if (settings.tracks && map.getZoom() < terrain.maxzoom) text = `Zoom in to level ${terrain.maxzoom} for possible benches.`;
 			else if (visible.length) text = `Grid spacing ≈ ${visible[0].data.step.toFixed(1)} m`;
 			const extra = comparisonStatus(tiles.values());
