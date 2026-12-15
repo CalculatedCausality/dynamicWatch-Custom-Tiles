@@ -501,34 +501,47 @@ try {
 	await slide("opacity", 50);
 	await page.waitForFunction(() => scene().colours === 1 && scene().opacity === 0.5);
 	assert.deepEqual(await page.evaluate(() => scene().ranges.map(r => r[3])), [0.5, 0.5]);
-	// A tilted 1040 × 760 map can show 67 colour tiles plus 13 coarser
-	// height tiles. Changing the light should reuse BOTH named surveys.
-	await showTab("compareTab");
-	await page.locator("#comparison").selectOption("difference");
-	await page.locator("#reference").selectOption("Forest_2014");
-	const redraw = () => page.evaluate(async () => {
-		const start = calls.length, { signal } = new AbortController();
-		const draw = terrain._dwMbLayers.get(overlay._dwMbKey);
-		const dem = terrain._dwMbLayers.get(overlay._dwMbTerrain._dwMbKey);
-		await Promise.all([
-			...Array.from({ length: 13 }, (_, i) => dem(13, 7570 + i, 4725, signal)),
-			...Array.from({ length: 67 }, (_, i) => draw(15, 30290 + i % 9, 18896 + Math.floor(i / 9), signal)),
-		]);
-		return calls.slice(start).filter(q => q.has("bbox")).length;
-	});
-	const fresh = await redraw();
-	assert.equal(fresh, 13 + 2 * 67);
-	const key = await page.evaluate(() => overlay._dwMbKey);
-	await showTab("lightTab");
-	await page.locator("#azimuth").press("ArrowRight");
-	await page.waitForFunction(old => overlay._dwMbKey !== old, key);
-	const relit = await redraw();
-	await showTab("compareTab");
-	await page.locator("#comparison").selectOption("none");
-	const single = await redraw();
-	console.log("3D survey downloads:", { fresh, relit, single });
-	assert.equal(relit, 0, "lighting refetched survey heights");
-	assert.equal(single, 0, "ending a comparison lost the displayed survey");
+	// Tile counts measured in Mapbox 3.7 at 60° tilt. Resize while comparing
+	// and use different ground each time so every first draw starts cold.
+	const views = [
+		{ width: 1040, height: 760, dems: 13, colours: 67, light: "azimuth" },
+		{ width: 1920, height: 1080, dems: 21, colours: 129, light: "altitude" },
+	];
+	for (const [view, { width, height, dems, colours, light }] of views.entries()) {
+		const name = `${width} × ${height}`;
+		await showTab("compareTab");
+		await page.locator("#comparison").selectOption("difference");
+		await page.locator("#reference").selectOption("Forest_2014");
+		await page.setViewportSize({ width, height });
+		await page.evaluate(() => m.invalidateSize({ animate: false }));
+		const redraw = () => page.evaluate(async ({ dems, colours, view }) => {
+			const start = calls.length, { signal } = new AbortController();
+			const draw = terrain._dwMbLayers.get(overlay._dwMbKey);
+			const dem = terrain._dwMbLayers.get(overlay._dwMbTerrain._dwMbKey);
+			await Promise.all([
+				...Array.from({ length: dems }, (_, i) => dem(13, 7570 + i, 4725 + view, signal)),
+				...Array.from({ length: colours }, (_, i) => draw(15, 30290 + 20 * view + i % 9, 18896 + Math.floor(i / 9), signal)),
+			]);
+			return calls.slice(start).filter(q => q.has("bbox")).length;
+		}, { dems, colours, view });
+		const fresh = await redraw();
+		assert.equal(fresh, dems + 2 * colours, `${name}: fresh heights`);
+		const key = await page.evaluate(() => overlay._dwMbKey);
+		await showTab("lightTab");
+		await page.locator(`#${light}`).press("ArrowRight");
+		await page.waitForFunction(old => overlay._dwMbKey !== old, key);
+		const relit = await redraw();
+		await showTab("compareTab");
+		await page.locator("#comparison").selectOption("none");
+		const single = await redraw();
+		console.log(`3D survey downloads, ${name}:`, { fresh, relit, single });
+		assert.equal(relit, 0, `${name}: lighting refetched survey heights`);
+		// Ending the comparison restores the 80-tile limit. All retained
+		// heights should belong to the survey that is still on screen.
+		assert.equal(single, Math.max(0, dems + colours - 80), `${name}: wrong heights kept after comparison`);
+	}
+	await page.setViewportSize({ width: 820, height: 550 });
+	await page.evaluate(() => m.invalidateSize({ animate: false }));
 	// A new survey must replace the heights as well as the picture, whether
 	// the controller swaps tile addresses or rebuilds the sources.
 	await page.evaluate(() => {

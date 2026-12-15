@@ -149,3 +149,30 @@ test("bad heights are retried; least recently used tiles expire", async () => {
 	await source.load(tile);
 	assert.equal(calls, 84);
 });
+
+test("shrinking a 3D comparison keeps both surveys for the remaining view", async () => {
+	const source = createTerrainSource();
+	let downloads = 0;
+	globalThis.GM_xmlhttpRequest = req => {
+		const q = new URL(req.url).searchParams;
+		if (q.has("returnIdsOnly")) {
+			req.onload({ status: 200, responseText: JSON.stringify({ objectIds: [q.get("where").includes("2014") ? 41 : 42] }) });
+		} else {
+			downloads++;
+			req.onload({ status: 200, response: terrainTiff(req.url) });
+		}
+	};
+	const resize = (x, y) => source.set3dComparison("Forest_2022", "Forest_2014", { x, y });
+	const pair = i => Promise.all(["Forest_2022", "Forest_2014"].map(survey =>
+		source.load({ ...tile, x: tile.x + i }, survey)));
+	resize(3840, 2160);
+	for (let i = 0; i < 150; i++) await pair(i);
+	assert.equal(downloads, 300);
+	await pair(0);
+	assert.equal(downloads, 302, "even a very large map must evict old ground");
+	resize(1040, 760);
+	for (let i = 83; i < 150; i++) await pair(i);
+	assert.equal(downloads, 302, "shrinking must not evict the current reference heights");
+	await pair(20);
+	assert.equal(downloads, 304, "the smaller map should release the extra ground");
+});

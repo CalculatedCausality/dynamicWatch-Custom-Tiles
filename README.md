@@ -384,7 +384,7 @@ bash tests/run.sh --ci   # plain text output
 ### Release notes — 7.39.4
 
 - Fix flat ground in the 3D view at zooms 12 and 13, where LiDAR shading could appear without any hills beneath it.
-- Keep more of both surveys in memory during a 3D height comparison so changing the light needs fewer repeat downloads.
+- Keep more of both surveys in memory on larger maps during a 3D height comparison. Changing the light or blend needs fewer repeat downloads.
 - Skip comparisons and Lost Tracks checks on empty survey tiles. Overlapping requests for the same aerial photo tile now share one download.
 - Drop queued photo and road requests as you leave a view, before they start downloading.
 - Free up space in the 3D tile cache when you change a LiDAR setting or remove the layer.

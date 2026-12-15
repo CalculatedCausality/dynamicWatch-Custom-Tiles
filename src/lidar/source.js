@@ -17,9 +17,15 @@ const TILE = 256;
 export const TERRAIN_PAD = 16;
 export const TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
 const CACHE_MAX = 80; // about 330 kB each
-// A tilted view can need two surveys for each shaded tile PLUS coarser
-// terrain. Allow up to 64 MB of raw heights only while comparing in 3D.
-const COMPARISON_MAX = 2 * CACHE_MAX + 32;
+const COMPARISON_MAX = 288; // about 96 MB of raw heights
+
+// Allow roughly four shaded tiles per 256px screen cell on a tilt, for
+// each survey, plus 32 coarser DEM tiles. At 60° Mapbox needed 147 heights
+// at 1040 × 760 and 279 at 1920 × 1080. Only 3D comparisons get this budget.
+function comparisonLimit(size) {
+	const cells = size ? Math.ceil(size.x / TILE) * Math.ceil(size.y / TILE) : 0;
+	return Math.min(COMPARISON_MAX, 2 * Math.max(CACHE_MAX, 4 * cells) + 32);
+}
 
 const abortError = () => {
 	const error = new Error("Terrain request cancelled");
@@ -130,14 +136,18 @@ export function createTerrainSource() {
 		while (cache.size > limit) cache.delete(cache.keys().next().value);
 	}
 	return {
-		set3dComparison(survey, reference) {
-			limit = reference ? COMPARISON_MAX : CACHE_MAX;
+		// size: the map's Leaflet getSize() in CSS pixels.
+		set3dComparison(survey, reference, size) {
+			limit = reference ? comparisonLimit(size) : CACHE_MAX;
 			if (cache.size <= limit) return;
-			// When the comparison ends, keep the ground still on screen
-			// ahead of the reference tiles, which usually arrived last.
-			for (const [key, entry] of cache) {
-				if (entry.survey !== survey) cache.delete(key);
-				if (cache.size <= limit) return;
+			// While comparing, keep the most recently used tiles of both
+			// surveys. When the comparison ends, keep the ground still on
+			// screen ahead of the reference tiles, which usually arrived last.
+			if (!reference) {
+				for (const [key, entry] of cache) {
+					if (entry.survey !== survey) cache.delete(key);
+					if (cache.size <= limit) return;
+				}
 			}
 			trim();
 		},

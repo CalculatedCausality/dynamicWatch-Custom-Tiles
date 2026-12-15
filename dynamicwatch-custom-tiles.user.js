@@ -3194,7 +3194,11 @@
   var TERRAIN_PAD = 16;
   var TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
   var CACHE_MAX = 80;
-  var COMPARISON_MAX = 2 * CACHE_MAX + 32;
+  var COMPARISON_MAX = 288;
+  function comparisonLimit(size) {
+    const cells = size ? Math.ceil(size.x / TILE) * Math.ceil(size.y / TILE) : 0;
+    return Math.min(COMPARISON_MAX, 2 * Math.max(CACHE_MAX, 4 * cells) + 32);
+  }
   var abortError = () => {
     const error = new Error("Terrain request cancelled");
     error.name = "AbortError";
@@ -3283,12 +3287,15 @@
       while (cache.size > limit) cache.delete(cache.keys().next().value);
     }
     return {
-      set3dComparison(survey, reference) {
-        limit = reference ? COMPARISON_MAX : CACHE_MAX;
+      // size: the map's Leaflet getSize() in CSS pixels.
+      set3dComparison(survey, reference, size) {
+        limit = reference ? comparisonLimit(size) : CACHE_MAX;
         if (cache.size <= limit) return;
-        for (const [key, entry] of cache) {
-          if (entry.survey !== survey) cache.delete(key);
-          if (cache.size <= limit) return;
+        if (!reference) {
+          for (const [key, entry] of cache) {
+            if (entry.survey !== survey) cache.delete(key);
+            if (cache.size <= limit) return;
+          }
         }
         trim();
       },
@@ -5335,11 +5342,13 @@
         }
         status();
       }
+      function updateCacheLimit() {
+        source.set3dComparison(settings.survey, in3d() && referenceSurvey(settings), map.getSize());
+      }
       function sync() {
         if (!map) return;
-        const active3d = in3d();
-        const hidden = active3d || map.getContainer().classList.contains("dw-vex-perspective-active");
-        source.set3dComparison(settings.survey, active3d && referenceSurvey(settings));
+        const hidden = in3d() || map.getContainer().classList.contains("dw-vex-perspective-active");
+        updateCacheLimit();
         map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
         if (hidden) grid.remove();
         else if (!map.hasLayer(grid)) grid.addTo(map);
@@ -5449,6 +5458,7 @@
           observer = new MutationObserver(sync);
           observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
           map.on("moveend", moved);
+          map.on("resize", updateCacheLimit);
           moved();
           sync();
         },
@@ -5456,6 +5466,7 @@
           observer.disconnect();
           m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
           m.off("moveend", moved);
+          m.off("resize", updateCacheLimit);
           m.off("dw:sheetchange", sheetChanged);
           lookup?.abort();
           photoLookup?.abort();

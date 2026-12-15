@@ -135,11 +135,13 @@ export class LidarProvider {
 			status();
 		}
 
+		function updateCacheLimit() {
+			source.set3dComparison(settings.survey, in3d() && referenceSurvey(settings), map.getSize());
+		}
 		function sync() {
 			if (!map) return;
-			const active3d = in3d();
-			const hidden = active3d || map.getContainer().classList.contains("dw-vex-perspective-active");
-			source.set3dComparison(settings.survey, active3d && referenceSurvey(settings));
+			const hidden = in3d() || map.getContainer().classList.contains("dw-vex-perspective-active");
+			updateCacheLimit();
 			map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
 			if (hidden) grid.remove();
 			else if (!map.hasLayer(grid)) grid.addTo(map);
@@ -250,6 +252,7 @@ export class LidarProvider {
 				observer = new MutationObserver(sync);
 				observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
 				map.on("moveend", moved);
+				map.on("resize", updateCacheLimit);
 				moved();
 				sync();
 			},
@@ -257,6 +260,7 @@ export class LidarProvider {
 				observer.disconnect();
 				m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
 				m.off("moveend", moved);
+				m.off("resize", updateCacheLimit);
 				m.off("dw:sheetchange", sheetChanged);
 				lookup?.abort();
 				photoLookup?.abort();

@@ -81,9 +81,10 @@ try {
 	}` });
 	await page.goto("https://dynamic.watch/plan", { waitUntil: "domcontentloaded" });
 	await page.waitForFunction(() => window._dwLayerCtrl?._layers.some(e => e.name === "QLD LiDAR"), null, { timeout: 15000 });
-	await page.evaluate(() => {
+	const hill = [-26.629, 152.874];
+	await page.evaluate(hill => {
 		const ctrl = window._dwLayerCtrl;
-		ctrl._map.setView([-26.629, 152.874], 18, { animate: false });
+		ctrl._map.setView(hill, 18, { animate: false });
 		ctrl._layers.find(e => e.name === "QLD LiDAR").layer.addTo(ctrl._map);
 		window.terrainMessage = () => document.querySelector(".dw-lidar-panel").shadowRoot.getElementById("notice").textContent;
 		window.selectTerrain = (id, value) => {
@@ -91,7 +92,7 @@ try {
 			el.value = value;
 			el.dispatchEvent(new Event("change"));
 		};
-	});
+	}, hill);
 	const panel = page.locator(".dw-lidar-panel");
 	const press = id => panel.locator("#" + id).evaluate(el => el.click());
 	const waitFlat = async () => {
@@ -233,9 +234,18 @@ try {
 		return state;
 	}
 
+	// Reading a height at the new centre alone wouldn't catch a camera jump.
+	const before3d = await page.evaluate(hill => {
+		const map = window._dwMap, { lat, lng } = map.getCenter();
+		return { lat, lng, zoom: map.getZoom(), offset: map.distance([lat, lng], hill) };
+	}, hill);
+	console.log(`Planner: ${survey}, zoom ${before3d.zoom}, ${before3d.offset.toFixed(1)} m from test hill`);
 	await toggle3d();
 	// Mapbox's own heights are about 4 m out at this point, so a tighter limit tells the two apart.
 	const start = await checkTerrain("dw-terrain-dem", 2, "LiDAR terrain");
+	const shift = await page.evaluate(([a, b]) => window._dwMap.distance([a.lat, a.lng], [b.lat, b.lng]), [before3d, start]);
+	assert.ok(shift < 25, `Entering 3D moved the map ${shift.toFixed(1)} m`);
+	assert.equal(Math.round(start.zoom + 1), before3d.zoom, "Entering 3D changed the map zoom");
 	if (gpu) {
 		const renderer = await page.evaluate(() => {
 			const gl = window._dwMb.getCanvas().getContext("webgl2");
@@ -322,6 +332,7 @@ try {
 	// Only meaningful after leaving: in 3D the planner's getCenter() is answered by Mapbox.
 	assert.equal(flat.zoom, Math.round(last.zoom + 1), "The flat map did not follow the 3D zoom");
 	assert.ok(flat.moved < 25, `The flat map is ${flat.moved.toFixed(1)} m from where 3D was looking`);
+	console.log(`Planner: centre shift into 3D ${shift.toFixed(1)} m, back to 2D ${flat.moved.toFixed(1)} m at zoom ${flat.zoom}`);
 	assert.ok(downloads <= downloadLimit, `3D made too many Queensland requests: ${downloads - flatDownloads}`);
 	console.log("Planner: back to 2D;", downloads - flatDownloads, "Queensland requests and", mapboxTiles, "Mapbox terrain tiles in 3D");
 	for (const [kind, samples] of times) {
