@@ -1,5 +1,6 @@
 import { CFG } from "../config.js";
 import { gmCancel, gmGet } from "../utils/http.js";
+import { share } from "./share.js";
 
 /* -- Known roads and tracks ----------------------------------------------
  * Marks the ground beside every road and track in Queensland's state road
@@ -136,38 +137,13 @@ function loadBlock(block, signal) {
 		_blocks.set(key, hit);
 		return Promise.resolve(hit);
 	}
-	let job = _jobs.get(key);
-	if (!job) {
-		const controller = new AbortController();
-		job = { waiters: 0, controller };
-		_jobs.set(key, job);
-		const forget = () => { if (_jobs.get(key) === job) _jobs.delete(key); };
-		controller.signal.addEventListener("abort", forget);
-		job.promise = fetchBlock(block, controller.signal).then((segments) => {
-			if (controller.signal.aborted) throw abortError();
-			_blocks.set(key, segments);
-			if (_blocks.size > CACHE_MAX) _blocks.delete(_blocks.keys().next().value);
-			return segments;
-		});
-		job.promise.then(forget, forget);
-	}
-	job.waiters++;
-	return new Promise((resolve, reject) => {
-		let done = false;
-		const finish = (fn, value) => {
-			if (done) return;
-			done = true;
-			job.waiters--;
-			signal?.removeEventListener("abort", onAbort);
-			fn(value);
-		};
-		const onAbort = () => {
-			finish(reject, abortError());
-			if (!job.waiters) job.controller.abort();
-		};
-		signal?.addEventListener("abort", onAbort);
-		job.promise.then(value => finish(resolve, value), error => finish(reject, error));
-	});
+	return share(_jobs, key, async (jobSignal) => {
+		const segments = await fetchBlock(block, jobSignal);
+		if (jobSignal.aborted) throw abortError();
+		_blocks.set(key, segments);
+		if (_blocks.size > CACHE_MAX) _blocks.delete(_blocks.keys().next().value);
+		return segments;
+	}, signal, abortError);
 }
 
 function drawMask({ x, y, z }, segments) {

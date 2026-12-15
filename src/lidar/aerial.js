@@ -1,5 +1,6 @@
 import { CFG } from "../config.js";
 import { gmCancel, gmGet } from "../utils/http.js";
+import { share } from "./share.js";
 import { TERRAIN_PAD, terrainTileFrame } from "./source.js";
 
 /* -- Queensland historical orthophotos for the terrain mesh ---------------
@@ -115,14 +116,33 @@ async function decode(buffer) {
 	} finally { bitmap.close(); }
 }
 
+async function fetchAerial(frame, id, signal) {
+	const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
+	const { response } = await request("/exportImage", {
+		bbox: [west, north - SIZE * frame.cell, west + SIZE * frame.cell, north].join(","),
+		bboxSR: "3857", imageSR: "3857", size: SIZE + "," + SIZE,
+		// Lossless: separately compressed JPEGs would differ along shared edges.
+		format: "png32", interpolation: "RSP_BilinearInterpolation",
+		mosaicRule: JSON.stringify({
+			mosaicMethod: "esriMosaicAttribute", sortField: "ZOrder", sortValue: 0, ascending: true,
+			where: "name='" + id.replace(/'/g, "''") + "'",
+		}),
+		f: "image",
+	}, "arraybuffer", signal);
+	return decode(response);
+}
+
 // Decoded tiles, least recently used first. Shared by the 2D map and 3D view.
 const _tiles = new Map();
+const _jobs = new Map();
 
 /**
  * One project's photo over an XYZ tile → 257x257 RGBA, north row first, with
  * one pixel centred on each mesh vertex 0..256. Neighbouring tiles therefore
  * share identical edge pixels. Ground the project does not cover has alpha 0.
  * Recent tiles are cached and shared between callers: treat them as read-only.
+ * Callers wanting the same tile at once share one request and one decode, which
+ * stop when the last of them cancels.
  * Rejects with an AbortError on cancellation, else the reason; neither is cached.
  */
 export async function loadAerial(tile, id, signal) {
@@ -136,22 +156,11 @@ export async function loadAerial(tile, id, signal) {
 		_tiles.set(key, hit);
 		return hit;
 	}
-	const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
-	const { response } = await request("/exportImage", {
-		bbox: [west, north - SIZE * frame.cell, west + SIZE * frame.cell, north].join(","),
-		bboxSR: "3857", imageSR: "3857", size: SIZE + "," + SIZE,
-		// Lossless: separately compressed JPEGs would differ along shared edges.
-		format: "png32", interpolation: "RSP_BilinearInterpolation",
-		mosaicRule: JSON.stringify({
-			mosaicMethod: "esriMosaicAttribute", sortField: "ZOrder", sortValue: 0, ascending: true,
-			where: "name='" + id.replace(/'/g, "''") + "'",
-		}),
-		f: "image",
-	}, "arraybuffer", signal);
-	const rgba = await decode(response);
-	if (signal?.aborted) throw abortError();
-	_tiles.delete(key); // a repeat load may have finished first
-	_tiles.set(key, rgba);
-	if (_tiles.size > CACHE_MAX) _tiles.delete(_tiles.keys().next().value);
-	return rgba;
+	return share(_jobs, key, async (jobSignal) => {
+		const rgba = await fetchAerial(frame, id, jobSignal);
+		if (jobSignal.aborted) throw abortError();
+		_tiles.set(key, rgba);
+		if (_tiles.size > CACHE_MAX) _tiles.delete(_tiles.keys().next().value);
+		return rgba;
+	}, signal, abortError);
 }

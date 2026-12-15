@@ -1,4 +1,5 @@
 import { gmCancel, gmGet } from "../utils/http.js";
+import { share } from "./share.js";
 import { decodeFloatTiff } from "./tiff.js";
 
 /* -- Queensland bare-earth terrain heights -------------------------------
@@ -90,51 +91,10 @@ function imageBytes(buffer) {
 	return buffer;
 }
 
-// Callers asking for the same thing share one job. Each caller's signal only
-// detaches that caller; the job itself stops when nobody is left waiting.
-function share(jobs, key, run, signal) {
-	if (signal && signal.aborted) return Promise.reject(abortError());
-	let job = jobs.get(key);
-	if (!job) {
-		const controller = new AbortController();
-		job = { waiters: 0, controller };
-		jobs.set(key, job);
-		const forget = () => {
-			clearTimeout(job.cancel);
-			if (jobs.get(key) === job) jobs.delete(key);
-		};
-		controller.signal.addEventListener("abort", forget);
-		job.promise = run(controller.signal);
-		job.promise.then(forget, forget);
-	}
-	clearTimeout(job.cancel);
-	job.waiters++;
-	return new Promise((resolve, reject) => {
-		let done = false;
-		const leave = () => {
-			done = true;
-			job.waiters--;
-			if (signal) signal.removeEventListener("abort", onAbort);
-		};
-		const onAbort = () => {
-			if (done) return;
-			leave();
-			reject(abortError());
-			if (job.waiters) return;
-			// During rotation an edge tile can leave and re-enter the view
-			// within a few frames. Reuse its download, but never start a
-			// queued request after its last consumer has gone.
-			if (activeTiles.has(job.controller.signal))
-				job.cancel = setTimeout(() => job.controller.abort(), 300);
-			else job.controller.abort();
-		};
-		if (signal) signal.addEventListener("abort", onAbort);
-		job.promise.then(
-			(value) => { if (!done) { leave(); resolve(value); } },
-			(error) => { if (!done) { leave(); reject(error); } },
-		);
-	});
-}
+// During rotation an edge tile can leave and re-enter the view within a few
+// frames. Reuse its download, but never start a queued request after its last
+// consumer has gone.
+const grace = (jobSignal) => activeTiles.has(jobSignal) ? 300 : 0;
 
 // Survey names are stable; the raster IDs needed to lock one are not, so they
 // are looked up once per page and never stored.
@@ -149,7 +109,7 @@ async function rasterIds(survey, signal) {
 			const ids = data.objectIds || [];
 			if (!ids.length) throw new Error("Queensland terrain: survey not available: " + survey);
 			_rasterIds.set(survey, ids);
-		}, signal);
+		}, signal, abortError);
 	}
 	return _rasterIds.get(survey);
 }
@@ -224,7 +184,7 @@ export function createTerrainSource() {
 				cache.set(key, tile);
 				if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
 				return tile;
-			}, signal);
+			}, signal, abortError, grace);
 		},
 		clear() {
 			cache.clear();

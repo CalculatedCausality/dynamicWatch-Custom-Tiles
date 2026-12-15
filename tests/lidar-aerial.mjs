@@ -9,9 +9,12 @@ const list = rows => JSON.stringify({ features: rows.map(attributes => ({ attrib
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
 // Stand-in for the browser's PNG decoder.
-let size = 257, closed = 0;
+let size = 257, decoded = 0, closed = 0;
 const pixels = new Uint8ClampedArray(257 * 257 * 4);
-globalThis.createImageBitmap = async () => ({ width: size, height: size, close() { closed++; } });
+globalThis.createImageBitmap = async () => {
+	decoded++;
+	return { width: size, height: size, close() { closed++; } };
+};
 globalThis.OffscreenCanvas = class {
 	getContext() { return { drawImage() {}, getImageData: () => ({ data: pixels }) }; }
 };
@@ -156,4 +159,89 @@ test("failed and cancelled loads are not cached", async () => {
 	assert.equal(sent, 4);
 	await load();
 	assert.equal(sent, 4);
+});
+
+test("concurrent loads of one project and tile share a request and a decode", async () => {
+	const sent = [];
+	globalThis.GM_xmlhttpRequest = req => { sent.push(req); return { abort() {} }; };
+	decoded = 0;
+	const loads = [loadAerial(tile, "Shared"), loadAerial({ ...tile }, "Shared"), loadAerial(tile, "Shared")];
+	const others = [loadAerial(tile, "Shared too"), loadAerial({ ...tile, x: tile.x + 1 }, "Shared")];
+	assert.equal(sent.length, 3); // one shared, two that differ
+	sent[0].onload({ status: 200, response: png });
+	const late = loadAerial(tile, "Shared"); // joins while decoding
+	assert.deepEqual(await Promise.all([...loads, late]), [pixels, pixels, pixels, pixels]);
+	assert.equal(decoded, 1);
+	for (const req of sent.slice(1)) req.onload({ status: 200, response: png });
+	await Promise.all(others);
+	assert.equal(sent.length, 3);
+	assert.equal(decoded, 3);
+});
+
+test("a shared load cancels per caller and stops at once with its last one", async () => {
+	const sent = [];
+	let aborted = 0;
+	globalThis.GM_xmlhttpRequest = req => { sent.push(req); return { abort() { aborted++; } }; };
+	const load = (c, id = "Cancel") => loadAerial(tile, id, c?.signal);
+	const [a, b, c, d] = Array.from({ length: 4 }, () => new AbortController());
+
+	const first = load(a), second = load(b);
+	a.abort(); // the caller that started the request leaves
+	await assert.rejects(first, { name: "AbortError" });
+	assert.equal(aborted, 0);
+	const third = load(c); // still joins the running request
+	assert.equal(sent.length, 1);
+	c.abort();
+	await assert.rejects(third, { name: "AbortError" });
+	assert.equal(aborted, 0);
+	b.abort(); // last one: no delay
+	assert.equal(aborted, 1);
+	await assert.rejects(second, { name: "AbortError" });
+
+	const fresh = load(d), steady = load();
+	assert.equal(sent.length, 2); // never joins the cancelled request
+	sent[0].onload({ status: 200, response: png }); // late reply is ignored
+	sent[1].onload({ status: 200, response: png });
+	d.abort(); // during decoding, with one caller left
+	await assert.rejects(fresh, { name: "AbortError" });
+	assert.equal(await steady, pixels);
+	assert.equal(await load(), pixels); // cached for the next caller
+	assert.equal(sent.length, 2);
+});
+
+test("a queued shared load is dropped only when every caller has gone", async () => {
+	const sent = [];
+	globalThis.GM_xmlhttpRequest = req => { sent.push(req); return { abort() {} }; };
+	const busy = [1, 2, 3, 4].map(i => loadAerial({ ...tile, x: tile.x + i }, "Queue"));
+	const controllers = Array.from({ length: 4 }, () => new AbortController());
+	const [goneA, goneB, left, kept] = controllers.map((c, i) => loadAerial(tile, i < 2 ? "Gone" : "Kept", c.signal));
+	assert.equal(sent.length, 4);
+	controllers.slice(0, 3).forEach(c => c.abort());
+	for (const load of [goneA, goneB, left]) await assert.rejects(load, { name: "AbortError" });
+	for (const req of sent.slice()) req.onload({ status: 200, response: png });
+	await Promise.all(busy);
+	assert.equal(sent.length, 5);
+	assert.match(query(sent[4]).get("mosaicRule"), /Kept/);
+	sent[4].onload({ status: 200, response: png });
+	assert.equal(await kept, pixels);
+});
+
+test("a shared failure reaches every caller and the next load tries again", async () => {
+	const sent = [];
+	globalThis.GM_xmlhttpRequest = req => { sent.push(req); return { abort() {} }; };
+	const pair = () => [loadAerial(tile, "Failing"), loadAerial(tile, "Failing")];
+	const network = pair();
+	assert.equal(sent.length, 1);
+	sent[0].onload({ status: 503 });
+	for (const load of network) await assert.rejects(load, /HTTP 503/);
+	const decoding = pair();
+	assert.equal(sent.length, 2);
+	size = 256;
+	sent[1].onload({ status: 200, response: png });
+	for (const load of decoding) await assert.rejects(load, /wrong image size/);
+	size = 257;
+	const retry = pair();
+	assert.equal(sent.length, 3);
+	sent[2].onload({ status: 200, response: png });
+	assert.deepEqual(await Promise.all(retry), [pixels, pixels]);
 });
