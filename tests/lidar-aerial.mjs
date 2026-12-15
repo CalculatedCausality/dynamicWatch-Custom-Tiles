@@ -97,8 +97,9 @@ test("at most four requests run; queued and active ones cancel", async () => {
 
 test("service errors and unexpected images reject without holding a slot", async () => {
 	const error = JSON.stringify({ error: { message: "Bad rule" } });
-	const reply = r => { globalThis.GM_xmlhttpRequest = req => { r ? req.onload(r) : req.onerror(); }; };
+	const reply = r => { globalThis.GM_xmlhttpRequest = req => { r === null ? req.onerror() : req.onload(r); }; };
 	for (const [r, reason] of [
+		[undefined, /Queensland aerials: empty response/],
 		[null, /network/], [{ status: 503 }, /HTTP 503/], [{ status: 200, response: null }, /no image/],
 		[{ status: 200, response: new TextEncoder().encode(error).buffer }, /Bad rule/],
 	]) {

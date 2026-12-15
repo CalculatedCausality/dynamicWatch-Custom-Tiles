@@ -119,7 +119,7 @@ test("every way a request ends frees its slot; queued work stops without being s
 		[req => req.onload({ status: 503 }), /Queensland terrain: HTTP 503/],
 		[req => req.onload({ status: 200, response: null }), /Queensland terrain: empty response/],
 		[req => req.onload({ status: 200, response: error }), /Queensland terrain: Broken/],
-		[req => req.onload(undefined), TypeError],
+		[req => req.onload(undefined), /Queensland terrain: empty response/],
 		[req => req.onload({ status: 200, response: new TextEncoder().encode("{").buffer }), SyntaxError],
 	];
 	const left = [1, 2, 3, 5, 6, 7, 8]; // in the order they were sent

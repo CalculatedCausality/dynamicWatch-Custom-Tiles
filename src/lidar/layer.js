@@ -1,5 +1,5 @@
 import { createTerrainSource, surveysAt } from "./source.js";
-import { prepareTracks, renderTerrain, showTracks } from "./relief.js";
+import { hasGround, prepareTracks, renderTerrain, showTracks } from "./relief.js";
 import { elevationPng, reliefPng } from "./mapbox.js";
 import { dwRegisterMbLayer, dwUnregisterMbLayer } from "../bridge/mapbox-tile-bridge.js";
 import { makePanel } from "./panel.js";
@@ -55,7 +55,7 @@ export class LidarProvider {
 				if (!tile?.data) continue;
 				try {
 					// Show the ground immediately and add marks when ready.
-					if (!tile.analysis && showTracks(settings, tile.resources)) {
+					if (!tile.analysis && showTracks(settings, tile.resources, tile.data.step)) {
 						tile.analysis = prepareTracks(tile.data, tile.abort.signal);
 						tile.analysis?.then(() => {
 							tile.analysis = null;
@@ -65,8 +65,6 @@ export class LidarProvider {
 					const draw = tile.analysis ? { ...settings, tracks: false } : settings;
 					const rgba = renderTerrain(tile.data, draw, false, tile.resources);
 					canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
-					// Coverage depends on the height tile, never the lighting.
-					tile.covered ??= rgba.some((v, i) => i % 4 === 3 && v);
 					tile.done?.(null, canvas);
 				} catch (err) {
 					tile.error = true;
@@ -100,6 +98,15 @@ export class LidarProvider {
 				source.load(coords, settings.survey, tile.abort.signal).then(data => {
 					if (tile.abort.signal.aborted) return;
 					tile.data = data;
+					tile.covered = hasGround(data);
+					if (!tile.covered) {
+						// The new canvas is already clear. Finish Leaflet's tile
+						// without starting comparisons, road lookups or analysis.
+						tile.done = null;
+						done(null, canvas);
+						status();
+						return;
+					}
 					syncComparison(map, source, tile, settings, () => enqueue(canvas));
 					enqueue(canvas);
 				}).catch(err => {
@@ -172,7 +179,7 @@ export class LidarProvider {
 			if (key === "opacity") grid.setOpacity(value / 100);
 			else if (key === "survey") {
 				if (map.hasLayer(grid)) grid.redraw();
-			} else for (const [canvas, tile] of tiles) if (tile.data) {
+			} else for (const [canvas, tile] of tiles) if (tile.covered) {
 				syncComparison(map, source, tile, settings, () => enqueue(canvas));
 				enqueue(canvas);
 			}

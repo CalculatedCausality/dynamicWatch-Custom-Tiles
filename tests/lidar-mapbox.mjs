@@ -229,6 +229,30 @@ test("the overlay matches the flat map and leaves gaps clear", { skip }, async (
 	assert.deepEqual(got, { width: 256, height: 256, said: [], same: true, gap: 0, blank: true });
 });
 
+test("empty survey tiles skip Lost Tracks and share a transparent colour tile, never a DEM", { skip }, async () => {
+	const { encodes, ...got } = await page.evaluate(async () => {
+		const send = Worker.prototype.postMessage, encode = OffscreenCanvas.prototype.convertToBlob;
+		let analyses = 0, encodes = 0;
+		Worker.prototype.postMessage = function (...args) { analyses++; return send.apply(this, args); };
+		OffscreenCanvas.prototype.convertToBlob = function (...args) { encodes++; return encode.apply(this, args); };
+		try {
+			const source = { load: async () => ground((x, y) => y >= 256 ? 100 : null) };
+			const opts = { ...settings, tracks: true, mode: "relief", comparison: "sheet" };
+			const { signal } = new AbortController(), said = [];
+			const results = await Promise.all([0, 1, 2].map(i =>
+				lidar.reliefPng(null, source, { ...at, x: at.x + i }, opts, signal, text => said.push(text))));
+			const { width, height, px } = await decode(results[0]);
+			return { analyses, encodes, said, width, height, clear: px.every(v => !v),
+				dem: await lidar.elevationPng(await source.load()) };
+		} finally {
+			Worker.prototype.postMessage = send;
+			OffscreenCanvas.prototype.convertToBlob = encode;
+		}
+	});
+	assert.ok(encodes <= 1, `Encoded ${encodes} blank tiles`);
+	assert.deepEqual(got, { analyses: 0, said: [], width: 256, height: 256, clear: true, dem: null });
+});
+
 test("a slow comparison holds back only the overlay; failures still draw terrain", { skip }, async () => {
 	const got = await page.evaluate(async () => {
 		const data = ground(hill), old = ground((x, y) => hill(x, y) - 5), { signal } = new AbortController();

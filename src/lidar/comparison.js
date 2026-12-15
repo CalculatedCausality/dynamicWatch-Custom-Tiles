@@ -1,4 +1,5 @@
 import { loadAerial } from "./aerial.js";
+import { hasGround } from "./relief.js";
 import { loadRoadMask } from "./roads.js";
 import { loadSheet } from "./sheet.js";
 
@@ -18,7 +19,7 @@ export function syncComparison(map, source, tile, settings, repaint) {
 			if (controller.signal.aborted) return;
 			item.data = data;
 			item.missing = name === "photo" ? !data.some((v, i) => i % 4 === 3 && v)
-				: name === "reference" && !data.heights.some(Number.isFinite);
+				: name === "reference" && !hasGround(data);
 		}).catch(() => {
 			item.failed = true;
 		}).finally(() => {

@@ -33,6 +33,7 @@ export function requestQueue({ name, limit, timeout, abortError }) {
 					handle = gmGet(url + "?" + new URLSearchParams(query), { responseType, timeout }, (err, r) => {
 						try {
 							if (err) throw new Error(name + ": " + err.message);
+							if (!r) throw new Error(name + ": empty response");
 							if (r.status !== 200) throw new Error(name + ": HTTP " + r.status);
 							settle(resolve, read(r));
 						} catch (error) { settle(reject, error); }

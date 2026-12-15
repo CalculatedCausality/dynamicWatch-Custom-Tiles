@@ -6,6 +6,15 @@ const SIZE = 256, PAD = 16, VERTS = SIZE + 1, RAD = Math.PI / 180;
 /** Candidate benches are drawn in this colour and nothing else uses it. */
 export const TRACK_COLOUR = Object.freeze([255, 0, 200]);
 
+// Only the inner 256 × 256 samples can put a pixel on the map. Ground
+// in the padding alone belongs to neighbouring tiles.
+export function hasGround({ heights, width }) {
+	for (let y = PAD; y < PAD + SIZE; y++) {
+		for (let x = PAD; x < PAD + SIZE; x++) if (Number.isFinite(heights[y * width + x])) return true;
+	}
+	return false;
+}
+
 // Bilinear source heights show facets when zoomed past 1 m, so soften them by
 // about half a metre. Samples beside a gap stay as measured.
 function soften(h, n, passes) {
@@ -140,12 +149,16 @@ async function drain(slot) {
 	slot.busy = false;
 }
 
-export function showTracks(settings, resources) {
-	return settings.tracks && (!settings.hideRoads || resources?.roads?.data);
+function canAnalyse(step) {
+	return step >= TRACK_STEP.min && step <= TRACK_STEP.max;
+}
+
+export function showTracks(settings, resources, step) {
+	return settings.tracks && canAnalyse(step) && (!settings.hideRoads || resources?.roads?.data);
 }
 
 export function prepareTracks({ heights, width, step }, signal) {
-	if (unavailable || signal.aborted || step < TRACK_STEP.min || step > TRACK_STEP.max) return;
+	if (unavailable || signal.aborted || !canAnalyse(step)) return;
 	const ground = groundOf(heights, width, step);
 	if (ground.marks !== undefined) return;
 	if (ground.job) {
@@ -230,7 +243,7 @@ export function renderTerrain({ heights, width, step }, settings = {}, mesh = fa
 	const reference = resources?.reference?.data?.heights;
 	const mix = (settings.blend ?? 65) / 100;
 	let marks = null;
-	if (showTracks(settings, resources)) {
+	if (showTracks(settings, resources, step)) {
 		if (ground.marks === undefined) ground.marks = benchMarks(findBenches(h, n, step), n);
 		marks = ground.marks;
 	}

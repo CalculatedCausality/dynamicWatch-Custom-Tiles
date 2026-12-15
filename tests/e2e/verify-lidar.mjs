@@ -40,6 +40,12 @@ try {
 		pen.fillStyle = "#2277bb";
 		pen.fillRect(0, 0, 32, 32);
 		const png = Uint8Array.from(atob(image.toDataURL().split(",")[1]), c => c.charCodeAt(0)).buffer;
+		function heights(url) {
+			const bytes = terrainTiff(url);
+			// At the survey boundary only the padding touches measured ground.
+			if (window.outsideSurvey) new Float32Array(bytes, 256).fill(-9999, 288 * 16);
+			return bytes;
+		}
 		window.GM_xmlhttpRequest = req => {
 			const q = new URL(req.url).searchParams;
 			calls.push(q);
@@ -48,7 +54,7 @@ try {
 				: req.url.includes("/RoadsAndTracks/")
 				? { status: 200, responseText: JSON.stringify({ features: [] }) }
 				: q.has("bbox")
-				? { status: 200, response: terrainTiff(req.url) }
+				? { status: 200, response: heights(req.url) }
 				: { status: 200, responseText: JSON.stringify(q.has("returnIdsOnly") ? { objectIds: [q.get("where").includes("2014") ? 41 : 42] }
 					: { features: [2022, 2014].map(year => ({ attributes: { name: `Forest_${year}`, year } })) }) }), 5);
 			return { abort: () => clearTimeout(timer) };
@@ -286,6 +292,32 @@ try {
 	await showTab("tracksTab");
 	await page.locator("#hideRoads").check();
 	await page.waitForFunction(() => calls.some(q => q.has("resultRecordCount")));
+	await flat();
+	// Pan beyond the chosen survey. No comparison or road lookup can
+	// contribute a pixel there, even if the controls are adjusted again.
+	const beforeGap = await count();
+	await page.evaluate(() => {
+		window.inside = m.getCenter();
+		window.outsideSurvey = true;
+		m.setView([-23, 149], 17, { animate: false });
+	});
+	await page.waitForFunction(() => statusText().includes("No heights") &&
+		!document.querySelector(".dw-lidar-grid canvas:not(.leaflet-tile-loaded)"));
+	await page.locator("#hideRoads").uncheck();
+	await page.locator("#hideRoads").check();
+	const gap = await page.evaluate(start => {
+		const requests = calls.slice(start);
+		return {
+			terrain: requests.filter(q => q.has("bbox")).length,
+			references: requests.filter(q => q.get("mosaicRule")?.includes("[41]")).length,
+			roads: requests.filter(q => q.has("resultRecordCount")).length,
+		};
+	}, beforeGap);
+	assert.ok(gap.terrain > 0 && !gap.references && !gap.roads, `Beyond survey: ${JSON.stringify(gap)}`);
+	await page.evaluate(() => {
+		window.outsideSurvey = false;
+		m.setView(inside, 17, { animate: false });
+	});
 	await flat();
 	// Changing tabs, folding and narrowing the map must keep every choice.
 	const choices = () => page.evaluate(() => Object.fromEntries(

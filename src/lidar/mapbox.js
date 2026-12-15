@@ -1,5 +1,5 @@
 import { TERRAIN_PAD as PAD } from "./source.js";
-import { prepareTracks, renderTerrain, showTracks } from "./relief.js";
+import { hasGround, prepareTracks, renderTerrain, showTracks } from "./relief.js";
 import { syncComparison, clearComparison, comparisonStatus } from "./comparison.js";
 
 // PNG tiles for the standard (Mapbox GL) 3D view.
@@ -12,13 +12,8 @@ async function encodePng(rgba) {
 	return (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
 }
 
-// Whether the tile itself, not just its margin, has any ground.
-function hasGround({ heights, width }) {
-	for (let y = PAD; y < PAD + SIZE; y++) {
-		for (let x = PAD; x < PAD + SIZE; x++) if (Number.isFinite(heights[y * width + x])) return true;
-	}
-	return false;
-}
+// Blank colour tiles share one PNG. A missing DEM must instead return null.
+let blankRelief;
 
 // A copy with every gap taking the height of the nearest ground, in grid
 // steps. The margin takes part so that neighbouring tiles fill alike.
@@ -95,10 +90,19 @@ export async function reliefPng(map, source, { x, y, z }, settings, signal, onSt
 	try {
 		const data = await source.load(tile, chosen.survey, signal);
 		signal.throwIfAborted();
-		if (hasGround(data)) await loadComparison(map, source, tile, chosen, signal);
+		if (!hasGround(data)) {
+			blankRelief ??= encodePng(new Uint8ClampedArray(SIZE * SIZE * 4)).catch(err => {
+				blankRelief = null;
+				throw err;
+			});
+			const png = await blankRelief;
+			signal.throwIfAborted();
+			return png;
+		}
+		await loadComparison(map, source, tile, chosen, signal);
 		const text = comparisonStatus([tile]);
 		if (text) onStatus(text, text.includes("failed"));
-		if (showTracks(chosen, tile.resources)) {
+		if (showTracks(chosen, tile.resources, data.step)) {
 			await prepareTracks(data, signal);
 			signal.throwIfAborted();
 		}
