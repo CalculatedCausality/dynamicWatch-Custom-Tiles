@@ -83,6 +83,54 @@ test("a returning edge tile reuses an active download; abandoned work still stop
 	await leave();
 	t.mock.timers.tick(400);
 	assert.equal(aborted, 1);
+	const ctrl = new AbortController();
+	const lookup = source.load(tile, "Unseen_2020", ctrl.signal);
+	assert.ok(requests.at(-1).url.includes("returnIdsOnly"));
+	ctrl.abort(); // a survey look-up stops at once
+	assert.equal(aborted, 2);
+	await assert.rejects(lookup, { name: "AbortError" });
+});
+
+test("every way a request ends frees its slot; queued work stops without being sent", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const source = createTerrainSource(), requests = [];
+	let aborted = 0;
+	globalThis.GM_xmlhttpRequest = req => {
+		requests.push(req);
+		return { abort() { aborted++; } };
+	};
+	const load = (i, signal) => source.load({ ...tile, y: tile.y + i }, "latest", signal);
+	const active = new AbortController(), queued = new AbortController();
+	const loads = Array.from({ length: 12 }, (_, i) => load(i, [active, , , , queued][i]?.signal));
+	assert.equal(requests.length, 4); // sent at once, up to the limit
+	queued.abort();
+	await assert.rejects(loads[4], { name: "AbortError" });
+	assert.equal(aborted, 0);
+	active.abort();
+	await assert.rejects(loads[0], { name: "AbortError" });
+	assert.equal(requests.length, 4); // kept briefly in case the tile returns
+	t.mock.timers.tick(300);
+	assert.equal(aborted, 1);
+	assert.equal(requests.length, 5);
+	const error = new TextEncoder().encode('{"error":{"message":"Broken"}}').buffer;
+	const bad = [
+		[req => req.onerror(), /Queensland terrain: network/],
+		[req => req.ontimeout(), /Queensland terrain: timeout/],
+		[req => req.onload({ status: 503 }), /Queensland terrain: HTTP 503/],
+		[req => req.onload({ status: 200, response: null }), /Queensland terrain: empty response/],
+		[req => req.onload({ status: 200, response: error }), /Queensland terrain: Broken/],
+		[req => req.onload(undefined), TypeError],
+		[req => req.onload({ status: 200, response: new TextEncoder().encode("{").buffer }), SyntaxError],
+	];
+	const left = [1, 2, 3, 5, 6, 7, 8]; // in the order they were sent
+	for (const [i, [end, reason]] of bad.entries()) {
+		end(requests[i + 1]);
+		await assert.rejects(loads[left[i]], reason);
+		assert.equal(requests.length, Math.min(6 + i, 11));
+	}
+	for (const req of requests.slice(8)) req.onload({ status: 200, response: terrainTiff(req.url) });
+	await Promise.all(loads.slice(9));
+	assert.ok(requests.every(req => req.anonymous && req.timeout === 30000));
 });
 
 test("bad heights are retried; least recently used tiles expire", async () => {

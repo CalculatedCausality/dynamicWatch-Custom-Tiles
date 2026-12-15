@@ -1,4 +1,4 @@
-import { gmCancel, gmGet } from "../utils/http.js";
+import { requestQueue } from "./request.js";
 import { share } from "./share.js";
 import { decodeFloatTiff } from "./tiff.js";
 
@@ -17,7 +17,6 @@ const TILE = 256;
 export const TERRAIN_PAD = 16;
 export const TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
 const CACHE_MAX = 80; // about 330 kB each
-const CONCURRENCY = 4;
 
 const abortError = () => {
 	const error = new Error("Terrain request cancelled");
@@ -26,54 +25,7 @@ const abortError = () => {
 };
 
 // One queue for every terrain request, however many sources exist.
-let _active = 0;
-const _waiting = [];
-const activeTiles = new WeakSet();
-function pump() {
-	while (_active < CONCURRENCY && _waiting.length) _waiting.shift()();
-}
-
-// Queued GET → bytes or parsed JSON. `signal` cancels it queued or in flight.
-function request(query, path, json, signal) {
-	return new Promise((resolve, reject) => {
-		let handle = null, running = false, settled = false;
-		const settle = (fn, value) => {
-			if (settled) return;
-			settled = true;
-			activeTiles.delete(signal);
-			signal.removeEventListener("abort", onAbort);
-			if (running) _active--;
-			fn(value);
-			pump();
-		};
-		const onAbort = () => {
-			const at = _waiting.indexOf(start);
-			if (at >= 0) _waiting.splice(at, 1);
-			gmCancel(handle);
-			settle(reject, abortError());
-		};
-		const start = () => {
-			running = true;
-			if (path === "/exportImage") activeTiles.add(signal);
-			_active++;
-			try {
-				handle = gmGet(SERVICE + path + "?" + new URLSearchParams(query), {
-					responseType: json ? undefined : "arraybuffer", timeout: 30000,
-				}, (err, r) => {
-					try {
-						if (err) throw new Error("Queensland terrain: " + err.message);
-						if (r.status !== 200) throw new Error("Queensland terrain: HTTP " + r.status);
-						settle(resolve, json ? parseJson(r.responseText) : imageBytes(r.response));
-					} catch (error) { settle(reject, error); }
-				});
-			} catch (error) { settle(reject, error); }
-		};
-		if (signal.aborted) { settled = true; reject(abortError()); return; }
-		signal.addEventListener("abort", onAbort);
-		_waiting.push(start);
-		pump();
-	});
-}
+const queue = requestQueue({ name: "Queensland terrain", limit: 4, timeout: 30000, abortError });
 
 // ArcGIS reports failures as JSON with HTTP 200.
 function parseJson(text) {
@@ -82,7 +34,9 @@ function parseJson(text) {
 	return data;
 }
 
-function imageBytes(buffer) {
+const readJson = (r) => parseJson(r.responseText);
+
+function imageBytes({ response: buffer }) {
 	if (!buffer || !buffer.byteLength) throw new Error("Queensland terrain: empty response");
 	if (new Uint8Array(buffer)[0] === 0x7b) {
 		parseJson(new TextDecoder().decode(buffer));
@@ -93,8 +47,8 @@ function imageBytes(buffer) {
 
 // During rotation an edge tile can leave and re-enter the view within a few
 // frames. Reuse its download, but never start a queued request after its last
-// consumer has gone.
-const grace = (jobSignal) => activeTiles.has(jobSignal) ? 300 : 0;
+// consumer has gone. Survey look-ups have their own signal, so they get none.
+const grace = (jobSignal) => queue.sent(jobSignal) ? 300 : 0;
 
 // Survey names are stable; the raster IDs needed to lock one are not, so they
 // are looked up once per page and never stored.
@@ -103,9 +57,9 @@ const _idJobs = new Map();
 async function rasterIds(survey, signal) {
 	if (!_rasterIds.has(survey)) {
 		await share(_idJobs, survey, async (jobSignal) => {
-			const data = await request({
+			const data = await queue.get(SERVICE + "/query", {
 				where: "name='" + survey.replace(/'/g, "''") + "'", returnIdsOnly: "true", f: "json",
-			}, "/query", true, jobSignal);
+			}, readJson, jobSignal);
 			const ids = data.objectIds || [];
 			if (!ids.length) throw new Error("Queensland terrain: survey not available: " + survey);
 			_rasterIds.set(survey, ids);
@@ -145,7 +99,7 @@ async function fetchTile(tile, survey, signal) {
 			mosaicMethod: "esriMosaicLockRaster", lockRasterIds: await rasterIds(survey, signal),
 		});
 	}
-	const image = decodeFloatTiff(await request(query, "/exportImage", false, signal));
+	const image = decodeFloatTiff(await queue.get(SERVICE + "/exportImage", query, imageBytes, signal, "arraybuffer"));
 	const { origin } = image, tolerance = frame.cell * 0.01;
 	// The service can quietly adjust an extent; misplaced heights are worse than none.
 	if (image.width !== TERRAIN_WIDTH || image.height !== TERRAIN_WIDTH || !origin ||
@@ -202,14 +156,14 @@ export function createTerrainSource() {
 export async function surveysAt(lat, lng, signal) {
 	if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new RangeError("Invalid survey position");
 	// Grouped statistics avoid the megabytes of outlines a normal query returns.
-	const data = await request({
+	const data = await queue.get(SERVICE + "/query", {
 		where: "product_type=8 AND res_value<=1",
 		geometry: JSON.stringify({ x: lng, y: lat }), geometryType: "esriGeometryPoint", inSR: "4326",
 		spatialRel: "esriSpatialRelIntersects",
 		groupByFieldsForStatistics: "name,year,zorder",
 		outStatistics: JSON.stringify([{ statisticType: "count", onStatisticField: "objectid", outStatisticFieldName: "rasters" }]),
 		f: "json",
-	}, "/query", true, signal || new AbortController().signal);
+	}, readJson, signal);
 	if (!Array.isArray(data.features)) throw new Error("Queensland terrain: unexpected survey list");
 	const surveys = new Map();
 	for (const { attributes: a } of data.features) if (a.name && !surveys.has(a.name)) surveys.set(a.name, a);

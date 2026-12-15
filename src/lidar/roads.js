@@ -1,5 +1,5 @@
 import { CFG } from "../config.js";
-import { gmCancel, gmGet } from "../utils/http.js";
+import { requestQueue } from "./request.js";
 import { share } from "./share.js";
 
 /* -- Known roads and tracks ----------------------------------------------
@@ -19,7 +19,6 @@ const BLOCK_ZOOM = 15;
 const PAGE = 2000; // the layer's own limit
 const MAX_PAGES = 5;
 const CACHE_MAX = 64;
-const CONCURRENCY = 2;
 
 const abortError = () => {
 	const error = new Error("Road request cancelled");
@@ -28,54 +27,12 @@ const abortError = () => {
 };
 const fail = (reason) => new Error("Queensland roads: " + reason);
 
-let _active = 0;
-const _waiting = [];
-function pump() {
-	while (_active < CONCURRENCY && _waiting.length) _waiting.shift()();
-}
-
-// Queued GET → parsed page. `signal` cancels it queued or in flight.
-function request(query, signal) {
-	return new Promise((resolve, reject) => {
-		let handle = null, running = false, settled = false;
-		const settle = (fn, value) => {
-			if (settled) return;
-			settled = true;
-			signal.removeEventListener("abort", onAbort);
-			if (running) _active--;
-			fn(value);
-			pump();
-		};
-		const onAbort = () => {
-			const at = _waiting.indexOf(start);
-			if (at >= 0) _waiting.splice(at, 1);
-			gmCancel(handle);
-			settle(reject, abortError());
-		};
-		const start = () => {
-			running = true;
-			_active++;
-			try {
-				handle = gmGet(URL_BASE + "?" + new URLSearchParams(query), { timeout: 30000 }, (err, r) => {
-					try {
-						if (err) throw fail(err.message);
-						if (r.status !== 200) throw fail("HTTP " + r.status);
-						settle(resolve, parsePage(r.responseText));
-					} catch (error) { settle(reject, error); }
-				});
-			} catch (error) { settle(reject, error); }
-		};
-		if (signal.aborted) { settled = true; reject(abortError()); return; }
-		signal.addEventListener("abort", onAbort);
-		_waiting.push(start);
-		pump();
-	});
-}
+const queue = requestQueue({ name: "Queensland roads", limit: 2, timeout: 30000, abortError });
 
 // ArcGIS reports failures as JSON with HTTP 200.
-function parsePage(text) {
+function parsePage({ responseText }) {
 	let data;
-	try { data = JSON.parse(text); } catch (_) { throw fail("unreadable response"); }
+	try { data = JSON.parse(responseText); } catch (_) { throw fail("unreadable response"); }
 	if (data?.error) throw fail(data.error.message || "service error");
 	if (!Array.isArray(data?.features)) throw fail("unexpected response");
 	const sr = data.spatialReference;
@@ -98,12 +55,12 @@ async function fetchBlock({ x, y, z }, signal) {
 	const box = [west - pad, north - span - pad, west + span + pad, north + pad];
 	const segments = [];
 	for (let page = 0; page < MAX_PAGES; page++) {
-		const data = await request({
+		const data = await queue.get(URL_BASE, {
 			where: WHERE, geometry: box.join(","), geometryType: "esriGeometryEnvelope",
 			inSR: "3857", outSR: "3857", spatialRel: "esriSpatialRelIntersects",
 			outFields: "objectid", orderByFields: "objectid", returnGeometry: "true", geometryPrecision: "2",
 			resultOffset: String(page * PAGE), resultRecordCount: String(PAGE), f: "json",
-		}, signal);
+		}, parsePage, signal);
 		for (const feature of data.features) {
 			const paths = feature?.geometry?.paths;
 			if (!Array.isArray(paths)) throw fail("road without a line");

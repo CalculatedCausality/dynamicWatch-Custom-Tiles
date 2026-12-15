@@ -1,5 +1,5 @@
 import { CFG } from "../config.js";
-import { gmCancel, gmGet } from "../utils/http.js";
+import { requestQueue } from "./request.js";
 import { share } from "./share.js";
 import { TERRAIN_PAD, terrainTileFrame } from "./source.js";
 
@@ -11,53 +11,11 @@ import { TERRAIN_PAD, terrainTileFrame } from "./source.js";
  */
 
 const SIZE = 257;
-const CONCURRENCY = 4;
 const CACHE_MAX = 80; // 264 kB each, about 21 MB in all
 
 const abortError = () => Object.assign(new Error("Aerial request cancelled"), { name: "AbortError" });
 
-let _active = 0;
-const _waiting = [];
-function pump() {
-	while (_active < CONCURRENCY && _waiting.length) _waiting.shift()();
-}
-
-// Queued anonymous GET. `signal` cancels it whether queued or in flight.
-function request(path, query, responseType, signal) {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) { reject(abortError()); return; }
-		let handle, running = false, settled = false;
-		const settle = (fn, value) => {
-			if (settled) return;
-			settled = true;
-			signal?.removeEventListener("abort", onAbort);
-			if (running) _active--;
-			fn(value);
-			pump();
-		};
-		const onAbort = () => {
-			const at = _waiting.indexOf(start);
-			if (at >= 0) _waiting.splice(at, 1);
-			gmCancel(handle);
-			settle(reject, abortError());
-		};
-		const start = () => {
-			running = true;
-			_active++;
-			try {
-				handle = gmGet(CFG.QLD_HIST_SERVICE + path + "?" + new URLSearchParams(query),
-					{ responseType, timeout: 45000 }, (err, r) => {
-						if (err) settle(reject, new Error("Queensland aerials: " + err.message));
-						else if (r.status !== 200) settle(reject, new Error("Queensland aerials: HTTP " + r.status));
-						else settle(resolve, r);
-					});
-			} catch (error) { settle(reject, error); }
-		};
-		signal?.addEventListener("abort", onAbort);
-		_waiting.push(start);
-		pump();
-	});
-}
+const queue = requestQueue({ name: "Queensland aerials", limit: 4, timeout: 45000, abortError });
 
 // ArcGIS reports failures as JSON with HTTP 200.
 function parseJson(text) {
@@ -84,13 +42,12 @@ function aerialLabel(name, year) {
  */
 export async function aerialsAt(lat, lng, signal) {
 	if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new RangeError("Invalid aerial position");
-	const { responseText } = await request("/query", {
+	const data = await queue.get(CFG.QLD_HIST_SERVICE + "/query", {
 		where: "category=1",
 		geometry: JSON.stringify({ x: lng, y: lat }), geometryType: "esriGeometryPoint", inSR: "4326",
 		spatialRel: "esriSpatialRelIntersects", // without it the service ignores the point
 		outFields: "name,year,capturestart,zorder", returnGeometry: "false", f: "json",
-	}, undefined, signal);
-	const data = parseJson(responseText);
+	}, (r) => parseJson(r.responseText), signal);
 	if (!Array.isArray(data.features)) throw new Error("Queensland aerials: unexpected project list");
 	const projects = new Map();
 	for (const { attributes: a } of data.features) if (a.name && !projects.has(a.name)) projects.set(a.name, a);
@@ -118,7 +75,7 @@ async function decode(buffer) {
 
 async function fetchAerial(frame, id, signal) {
 	const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
-	const { response } = await request("/exportImage", {
+	const buffer = await queue.get(CFG.QLD_HIST_SERVICE + "/exportImage", {
 		bbox: [west, north - SIZE * frame.cell, west + SIZE * frame.cell, north].join(","),
 		bboxSR: "3857", imageSR: "3857", size: SIZE + "," + SIZE,
 		// Lossless: separately compressed JPEGs would differ along shared edges.
@@ -128,8 +85,8 @@ async function fetchAerial(frame, id, signal) {
 			where: "name='" + id.replace(/'/g, "''") + "'",
 		}),
 		f: "image",
-	}, "arraybuffer", signal);
-	return decode(response);
+	}, (r) => r.response, signal, "arraybuffer");
+	return decode(buffer);
 }
 
 // Decoded tiles, least recently used first. Shared by the 2D map and 3D view.
