@@ -236,7 +236,7 @@ try {
 
 	// Reading a height at the new centre alone wouldn't catch a camera jump.
 	const before3d = await page.evaluate(hill => {
-		const map = window._dwMap, { lat, lng } = map.getCenter();
+		const map = window._dwLayerCtrl._map, { lat, lng } = map.getCenter();
 		return { lat, lng, zoom: map.getZoom(), offset: map.distance([lat, lng], hill) };
 	}, hill);
 	console.log(`Planner: ${survey}, zoom ${before3d.zoom}, ${before3d.offset.toFixed(1)} m from test hill`);
