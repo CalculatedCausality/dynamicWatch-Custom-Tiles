@@ -17,9 +17,13 @@ export function requestQueue({ name, limit, timeout, abortError }) {
 				if (settled) return;
 				settled = true;
 				signal?.removeEventListener("abort", onAbort);
-				running.delete(start);
+				const freed = running.delete(start);
 				fn(value);
-				pump();
+				if (!freed) return;
+				// Removing a view cancels many tiles together. Let the rest
+				// leave the queue before starting replacements for this one.
+				if (signal?.aborted) queueMicrotask(pump);
+				else pump();
 			};
 			const onAbort = () => {
 				const at = waiting.indexOf(start);

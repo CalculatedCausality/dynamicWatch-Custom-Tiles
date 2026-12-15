@@ -142,8 +142,7 @@ export function createTerrainSource() {
 		},
 		clear() {
 			cache.clear();
-			// Cancel queued work first: freeing an active slot pumps the queue.
-			for (const job of [...jobs.values()].reverse()) job.controller.abort();
+			for (const job of jobs.values()) job.controller.abort();
 		},
 	};
 }

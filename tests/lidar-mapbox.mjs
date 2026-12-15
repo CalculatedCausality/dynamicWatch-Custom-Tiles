@@ -221,16 +221,14 @@ test("the overlay matches the flat map and leaves gaps clear", { skip }, async (
 		const data = ground((x, y) => x >= 50 && x < 70 && y > 40 ? null : hill(x, y)), said = [];
 		const source = { load: async () => data };
 		const { width, height, px } = await decode(await lidar.reliefPng(null, source, at, settings, new AbortController().signal, (...s) => said.push(s)));
-		const blank = await decode(await lidar.reliefPng(null, { load: async () => ground(() => null) }, at,
-			{ ...settings, comparison: "sheet" }, new AbortController().signal, (...s) => said.push(s)));
 		return { width, height, said, same: same(px, lidar.renderTerrain(data, settings)),
-			gap: px[(100 * 256 + 60) * 4 + 3], blank: blank.px.every(v => v === 0) };
+			gap: px[(100 * 256 + 60) * 4 + 3] };
 	});
-	assert.deepEqual(got, { width: 256, height: 256, said: [], same: true, gap: 0, blank: true });
+	assert.deepEqual(got, { width: 256, height: 256, said: [], same: true, gap: 0 });
 });
 
 test("empty survey tiles skip Lost Tracks and share a transparent colour tile, never a DEM", { skip }, async () => {
-	const { encodes, ...got } = await page.evaluate(async () => {
+	const got = await page.evaluate(async () => {
 		const send = Worker.prototype.postMessage, encode = OffscreenCanvas.prototype.convertToBlob;
 		let analyses = 0, encodes = 0;
 		Worker.prototype.postMessage = function (...args) { analyses++; return send.apply(this, args); };
@@ -238,19 +236,25 @@ test("empty survey tiles skip Lost Tracks and share a transparent colour tile, n
 		try {
 			const source = { load: async () => ground((x, y) => y >= 256 ? 100 : null) };
 			const opts = { ...settings, tracks: true, mode: "relief", comparison: "sheet" };
-			const { signal } = new AbortController(), said = [];
-			const results = await Promise.all([0, 1, 2].map(i =>
-				lidar.reliefPng(null, source, { ...at, x: at.x + i }, opts, signal, text => said.push(text))));
-			const { width, height, px } = await decode(results[0]);
-			return { analyses, encodes, said, width, height, clear: px.every(v => !v),
+			const leaving = new AbortController(), staying = new AbortController(), said = [];
+			const load = (i, ctrl) => lidar.reliefPng(null, source, { ...at, x: at.x + i }, opts, ctrl.signal, text => said.push(text));
+			const cancelled = load(0, leaving).catch(e => e.name);
+			const other = load(1, staying);
+			// Both loads have received the empty data and are awaiting the PNG.
+			queueMicrotask(() => leaving.abort());
+			const png = await other;
+			const { width, height, px } = await decode(png);
+			const again = await load(2, staying);
+			return { analyses, encodes, said, width, height, clear: px.every(v => !v), cancelled: await cancelled,
+				shared: png === again,
 				dem: await lidar.elevationPng(await source.load()) };
 		} finally {
 			Worker.prototype.postMessage = send;
 			OffscreenCanvas.prototype.convertToBlob = encode;
 		}
 	});
-	assert.ok(encodes <= 1, `Encoded ${encodes} blank tiles`);
-	assert.deepEqual(got, { analyses: 0, said: [], width: 256, height: 256, clear: true, dem: null });
+	assert.deepEqual(got, { analyses: 0, encodes: 1, said: [], width: 256, height: 256, clear: true,
+		cancelled: "AbortError", shared: true, dem: null });
 });
 
 test("a slow comparison holds back only the overlay; failures still draw terrain", { skip }, async () => {
@@ -305,6 +309,35 @@ test("failed heights are reported; cancelling is quiet and stops the comparison"
 	assert.deepEqual(got, {
 		failed: "HTTP 500", reports: [["LiDAR tile failed · retry or choose another survey", true]], cancelled: "AbortError", stopped: true, quiet: true,
 	});
+});
+
+test("discarding a 3D view cancels its photo and road queues without dispatching them", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		const sent = [], stopped = [], said = [];
+		const original = window.GM_xmlhttpRequest;
+		window.GM_xmlhttpRequest = req => {
+			const kind = req.url.includes("/RoadsAndTracks/") ? "roads" : "photo";
+			sent.push(kind);
+			return { abort: () => stopped.push(kind) };
+		};
+		try {
+			const opts = { ...settings, tracks: true, hideRoads: true, comparison: "aerial", aerial: "photo" };
+			const data = ground(hill), source = { load: async () => data };
+			const controllers = Array.from({ length: 12 }, () => new AbortController());
+			const loads = controllers.map(({ signal }, i) => lidar.reliefPng(null, source,
+				{ ...at, x: at.x + i * 4 }, opts, signal, text => said.push(text)).catch(e => e.name));
+			await new Promise(resolve => setTimeout(resolve, 0));
+			const active = sent.slice();
+			for (const c of controllers) c.abort();
+			const cancelled = (await Promise.all(loads)).filter(v => v === "AbortError").length;
+			return { active, sent, stopped, cancelled, said };
+		} finally { window.GM_xmlhttpRequest = original; }
+	});
+	assert.deepEqual(got.active.sort(), ["photo", "photo", "photo", "photo", "roads", "roads"]);
+	assert.deepEqual(got.sent.sort(), got.active);
+	assert.deepEqual(got.stopped.sort(), got.active);
+	assert.equal(got.cancelled, 12);
+	assert.deepEqual(got.said, []);
 });
 
 test("real source tiles share heights along their join", { skip }, async () => {

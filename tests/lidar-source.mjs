@@ -111,6 +111,7 @@ test("every way a request ends frees its slot; queued work stops without being s
 	assert.equal(requests.length, 4); // kept briefly in case the tile returns
 	t.mock.timers.tick(300);
 	assert.equal(aborted, 1);
+	await Promise.resolve(); // the queue resumes after the cancellation batch
 	assert.equal(requests.length, 5);
 	const error = new TextEncoder().encode('{"error":{"message":"Broken"}}').buffer;
 	const bad = [
