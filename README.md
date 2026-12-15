@@ -253,7 +253,7 @@ On dynamic.watch pages, open your userscript manager's menu (the Tampermonkey ic
 
 Turn on **Property → QLD LiDAR** and zoom to level 12 or closer. The top bar controls surface and opacity. Select **LiDAR ▾** for **Lighting**, **Compare** or **Lost Tracks**. Press Escape or tap the map to tuck the settings away.
 
-Under **Compare**, **Years here** checks the centre of the current view. The **Service mosaic** may use coarser elevation data outside LiDAR coverage. Pick a survey to keep that survey as you pan; gaps outside it stay blank. Check again after moving, or switch back to the mosaic.
+Under **Compare**, **Years here** checks the centre of the current view. The **Service mosaic** may use coarser elevation data outside LiDAR coverage. Pick a survey to keep that survey as you pan. Shading stops at the survey edge. In 3D the ground can extend into gaps using nearby heights, especially when zoomed out. Check again after moving, or switch back to the mosaic.
 
 Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity to compare with the underlying map. Use the planner’s usual **3D** cube to switch views. Drag to pan, right-drag to rotate or tilt, and scroll or pinch to zoom. Switch off QLD LiDAR to return to standard terrain without leaving 3D.
 
@@ -380,6 +380,14 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.39.4
+
+- Fix flat ground in the 3D view at zooms 12 and 13, where LiDAR shading could appear without any hills beneath it.
+- Keep more of both surveys in memory during a 3D height comparison so changing the light needs fewer repeat downloads.
+- Skip comparisons and Lost Tracks checks on empty survey tiles. Overlapping requests for the same aerial photo tile now share one download.
+- Drop queued photo and road requests as you leave a view, before they start downloading.
+- Free up space in the 3D tile cache when you change a LiDAR setting or remove the layer.
 
 ### Release notes — 7.39.3
 

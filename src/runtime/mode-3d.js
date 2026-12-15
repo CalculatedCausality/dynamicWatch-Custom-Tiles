@@ -1322,8 +1322,11 @@ export class Mode3DController {
 		if (this._terrainKey && this._terrainKey !== key && mb.getSource(id)) mb.removeSource(id);
 		if (key && this._terrainKey !== key) {
 			const { minzoom, maxzoom, bounds } = terrain;
+			// Mapbox GL 3.7 selects 256px DEM tiles two levels below the
+			// Leaflet view. Allow one more for fractional zooms and the
+			// distant ground on a tilt. The layer still activates at minzoom.
 			mb.addSource(id, { type: "raster-dem", tiles: [dwTileSentinel(key)],
-				tileSize: 256, minzoom, maxzoom, bounds, encoding: "mapbox" });
+				tileSize: 256, minzoom: Math.max(0, minzoom - 3), maxzoom, bounds, encoding: "mapbox" });
 			prepareTerrainTiles(mb.getSource(id), key);
 		}
 		mb.setTerrain({ source: key ? id : "mapbox-dem", exaggeration });

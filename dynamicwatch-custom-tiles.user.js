@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.39.3
+// @version      7.39.4
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -789,7 +789,7 @@
       let lastOid = null;
       let lastAttrs = null;
       let debounce = null;
-      let request4 = null;
+      let request = null;
       let moving = false;
       let gen = 0;
       const clearTip = () => {
@@ -799,10 +799,10 @@
       };
       const identify = (latlng) => {
         const myGen = ++gen;
-        gmCancel(request4);
-        request4 = arcgisIdentify(map, latlng, opts, (err, feat) => {
+        gmCancel(request);
+        request = arcgisIdentify(map, latlng, opts, (err, feat) => {
           if (myGen !== gen) return;
-          request4 = null;
+          request = null;
           if (err) return;
           if (!feat) {
             clearTip();
@@ -839,8 +839,8 @@
       const onLeave = () => {
         clearTimeout(debounce);
         gen++;
-        gmCancel(request4);
-        request4 = null;
+        gmCancel(request);
+        request = null;
         clearTip();
       };
       const onMoveStart = () => {
@@ -882,8 +882,10 @@
   }
   function dwUnregisterMbLayer(lyr) {
     if (lyr && lyr._dwMbKey) {
+      const prefix = lyr._dwMbKey + "/";
       _dwMbLayers.delete(lyr._dwMbKey);
       lyr._dwMbKey = null;
+      for (const id of _dwTileBlobs.keys()) if (id.startsWith(prefix)) _dwTileRetire(id);
     }
   }
   function dwMbProtocolHandler(params) {
@@ -934,6 +936,7 @@
       Promise.resolve().then(() => fetchTile2(z, x, y, controller.signal)).then((bytes) => {
         if (controller.signal.aborted || tile.aborted) return;
         if (!bytes) throw new Error("No terrain here");
+        if (!_dwMbLayers.has(key)) throw new Error("Layer removed");
         cacheTileBlob(id, bytes);
         load.call(this, tile, done);
       }).catch((err) => {
@@ -944,7 +947,7 @@
     };
   }
   function cacheTileBlob(key, bytes) {
-    if (_dwTileBlobs.has(key)) return;
+    if (_dwTileBlobs.has(key) || !_dwMbLayers.has(key.split("/")[0])) return;
     _dwTileBlobs.set(key, URL.createObjectURL(new Blob([bytes], { type: "image/png" })));
     _dwTileEvict();
   }
@@ -957,18 +960,18 @@
     const at = _dwTileFailed.get(cacheKey);
     return at != null && Date.now() - at < DW_TILE_FAIL_RETRY_MS;
   }
+  function _dwTileRetire(id) {
+    const url = _dwTileBlobs.get(id);
+    _dwTileBlobs.delete(id);
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {
+      }
+    }, 30 * 1e3);
+  }
   function _dwTileEvict() {
-    while (_dwTileBlobs.size > DW_TILE_BLOB_MAX) {
-      const first = _dwTileBlobs.keys().next().value;
-      const url = _dwTileBlobs.get(first);
-      _dwTileBlobs.delete(first);
-      setTimeout(() => {
-        try {
-          URL.revokeObjectURL(url);
-        } catch (_) {
-        }
-      }, 30 * 1e3);
-    }
+    while (_dwTileBlobs.size > DW_TILE_BLOB_MAX) _dwTileRetire(_dwTileBlobs.keys().next().value);
   }
 
   // src/ui/planner-toolbar.js
@@ -2290,7 +2293,7 @@
           type: "raster-dem",
           tiles: [dwTileSentinel(key)],
           tileSize: 256,
-          minzoom,
+          minzoom: Math.max(0, minzoom - 3),
           maxzoom,
           bounds,
           encoding: "mapbox"
@@ -3010,6 +3013,101 @@
     }
   };
 
+  // src/lidar/request.js
+  function requestQueue({ name, limit, timeout, abortError: abortError4 }) {
+    const waiting2 = [], running = /* @__PURE__ */ new Map();
+    const pump = () => {
+      while (running.size < limit && waiting2.length) waiting2.shift()();
+    };
+    return {
+      /** Resolves to read(response). `signal` cancels it queued or in flight. */
+      get: (url, query, read, signal, responseType) => new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(abortError4());
+          return;
+        }
+        let handle, settled = false;
+        const settle = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          const freed = running.delete(start);
+          fn(value);
+          if (!freed) return;
+          if (signal?.aborted) queueMicrotask(pump);
+          else pump();
+        };
+        const onAbort = () => {
+          const at = waiting2.indexOf(start);
+          if (at >= 0) waiting2.splice(at, 1);
+          gmCancel(handle);
+          settle(reject, abortError4());
+        };
+        const start = () => {
+          running.set(start, signal);
+          try {
+            handle = gmGet(url + "?" + new URLSearchParams(query), { responseType, timeout }, (err, r) => {
+              try {
+                if (err) throw new Error(name + ": " + err.message);
+                if (!r) throw new Error(name + ": empty response");
+                if (r.status !== 200) throw new Error(name + ": HTTP " + r.status);
+                settle(resolve, read(r));
+              } catch (error) {
+                settle(reject, error);
+              }
+            });
+          } catch (error) {
+            settle(reject, error);
+          }
+        };
+        signal?.addEventListener("abort", onAbort);
+        waiting2.push(start);
+        pump();
+      }),
+      /** Whether a request with this signal has been sent and not finished. */
+      sent: (signal) => [...running.values()].includes(signal)
+    };
+  }
+
+  // src/lidar/share.js
+  function share(jobs, key, run, signal, abortError4, grace2) {
+    if (signal?.aborted) return Promise.reject(abortError4());
+    let job = jobs.get(key);
+    if (!job) {
+      const controller = new AbortController();
+      job = { waiters: 0, controller };
+      jobs.set(key, job);
+      const forget = () => {
+        clearTimeout(job.cancel);
+        if (jobs.get(key) === job) jobs.delete(key);
+      };
+      controller.signal.addEventListener("abort", forget);
+      job.promise = run(controller.signal);
+      job.promise.then(forget, forget);
+    }
+    clearTimeout(job.cancel);
+    job.waiters++;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        job.waiters--;
+        signal?.removeEventListener("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        finish(reject, abortError4());
+        if (job.waiters) return;
+        const wait = grace2?.(job.controller.signal);
+        if (wait) job.cancel = setTimeout(() => job.controller.abort(), wait);
+        else job.controller.abort();
+      };
+      signal?.addEventListener("abort", onAbort);
+      job.promise.then((value) => finish(resolve, value), (error) => finish(reject, error));
+    });
+  }
+
   // src/lidar/tiff.js
   var TYPE_BYTES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
   var MAX_CELLS = 4096 * 4096;
@@ -3096,73 +3194,20 @@
   var TERRAIN_PAD = 16;
   var TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
   var CACHE_MAX = 80;
-  var CONCURRENCY = 4;
+  var COMPARISON_MAX = 2 * CACHE_MAX + 32;
   var abortError = () => {
     const error = new Error("Terrain request cancelled");
     error.name = "AbortError";
     return error;
   };
-  var _active = 0;
-  var _waiting = [];
-  var activeTiles = /* @__PURE__ */ new WeakSet();
-  function pump() {
-    while (_active < CONCURRENCY && _waiting.length) _waiting.shift()();
-  }
-  function request(query, path, json, signal) {
-    return new Promise((resolve, reject) => {
-      let handle = null, running = false, settled = false;
-      const settle = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        activeTiles.delete(signal);
-        signal.removeEventListener("abort", onAbort);
-        if (running) _active--;
-        fn(value);
-        pump();
-      };
-      const onAbort = () => {
-        const at = _waiting.indexOf(start);
-        if (at >= 0) _waiting.splice(at, 1);
-        gmCancel(handle);
-        settle(reject, abortError());
-      };
-      const start = () => {
-        running = true;
-        if (path === "/exportImage") activeTiles.add(signal);
-        _active++;
-        try {
-          handle = gmGet(SERVICE + path + "?" + new URLSearchParams(query), {
-            responseType: json ? void 0 : "arraybuffer",
-            timeout: 3e4
-          }, (err, r) => {
-            try {
-              if (err) throw new Error("Queensland terrain: " + err.message);
-              if (r.status !== 200) throw new Error("Queensland terrain: HTTP " + r.status);
-              settle(resolve, json ? parseJson(r.responseText) : imageBytes(r.response));
-            } catch (error) {
-              settle(reject, error);
-            }
-          });
-        } catch (error) {
-          settle(reject, error);
-        }
-      };
-      if (signal.aborted) {
-        settled = true;
-        reject(abortError());
-        return;
-      }
-      signal.addEventListener("abort", onAbort);
-      _waiting.push(start);
-      pump();
-    });
-  }
+  var queue = requestQueue({ name: "Queensland terrain", limit: 4, timeout: 3e4, abortError });
   function parseJson(text) {
     const data = JSON.parse(text);
     if (data.error) throw new Error("Queensland terrain: " + (data.error.message || "service error"));
     return data;
   }
-  function imageBytes(buffer) {
+  var readJson = (r) => parseJson(r.responseText);
+  function imageBytes({ response: buffer }) {
     if (!buffer || !buffer.byteLength) throw new Error("Queensland terrain: empty response");
     if (new Uint8Array(buffer)[0] === 123) {
       parseJson(new TextDecoder().decode(buffer));
@@ -3170,70 +3215,21 @@
     }
     return buffer;
   }
-  function share(jobs, key, run, signal) {
-    if (signal && signal.aborted) return Promise.reject(abortError());
-    let job = jobs.get(key);
-    if (!job) {
-      const controller = new AbortController();
-      job = { waiters: 0, controller };
-      jobs.set(key, job);
-      const forget = () => {
-        clearTimeout(job.cancel);
-        if (jobs.get(key) === job) jobs.delete(key);
-      };
-      controller.signal.addEventListener("abort", forget);
-      job.promise = run(controller.signal);
-      job.promise.then(forget, forget);
-    }
-    clearTimeout(job.cancel);
-    job.waiters++;
-    return new Promise((resolve, reject) => {
-      let done = false;
-      const leave = () => {
-        done = true;
-        job.waiters--;
-        if (signal) signal.removeEventListener("abort", onAbort);
-      };
-      const onAbort = () => {
-        if (done) return;
-        leave();
-        reject(abortError());
-        if (job.waiters) return;
-        if (activeTiles.has(job.controller.signal))
-          job.cancel = setTimeout(() => job.controller.abort(), 300);
-        else job.controller.abort();
-      };
-      if (signal) signal.addEventListener("abort", onAbort);
-      job.promise.then(
-        (value) => {
-          if (!done) {
-            leave();
-            resolve(value);
-          }
-        },
-        (error) => {
-          if (!done) {
-            leave();
-            reject(error);
-          }
-        }
-      );
-    });
-  }
+  var grace = (jobSignal) => queue.sent(jobSignal) ? 300 : 0;
   var _rasterIds = /* @__PURE__ */ new Map();
   var _idJobs = /* @__PURE__ */ new Map();
   async function rasterIds(survey, signal) {
     if (!_rasterIds.has(survey)) {
       await share(_idJobs, survey, async (jobSignal) => {
-        const data = await request({
+        const data = await queue.get(SERVICE + "/query", {
           where: "name='" + survey.replace(/'/g, "''") + "'",
           returnIdsOnly: "true",
           f: "json"
-        }, "/query", true, jobSignal);
+        }, readJson, jobSignal);
         const ids = data.objectIds || [];
         if (!ids.length) throw new Error("Queensland terrain: survey not available: " + survey);
         _rasterIds.set(survey, ids);
-      }, signal);
+      }, signal, abortError);
     }
     return _rasterIds.get(survey);
   }
@@ -3273,7 +3269,7 @@
         lockRasterIds: await rasterIds(survey, signal)
       });
     }
-    const image = decodeFloatTiff(await request(query, "/exportImage", false, signal));
+    const image = decodeFloatTiff(await queue.get(SERVICE + "/exportImage", query, imageBytes, signal, "arraybuffer"));
     const { origin } = image, tolerance = frame.cell * 0.01;
     if (image.width !== TERRAIN_WIDTH || image.height !== TERRAIN_WIDTH || !origin || Math.abs(origin.west - frame.west) > tolerance || Math.abs(origin.north - frame.north) > tolerance || Math.abs(origin.cellX - frame.cell) * TERRAIN_WIDTH > tolerance || Math.abs(origin.cellY - frame.cell) * TERRAIN_WIDTH > tolerance) {
       throw new Error("Queensland terrain: image does not match the requested tile");
@@ -3282,7 +3278,20 @@
   }
   function createTerrainSource() {
     const cache = /* @__PURE__ */ new Map(), jobs = /* @__PURE__ */ new Map();
+    let limit = CACHE_MAX;
+    function trim() {
+      while (cache.size > limit) cache.delete(cache.keys().next().value);
+    }
     return {
+      set3dComparison(survey, reference) {
+        limit = reference ? COMPARISON_MAX : CACHE_MAX;
+        if (cache.size <= limit) return;
+        for (const [key, entry] of cache) {
+          if (entry.survey !== survey) cache.delete(key);
+          if (cache.size <= limit) return;
+        }
+        trim();
+      },
       async load({ x, y, z }, survey = "latest", signal) {
         if (signal && signal.aborted) throw abortError();
         const key = z + "/" + x + "/" + y + "/" + survey;
@@ -3290,25 +3299,26 @@
         if (hit) {
           cache.delete(key);
           cache.set(key, hit);
-          return hit;
+          return hit.tile;
         }
         return share(jobs, key, async (jobSignal) => {
           const tile = await fetchTile({ x, y, z }, survey, jobSignal);
           if (jobSignal.aborted) throw abortError();
-          cache.set(key, tile);
-          if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+          cache.set(key, { tile, survey });
+          trim();
           return tile;
-        }, signal);
+        }, signal, abortError, grace);
       },
       clear() {
         cache.clear();
-        for (const job of [...jobs.values()].reverse()) job.controller.abort();
+        limit = CACHE_MAX;
+        for (const job of jobs.values()) job.controller.abort();
       }
     };
   }
   async function surveysAt(lat, lng, signal) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new RangeError("Invalid survey position");
-    const data = await request({
+    const data = await queue.get(SERVICE + "/query", {
       where: "product_type=8 AND res_value<=1",
       geometry: JSON.stringify({ x: lng, y: lat }),
       geometryType: "esriGeometryPoint",
@@ -3317,7 +3327,7 @@
       groupByFieldsForStatistics: "name,year,zorder",
       outStatistics: JSON.stringify([{ statisticType: "count", onStatisticField: "objectid", outStatisticFieldName: "rasters" }]),
       f: "json"
-    }, "/query", true, signal || new AbortController().signal);
+    }, readJson, signal);
     if (!Array.isArray(data.features)) throw new Error("Queensland terrain: unexpected survey list");
     const surveys = /* @__PURE__ */ new Map();
     for (const { attributes: a } of data.features) if (a.name && !surveys.has(a.name)) surveys.set(a.name, a);
@@ -3511,6 +3521,12 @@
   var VERTS = SIZE + 1;
   var RAD = Math.PI / 180;
   var TRACK_COLOUR = Object.freeze([255, 0, 200]);
+  function hasGround({ heights, width }) {
+    for (let y = PAD; y < PAD + SIZE; y++) {
+      for (let x = PAD; x < PAD + SIZE; x++) if (Number.isFinite(heights[y * width + x])) return true;
+    }
+    return false;
+  }
   function soften(h, n, passes) {
     let src = h;
     for (let p = 0; p < passes; p++) {
@@ -3632,11 +3648,14 @@
     }
     slot.busy = false;
   }
-  function showTracks(settings, resources) {
-    return settings.tracks && (!settings.hideRoads || resources?.roads?.data);
+  function canAnalyse(step) {
+    return step >= TRACK_STEP.min && step <= TRACK_STEP.max;
+  }
+  function showTracks(settings, resources, step) {
+    return settings.tracks && canAnalyse(step) && (!settings.hideRoads || resources?.roads?.data);
   }
   function prepareTracks({ heights, width, step }, signal) {
-    if (unavailable || signal.aborted || step < TRACK_STEP.min || step > TRACK_STEP.max) return;
+    if (unavailable || signal.aborted || !canAnalyse(step)) return;
     const ground = groundOf(heights, width, step);
     if (ground.marks !== void 0) return;
     if (ground.job) {
@@ -3706,7 +3725,7 @@
     const reference = resources?.reference?.data?.heights;
     const mix = (settings.blend ?? 65) / 100;
     let marks = null;
-    if (showTracks(settings, resources)) {
+    if (showTracks(settings, resources, step)) {
       if (ground.marks === void 0) ground.marks = benchMarks(findBenches(h, n, step), n);
       marks = ground.marks;
     }
@@ -3780,57 +3799,9 @@
 
   // src/lidar/aerial.js
   var SIZE2 = 257;
-  var CONCURRENCY2 = 4;
   var CACHE_MAX2 = 80;
   var abortError2 = () => Object.assign(new Error("Aerial request cancelled"), { name: "AbortError" });
-  var _active2 = 0;
-  var _waiting2 = [];
-  function pump2() {
-    while (_active2 < CONCURRENCY2 && _waiting2.length) _waiting2.shift()();
-  }
-  function request2(path, query, responseType, signal) {
-    return new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(abortError2());
-        return;
-      }
-      let handle, running = false, settled = false;
-      const settle = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener("abort", onAbort);
-        if (running) _active2--;
-        fn(value);
-        pump2();
-      };
-      const onAbort = () => {
-        const at = _waiting2.indexOf(start);
-        if (at >= 0) _waiting2.splice(at, 1);
-        gmCancel(handle);
-        settle(reject, abortError2());
-      };
-      const start = () => {
-        running = true;
-        _active2++;
-        try {
-          handle = gmGet(
-            CFG.QLD_HIST_SERVICE + path + "?" + new URLSearchParams(query),
-            { responseType, timeout: 45e3 },
-            (err, r) => {
-              if (err) settle(reject, new Error("Queensland aerials: " + err.message));
-              else if (r.status !== 200) settle(reject, new Error("Queensland aerials: HTTP " + r.status));
-              else settle(resolve, r);
-            }
-          );
-        } catch (error) {
-          settle(reject, error);
-        }
-      };
-      signal?.addEventListener("abort", onAbort);
-      _waiting2.push(start);
-      pump2();
-    });
-  }
+  var queue2 = requestQueue({ name: "Queensland aerials", limit: 4, timeout: 45e3, abortError: abortError2 });
   function parseJson2(text) {
     const data = JSON.parse(text);
     if (data.error) throw new Error("Queensland aerials: " + (data.error.message || "service error"));
@@ -3842,7 +3813,7 @@
   }
   async function aerialsAt(lat, lng, signal) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new RangeError("Invalid aerial position");
-    const { responseText } = await request2("/query", {
+    const data = await queue2.get(CFG.QLD_HIST_SERVICE + "/query", {
       where: "category=1",
       geometry: JSON.stringify({ x: lng, y: lat }),
       geometryType: "esriGeometryPoint",
@@ -3852,8 +3823,7 @@
       outFields: "name,year,capturestart,zorder",
       returnGeometry: "false",
       f: "json"
-    }, void 0, signal);
-    const data = parseJson2(responseText);
+    }, (r) => parseJson2(r.responseText), signal);
     if (!Array.isArray(data.features)) throw new Error("Queensland aerials: unexpected project list");
     const projects = /* @__PURE__ */ new Map();
     for (const { attributes: a } of data.features) if (a.name && !projects.has(a.name)) projects.set(a.name, a);
@@ -3875,20 +3845,9 @@
       bitmap.close();
     }
   }
-  var _tiles = /* @__PURE__ */ new Map();
-  async function loadAerial(tile, id, signal) {
-    if (!id || typeof id !== "string") throw new RangeError("Invalid aerial project");
-    const frame = terrainTileFrame(tile);
-    if (signal?.aborted) throw abortError2();
-    const key = [tile.z, tile.x, tile.y, id].join("/");
-    const hit = _tiles.get(key);
-    if (hit) {
-      _tiles.delete(key);
-      _tiles.set(key, hit);
-      return hit;
-    }
+  async function fetchAerial(frame, id, signal) {
     const west = frame.west + TERRAIN_PAD * frame.cell, north = frame.north - TERRAIN_PAD * frame.cell;
-    const { response } = await request2("/exportImage", {
+    const buffer = await queue2.get(CFG.QLD_HIST_SERVICE + "/exportImage", {
       bbox: [west, north - SIZE2 * frame.cell, west + SIZE2 * frame.cell, north].join(","),
       bboxSR: "3857",
       imageSR: "3857",
@@ -3904,13 +3863,29 @@
         where: "name='" + id.replace(/'/g, "''") + "'"
       }),
       f: "image"
-    }, "arraybuffer", signal);
-    const rgba = await decode(response);
+    }, (r) => r.response, signal, "arraybuffer");
+    return decode(buffer);
+  }
+  var _tiles = /* @__PURE__ */ new Map();
+  var _jobs = /* @__PURE__ */ new Map();
+  async function loadAerial(tile, id, signal) {
+    if (!id || typeof id !== "string") throw new RangeError("Invalid aerial project");
+    const frame = terrainTileFrame(tile);
     if (signal?.aborted) throw abortError2();
-    _tiles.delete(key);
-    _tiles.set(key, rgba);
-    if (_tiles.size > CACHE_MAX2) _tiles.delete(_tiles.keys().next().value);
-    return rgba;
+    const key = [tile.z, tile.x, tile.y, id].join("/");
+    const hit = _tiles.get(key);
+    if (hit) {
+      _tiles.delete(key);
+      _tiles.set(key, hit);
+      return hit;
+    }
+    return share(_jobs, key, async (jobSignal) => {
+      const rgba = await fetchAerial(frame, id, jobSignal);
+      if (jobSignal.aborted) throw abortError2();
+      _tiles.set(key, rgba);
+      if (_tiles.size > CACHE_MAX2) _tiles.delete(_tiles.keys().next().value);
+      return rgba;
+    }, signal, abortError2);
   }
 
   // src/lidar/roads.js
@@ -3923,66 +3898,17 @@
   var PAGE = 2e3;
   var MAX_PAGES = 5;
   var CACHE_MAX3 = 64;
-  var CONCURRENCY3 = 2;
   var abortError3 = () => {
     const error = new Error("Road request cancelled");
     error.name = "AbortError";
     return error;
   };
   var fail = (reason) => new Error("Queensland roads: " + reason);
-  var _active3 = 0;
-  var _waiting3 = [];
-  function pump3() {
-    while (_active3 < CONCURRENCY3 && _waiting3.length) _waiting3.shift()();
-  }
-  function request3(query, signal) {
-    return new Promise((resolve, reject) => {
-      let handle = null, running = false, settled = false;
-      const settle = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener("abort", onAbort);
-        if (running) _active3--;
-        fn(value);
-        pump3();
-      };
-      const onAbort = () => {
-        const at = _waiting3.indexOf(start);
-        if (at >= 0) _waiting3.splice(at, 1);
-        gmCancel(handle);
-        settle(reject, abortError3());
-      };
-      const start = () => {
-        running = true;
-        _active3++;
-        try {
-          handle = gmGet(URL_BASE + "?" + new URLSearchParams(query), { timeout: 3e4 }, (err, r) => {
-            try {
-              if (err) throw fail(err.message);
-              if (r.status !== 200) throw fail("HTTP " + r.status);
-              settle(resolve, parsePage(r.responseText));
-            } catch (error) {
-              settle(reject, error);
-            }
-          });
-        } catch (error) {
-          settle(reject, error);
-        }
-      };
-      if (signal.aborted) {
-        settled = true;
-        reject(abortError3());
-        return;
-      }
-      signal.addEventListener("abort", onAbort);
-      _waiting3.push(start);
-      pump3();
-    });
-  }
-  function parsePage(text) {
+  var queue3 = requestQueue({ name: "Queensland roads", limit: 2, timeout: 3e4, abortError: abortError3 });
+  function parsePage({ responseText }) {
     let data;
     try {
-      data = JSON.parse(text);
+      data = JSON.parse(responseText);
     } catch (_) {
       throw fail("unreadable response");
     }
@@ -4003,7 +3929,7 @@
     const box = [west - pad, north - span - pad, west + span + pad, north + pad];
     const segments = [];
     for (let page = 0; page < MAX_PAGES; page++) {
-      const data = await request3({
+      const data = await queue3.get(URL_BASE, {
         where: WHERE,
         geometry: box.join(","),
         geometryType: "esriGeometryEnvelope",
@@ -4017,7 +3943,7 @@
         resultOffset: String(page * PAGE),
         resultRecordCount: String(PAGE),
         f: "json"
-      }, signal);
+      }, parsePage, signal);
       for (const feature of data.features) {
         const paths = feature?.geometry?.paths;
         if (!Array.isArray(paths)) throw fail("road without a line");
@@ -4037,7 +3963,7 @@
     throw fail("too many roads for one tile");
   }
   var _blocks = /* @__PURE__ */ new Map();
-  var _jobs = /* @__PURE__ */ new Map();
+  var _jobs2 = /* @__PURE__ */ new Map();
   function loadBlock(block, signal) {
     const key = block.z + "/" + block.x + "/" + block.y;
     const hit = _blocks.get(key);
@@ -4046,40 +3972,13 @@
       _blocks.set(key, hit);
       return Promise.resolve(hit);
     }
-    let job = _jobs.get(key);
-    if (!job) {
-      const controller = new AbortController();
-      job = { waiters: 0, controller };
-      _jobs.set(key, job);
-      const forget = () => {
-        if (_jobs.get(key) === job) _jobs.delete(key);
-      };
-      controller.signal.addEventListener("abort", forget);
-      job.promise = fetchBlock(block, controller.signal).then((segments) => {
-        if (controller.signal.aborted) throw abortError3();
-        _blocks.set(key, segments);
-        if (_blocks.size > CACHE_MAX3) _blocks.delete(_blocks.keys().next().value);
-        return segments;
-      });
-      job.promise.then(forget, forget);
-    }
-    job.waiters++;
-    return new Promise((resolve, reject) => {
-      let done = false;
-      const finish = (fn, value) => {
-        if (done) return;
-        done = true;
-        job.waiters--;
-        signal?.removeEventListener("abort", onAbort);
-        fn(value);
-      };
-      const onAbort = () => {
-        finish(reject, abortError3());
-        if (!job.waiters) job.controller.abort();
-      };
-      signal?.addEventListener("abort", onAbort);
-      job.promise.then((value) => finish(resolve, value), (error) => finish(reject, error));
-    });
+    return share(_jobs2, key, async (jobSignal) => {
+      const segments = await fetchBlock(block, jobSignal);
+      if (jobSignal.aborted) throw abortError3();
+      _blocks.set(key, segments);
+      if (_blocks.size > CACHE_MAX3) _blocks.delete(_blocks.keys().next().value);
+      return segments;
+    }, signal, abortError3);
   }
   function drawMask({ x, y, z }, segments) {
     const mask = new Uint8Array(SIZE3 * SIZE3);
@@ -4869,6 +4768,9 @@
   }
 
   // src/lidar/comparison.js
+  function referenceSurvey({ comparison, survey, reference }) {
+    return comparison === "difference" && reference && survey !== "latest" && survey !== reference ? reference : null;
+  }
   function syncComparison(map, source, tile, settings, repaint) {
     const resources = tile.resources ?? (tile.resources = {});
     function use(name, key, load) {
@@ -4882,7 +4784,7 @@
       Promise.resolve().then(() => load(controller.signal)).then((data) => {
         if (controller.signal.aborted) return;
         item.data = data;
-        item.missing = name === "photo" ? !data.some((v2, i) => i % 4 === 3 && v2) : name === "reference" && !data.heights.some(Number.isFinite);
+        item.missing = name === "photo" ? !data.some((v2, i) => i % 4 === 3 && v2) : name === "reference" && !hasGround(data);
       }).catch(() => {
         item.failed = true;
       }).finally(() => {
@@ -4890,10 +4792,11 @@
         if (!controller.signal.aborted) repaint();
       });
     }
-    const { comparison, reference, aerial } = settings;
+    const { comparison, aerial } = settings;
+    const reference = referenceSurvey(settings);
     const photo = comparison === "sheet" ? `sheet:${settings.sheetVersion}` : comparison === "aerial" && aerial ? `aerial:${aerial}` : null;
     use("photo", photo, (signal) => comparison === "sheet" ? loadSheet(map, tile, signal) : loadAerial(tile, aerial, signal));
-    use("reference", comparison === "difference" && reference && settings.survey !== "latest" && settings.survey !== reference ? reference : null, (signal) => source.load(tile, reference, signal));
+    use("reference", reference, (signal) => source.load(tile, reference, signal));
     use(
       "roads",
       settings.tracks && settings.hideRoads && tile.z === 17 ? "roads" : null,
@@ -4923,27 +4826,22 @@
     canvas.getContext("2d", { willReadFrequently: true }).putImageData(new ImageData(rgba, SIZE4, SIZE4), 0, 0);
     return (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
   }
-  function hasGround({ heights, width }) {
-    for (let y = TERRAIN_PAD; y < TERRAIN_PAD + SIZE4; y++) {
-      for (let x = TERRAIN_PAD; x < TERRAIN_PAD + SIZE4; x++) if (Number.isFinite(heights[y * width + x])) return true;
-    }
-    return false;
-  }
+  var blankRelief;
   function fillGaps({ heights, width }) {
     if (!heights.includes(NaN)) return heights;
-    const filled = heights.slice(), queue = new Int32Array(heights.length);
+    const filled = heights.slice(), queue4 = new Int32Array(heights.length);
     let end = 0;
     for (let i = 0; i < filled.length; i++) {
-      if (Number.isFinite(filled[i])) queue[end++] = i;
+      if (Number.isFinite(filled[i])) queue4[end++] = i;
       else filled[i] = NaN;
     }
     if (end === filled.length) return filled;
     for (let at = 0; at < end; at++) {
-      const i = queue[at], x = i % width;
+      const i = queue4[at], x = i % width;
       const spread = (j) => {
         if (filled[j] === filled[j]) return;
         filled[j] = filled[i];
-        queue[end++] = j;
+        queue4[end++] = j;
       };
       if (x) spread(i - 1);
       if (x < width - 1) spread(i + 1);
@@ -4984,10 +4882,19 @@
     try {
       const data = await source.load(tile, chosen.survey, signal);
       signal.throwIfAborted();
-      if (hasGround(data)) await loadComparison(map, source, tile, chosen, signal);
+      if (!hasGround(data)) {
+        blankRelief ?? (blankRelief = encodePng(new Uint8ClampedArray(SIZE4 * SIZE4 * 4)).catch((err) => {
+          blankRelief = null;
+          throw err;
+        }));
+        const png2 = await blankRelief;
+        signal.throwIfAborted();
+        return png2;
+      }
+      await loadComparison(map, source, tile, chosen, signal);
       const text = comparisonStatus([tile]);
       if (text) onStatus(text, text.includes("failed"));
-      if (showTracks(chosen, tile.resources)) {
+      if (showTracks(chosen, tile.resources, data.step)) {
         await prepareTracks(data, signal);
         signal.throwIfAborted();
       }
@@ -5346,7 +5253,7 @@
           const tile = tiles.get(canvas);
           if (!tile?.data) continue;
           try {
-            if (!tile.analysis && showTracks(settings, tile.resources)) {
+            if (!tile.analysis && showTracks(settings, tile.resources, tile.data.step)) {
               tile.analysis = prepareTracks(tile.data, tile.abort.signal);
               tile.analysis?.then(() => {
                 tile.analysis = null;
@@ -5356,7 +5263,6 @@
             const draw = tile.analysis ? { ...settings, tracks: false } : settings;
             const rgba = renderTerrain(tile.data, draw, false, tile.resources);
             canvas.getContext("2d").putImageData(new ImageData(rgba, 256, 256), 0, 0);
-            tile.covered ?? (tile.covered = rgba.some((v2, i) => i % 4 === 3 && v2));
             tile.done?.(null, canvas);
           } catch (err) {
             tile.error = true;
@@ -5390,6 +5296,13 @@
           source.load(coords, settings.survey, tile.abort.signal).then((data) => {
             if (tile.abort.signal.aborted) return;
             tile.data = data;
+            tile.covered = hasGround(data);
+            if (!tile.covered) {
+              tile.done = null;
+              done(null, canvas);
+              status();
+              return;
+            }
             syncComparison(map, source, tile, settings, () => enqueue(canvas));
             enqueue(canvas);
           }).catch((err) => {
@@ -5424,7 +5337,9 @@
       }
       function sync() {
         if (!map) return;
-        const hidden = in3d() || map.getContainer().classList.contains("dw-vex-perspective-active");
+        const active3d = in3d();
+        const hidden = active3d || map.getContainer().classList.contains("dw-vex-perspective-active");
+        source.set3dComparison(settings.survey, active3d && referenceSurvey(settings));
         map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
         if (hidden) grid.remove();
         else if (!map.hasLayer(grid)) grid.addTo(map);
@@ -5461,11 +5376,11 @@
       }
       function change(key, value) {
         settings[key] = value;
-        if (key === "comparison") sync();
+        if (key === "comparison" || key === "reference" || key === "survey") sync();
         if (key === "opacity") grid.setOpacity(value / 100);
         else if (key === "survey") {
           if (map.hasLayer(grid)) grid.redraw();
-        } else for (const [canvas, tile] of tiles) if (tile.data) {
+        } else for (const [canvas, tile] of tiles) if (tile.covered) {
           syncComparison(map, source, tile, settings, () => enqueue(canvas));
           enqueue(canvas);
         }
@@ -7258,14 +7173,14 @@
       },
       _pumpPixelProjection() {
         if (this._interactionHandle || !this._interactionQueue.length) return;
-        const request4 = this._interactionQueue.shift();
-        if (request4.generation !== this._generation || !this._frameIsLive(request4.frame)) {
-          if (request4.generation === this._generation && request4.onError && (!request4.isCurrent || request4.isCurrent())) request4.onError();
+        const request = this._interactionQueue.shift();
+        if (request.generation !== this._generation || !this._frameIsLive(request.frame)) {
+          if (request.generation === this._generation && request.onError && (!request.isCurrent || request.isCurrent())) request.onError();
           this._pumpPixelProjection();
           return;
         }
-        if (request4.action) {
-          if (!request4.isCurrent || request4.isCurrent()) request4.action();
+        if (request.action) {
+          if (!request.isCurrent || request.isCurrent()) request.action();
           this._pumpPixelProjection();
           return;
         }
@@ -7279,16 +7194,16 @@
           if (this._interactionHandle === handle || this._interactionHandle === pending) {
             this._interactionHandle = null;
           }
-          const active = request4.generation === this._generation && (!request4.isCurrent || request4.isCurrent());
+          const active = request.generation === this._generation && (!request.isCurrent || request.isCurrent());
           if (active) {
-            const exact = this._frameIsLive(request4.frame) && points && points[0];
+            const exact = this._frameIsLive(request.frame) && points && points[0];
             if (exact && Number.isFinite(exact[0]) && Number.isFinite(exact[1])) {
-              request4.callback(exact);
-            } else if (request4.onError) request4.onError();
+              request.callback(exact);
+            } else if (request.onError) request.onError();
           }
           if (handle !== null) this._pumpPixelProjection();
         };
-        handle = options.transformPoints(request4.frame, [request4.pixel], "pixel-2-world", finish);
+        handle = options.transformPoints(request.frame, [request.pixel], "pixel-2-world", finish);
         if (settled || handle && handle.completed) {
           this._interactionHandle = null;
           this._pumpPixelProjection();
@@ -8290,11 +8205,11 @@
           this._lookups.set(best.key, "none");
           return;
         }
-        const generation = this._generation, request4 = { cancelled: false };
+        const generation = this._generation, request = { cancelled: false };
         this._lookups.set(best.key, "pending");
-        this._lookupHandle = request4;
+        this._lookupHandle = request;
         options.findNeighbour(frame, ground[0], ground[1], (found) => {
-          if (request4.cancelled || generation !== this._generation || frame !== this._frame) return;
+          if (request.cancelled || generation !== this._generation || frame !== this._frame) return;
           this._lookupHandle = null;
           this._lookups.set(best.key, found ? "found" : "none");
           if (found) this.addNeighbour(found);
@@ -8429,10 +8344,10 @@
             draw();
             continue;
           }
-          const generation = this._generation, request4 = { handle: null };
-          this._neighbourRouteHandle = request4;
-          request4.handle = options.transformPoints(neighbour.frame, flat, "world-2-pixel", (pixels) => {
-            if (this._neighbourRouteHandle === request4) this._neighbourRouteHandle = null;
+          const generation = this._generation, request = { handle: null };
+          this._neighbourRouteHandle = request;
+          request.handle = options.transformPoints(neighbour.frame, flat, "world-2-pixel", (pixels) => {
+            if (this._neighbourRouteHandle === request) this._neighbourRouteHandle = null;
             if (generation !== this._generation || !neighbour.routeSvg || this._neighbours.get(neighbour.frame.name) !== neighbour) return;
             if (key !== this._currentRouteKey()) {
               this._requestNeighbourRoutes();
@@ -9020,7 +8935,7 @@
       cb(null);
       return;
     }
-    const request4 = {
+    const request = {
       aborted: false,
       completed: false,
       handles: [],
@@ -9031,9 +8946,9 @@
       }
     };
     _ensureQueryAuth((token, session) => {
-      if (request4.aborted) return;
+      if (request.aborted) return;
       if (!token) {
-        request4.completed = true;
+        request.completed = true;
         cb(null);
         return;
       }
@@ -9052,9 +8967,9 @@
       let remaining = chunks.length;
       let nextChunk = 0, active = 0;
       let successfulChunks = 0, failedChunks = 0;
-      const pump4 = () => {
+      const pump = () => {
         const maxConcurrent = operation === "world-2-pixel" && groundDem === "untried" ? 2 : 4;
-        while (!request4.aborted && active < maxConcurrent && nextChunk < chunks.length) {
+        while (!request.aborted && active < maxConcurrent && nextChunk < chunks.length) {
           const chunk = chunks[nextChunk++];
           active++;
           const coords = chunk.points.map((p) => `${Number(p[0])} ${Number(p[1])}`);
@@ -9076,8 +8991,8 @@
                 headers: _vexcelOriginHeaders({ "Content-Type": "application/json" })
               },
               (err, data, raw) => {
-                if (request4.aborted) return;
-                request4.handles = request4.handles.filter((item) => item !== handle);
+                if (request.aborted) return;
+                request.handles = request.handles.filter((item) => item !== handle);
                 const answered = !err && data && Array.isArray(data.points);
                 const status = raw && raw.status || 0;
                 if (ground && answered) groundDem = "accepted";
@@ -9105,22 +9020,22 @@
                       chunkResult[i] = result[chunk.start + i] = [x, y];
                     }
                   }
-                  if (onProgress && !request4.aborted) onProgress(chunkResult, chunk.start);
+                  if (onProgress && !request.aborted) onProgress(chunkResult, chunk.start);
                 } else failedChunks++;
                 if (--remaining === 0) {
-                  request4.completed = true;
+                  request.completed = true;
                   cb(result, { successfulChunks, failedChunks });
-                } else pump4();
+                } else pump();
               }
             );
-            request4.handles.push(handle);
+            request.handles.push(handle);
           };
           send(groundDem !== "refused");
         }
       };
-      pump4();
+      pump();
     });
-    return request4;
+    return request;
   }
   var _vexCtl = null;
   var _vexLayer = null;
@@ -14221,10 +14136,10 @@
         this._fetch();
       },
       _cancel(keep) {
-        for (const [key, request4] of this._inflight) {
+        for (const [key, request] of this._inflight) {
           if (keep?.has(key)) continue;
           this._inflight.delete(key);
-          gmCancel(request4.handle);
+          gmCancel(request.handle);
         }
       },
       _fetch() {
@@ -14312,19 +14227,19 @@
             previous.complete = complete;
             continue;
           }
-          const request4 = { complete };
-          this._inflight.set(tk, request4);
+          const request = { complete };
+          this._inflight.set(tk, request);
           const fetchTile2 = opts.fetchTile || ((z, tx, ty, cb) => gmGet(
             opts.tileUrl(z, tx, ty),
             { responseType: "arraybuffer", timeout: timeoutMs },
             cb
           ));
-          request4.handle = fetchTile2(
+          request.handle = fetchTile2(
             tz,
             x,
             y,
             (err, r) => {
-              if (this._inflight.get(tk) !== request4 || !this._group) return;
+              if (this._inflight.get(tk) !== request || !this._group) return;
               this._inflight.delete(tk);
               let failed = false;
               if (!err && r && r.status === 200 && r.response) {
@@ -14355,7 +14270,7 @@
                 failed = true;
                 if (opts.onTileError && !err && r) opts.onTileError(r.status);
               }
-              request4.complete(failed);
+              request.complete(failed);
             }
           );
         }
@@ -17188,7 +17103,7 @@
         return;
       }
       let next = 0, active = 0, finished = false;
-      const pump4 = () => {
+      const pump = () => {
         if (finished) return;
         if (next >= urls.length && !active) {
           finished = true;
@@ -17206,11 +17121,11 @@
               done(tok);
               return;
             }
-            pump4();
+            pump();
           });
         }
       };
-      pump4();
+      pump();
     });
   }
   var NOTES = {
@@ -17873,7 +17788,7 @@
       if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
       else cb(null, values);
     };
-    const pump4 = () => {
+    const pump = () => {
       while (!cancelled2 && inflight.size < 4 && next < keys.length) {
         const key = keys[next++];
         const cached = _tiles2.get(key);
@@ -17896,7 +17811,7 @@
               fill(key, heights);
             } else failed++;
             done++;
-            pump4();
+            pump();
           };
           if (err || !buffer) {
             settle(null);
@@ -17907,7 +17822,7 @@
       }
       finish();
     };
-    pump4();
+    pump();
     return {
       cancel() {
         cancelled2 = true;
@@ -18358,7 +18273,7 @@
       finished = true;
       cb(null, { tiles: results.filter(Boolean), failed });
     };
-    const pump4 = () => {
+    const pump = () => {
       while (!cancelled2 && inflight.size < concurrency && next < tiles.length) {
         const i = next++;
         const [x, y] = tiles[i];
@@ -18394,14 +18309,14 @@
             } else failed++;
             completed++;
             progress();
-            pump4();
+            pump();
           });
         };
         attempt(false);
       }
       finish();
     };
-    pump4();
+    pump();
     return {
       cancel() {
         cancelled2 = true;

@@ -17,6 +17,9 @@ const TILE = 256;
 export const TERRAIN_PAD = 16;
 export const TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
 const CACHE_MAX = 80; // about 330 kB each
+// A tilted view can need two surveys for each shaded tile PLUS coarser
+// terrain. Allow up to 64 MB of raw heights only while comparing in 3D.
+const COMPARISON_MAX = 2 * CACHE_MAX + 32;
 
 const abortError = () => {
 	const error = new Error("Terrain request cancelled");
@@ -122,7 +125,22 @@ async function fetchTile(tile, survey, signal) {
  */
 export function createTerrainSource() {
 	const cache = new Map(), jobs = new Map();
+	let limit = CACHE_MAX;
+	function trim() {
+		while (cache.size > limit) cache.delete(cache.keys().next().value);
+	}
 	return {
+		set3dComparison(survey, reference) {
+			limit = reference ? COMPARISON_MAX : CACHE_MAX;
+			if (cache.size <= limit) return;
+			// When the comparison ends, keep the ground still on screen
+			// ahead of the reference tiles, which usually arrived last.
+			for (const [key, entry] of cache) {
+				if (entry.survey !== survey) cache.delete(key);
+				if (cache.size <= limit) return;
+			}
+			trim();
+		},
 		async load({ x, y, z }, survey = "latest", signal) {
 			if (signal && signal.aborted) throw abortError();
 			const key = z + "/" + x + "/" + y + "/" + survey;
@@ -130,18 +148,19 @@ export function createTerrainSource() {
 			if (hit) {
 				cache.delete(key);
 				cache.set(key, hit);
-				return hit;
+				return hit.tile;
 			}
 			return share(jobs, key, async (jobSignal) => {
 				const tile = await fetchTile({ x, y, z }, survey, jobSignal);
 				if (jobSignal.aborted) throw abortError();
-				cache.set(key, tile);
-				if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+				cache.set(key, { tile, survey });
+				trim();
 				return tile;
 			}, signal, abortError, grace);
 		},
 		clear() {
 			cache.clear();
+			limit = CACHE_MAX;
 			for (const job of jobs.values()) job.controller.abort();
 		},
 	};

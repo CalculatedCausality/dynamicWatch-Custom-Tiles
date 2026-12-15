@@ -3,6 +3,10 @@ import { hasGround } from "./relief.js";
 import { loadRoadMask } from "./roads.js";
 import { loadSheet } from "./sheet.js";
 
+export function referenceSurvey({ comparison, survey, reference }) {
+	return comparison === "difference" && reference && survey !== "latest" && survey !== reference ? reference : null;
+}
+
 // Optional layers belong to a displayed tile, never the cached height array.
 // Change a capture without starting another height request, or vice versa.
 export function syncComparison(map, source, tile, settings, repaint) {
@@ -27,13 +31,13 @@ export function syncComparison(map, source, tile, settings, repaint) {
 			if (!controller.signal.aborted) repaint();
 		});
 	}
-	const { comparison, reference, aerial } = settings;
+	const { comparison, aerial } = settings;
+	const reference = referenceSurvey(settings);
 	const photo = comparison === "sheet" ? `sheet:${settings.sheetVersion}` :
 		comparison === "aerial" && aerial ? `aerial:${aerial}` : null;
 	use("photo", photo, signal => comparison === "sheet"
 		? loadSheet(map, tile, signal) : loadAerial(tile, aerial, signal));
-	use("reference", comparison === "difference" && reference && settings.survey !== "latest" &&
-		settings.survey !== reference ? reference : null, signal => source.load(tile, reference, signal));
+	use("reference", reference, signal => source.load(tile, reference, signal));
 	use("roads", settings.tracks && settings.hideRoads && tile.z === 17 ? "roads" : null,
 		signal => loadRoadMask(tile, signal));
 }

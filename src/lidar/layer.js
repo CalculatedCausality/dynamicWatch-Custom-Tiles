@@ -5,7 +5,7 @@ import { dwRegisterMbLayer, dwUnregisterMbLayer } from "../bridge/mapbox-tile-br
 import { makePanel } from "./panel.js";
 import { aerialsAt } from "./aerial.js";
 import { hasSheet } from "./sheet.js";
-import { syncComparison, clearComparison, comparisonStatus } from "./comparison.js";
+import { syncComparison, clearComparison, comparisonStatus, referenceSurvey } from "./comparison.js";
 
 // The planner owns the camera. Both renderers share the same terrain source.
 export class LidarProvider {
@@ -137,7 +137,9 @@ export class LidarProvider {
 
 		function sync() {
 			if (!map) return;
-			const hidden = in3d() || map.getContainer().classList.contains("dw-vex-perspective-active");
+			const active3d = in3d();
+			const hidden = active3d || map.getContainer().classList.contains("dw-vex-perspective-active");
+			source.set3dComparison(settings.survey, active3d && referenceSurvey(settings));
 			map.getContainer().classList.toggle("dw-lidar-sheet", !hidden && settings.comparison === "sheet");
 			if (hidden) grid.remove();
 			else if (!map.hasLayer(grid)) grid.addTo(map);
@@ -175,7 +177,7 @@ export class LidarProvider {
 		}
 		function change(key, value) {
 			settings[key] = value;
-			if (key === "comparison") sync();
+			if (key === "comparison" || key === "reference" || key === "survey") sync();
 			if (key === "opacity") grid.setOpacity(value / 100);
 			else if (key === "survey") {
 				if (map.hasLayer(grid)) grid.redraw();

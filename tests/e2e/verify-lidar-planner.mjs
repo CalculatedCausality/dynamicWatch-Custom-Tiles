@@ -1,5 +1,6 @@
 // Opt-in live smoke test. A disposable tab, a blank planner, no saves.
 // DW_STATE can point to a pre-existing Playwright storage state.
+// LIDAR_LOW_ZOOM=1 also checks the zoom boundary with 3D enabled first.
 import { chromium } from "playwright";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -224,6 +225,7 @@ try {
 			throw error;
 		}
 		const state = await read();
+		assert.ok(state.loaded && state.source === source && Number.isFinite(state.height), `${label}: no measured terrain`);
 		const expected = await surveyedHeight(state, survey);
 		assert.ok(Math.abs(state.height - expected) <= tolerance,
 			`${label}: ${state.height.toFixed(1)} m on the map, ${expected.toFixed(1)} m surveyed`);
@@ -267,11 +269,45 @@ try {
 	// Mapbox's global heights are coarser, so only a gross mismatch is a fault.
 	await press("close");
 	assert.equal(await panel.count(), 0);
-	const last = await checkTerrain("mapbox-dem", 40, "LiDAR off");
+	let last = await checkTerrain("mapbox-dem", 40, "LiDAR off");
 	assert.ok(Math.abs(last.zoom - moved.zoom) < 0.01, "Switching terrain changed the camera zoom");
 	assert.ok(Math.abs(last.lat - moved.lat) < 0.00001 && Math.abs(last.lng - moved.lng) < 0.00001,
 		"Switching terrain moved the camera");
 	assert.ok(mapboxTiles > 0, "No Mapbox terrain tiles loaded");
+
+	if (process.env.LIDAR_LOW_ZOOM === "1") {
+		assert.ok(downloads <= downloadLimit, "Standard 3D exceeded its request budget");
+		const beforeLow = downloads;
+		downloadLimit = beforeLow + 100;
+		// Start cold, this time adding the overlay to an existing 3D view.
+		// Face down to bound the area requested from the public service.
+		await page.evaluate(({ lat, lng }) => {
+			window._dwMb.jumpTo({ center: [lng, lat], pitch: 0, zoom: 11 });
+			const { _layers, _map } = window._dwLayerCtrl;
+			_layers.find(e => e.name === "QLD LiDAR").layer.addTo(_map);
+		}, start);
+		assert.equal(await panel.locator("#survey").inputValue(), survey);
+		// A DEM source can be "loaded" with zero tiles. Ask for a real height
+		// at the known hill, allowing for the coarse overview sample spacing.
+		for (const level of [12, 13, 13.9, 11.6, 12]) {
+			const before = downloads;
+			await page.evaluate(z => {
+				const mb = window._dwMb;
+				window.lowZoomIdle = false;
+				mb.once("idle", () => { window.lowZoomIdle = true; });
+				mb.jumpTo({ zoom: z - 1 });
+				mb.triggerRepaint();
+			}, level);
+			await page.waitForFunction(() => window.lowZoomIdle, null, { timeout: 90000 });
+			const low = await checkTerrain("dw-terrain-dem", 40, `LiDAR at planner zoom ${level}`);
+			assert.ok(Math.abs(low.zoom + 1 - level) < 0.01, `Wrong zoom at ${level}`);
+			console.log("Overview requests so far:", downloads - beforeLow, "since last zoom:", downloads - before);
+		}
+		await page.evaluate(() => { window._dwMb.jumpTo({ zoom: 10.4 }); });
+		last = await checkTerrain("mapbox-dem", 40, "below the LiDAR zoom threshold");
+		assert.equal(await panel.count(), 1, "Zooming out removed the overlay");
+		await press("close");
+	}
 
 	await toggle3d();
 	await page.waitForFunction(() => !document.getElementById("dw-mb-container") &&

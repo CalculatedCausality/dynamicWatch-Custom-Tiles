@@ -8,6 +8,7 @@ import { terrainTiff } from "../lidar-fixture.mjs";
 const { outputFiles: [bundle] } = await build({
 	stdin: {
 		contents: `export { LidarProvider } from "./lidar/layer.js";
+			export { _dwMbLayers } from "./bridge/mapbox-tile-bridge.js";
 			export { Mode3DController } from "./runtime/mode-3d.js";
 			export { makeDistortableMapOverlay } from "./providers/qld-historical-maps.js";`,
 		resolveDir: process.env.LIDAR_SRC || new URL("../../src/", import.meta.url).pathname,
@@ -314,6 +315,7 @@ try {
 		};
 	}, beforeGap);
 	assert.ok(gap.terrain > 0 && !gap.references && !gap.roads, `Beyond survey: ${JSON.stringify(gap)}`);
+	console.log("Beyond survey:", gap);
 	await page.evaluate(() => {
 		window.outsideSurvey = false;
 		m.setView(inside, 17, { animate: false });
@@ -441,6 +443,8 @@ try {
 			return { terrain: mb.terrain?.source, dem: mb.sources["dw-terrain-dem"]?.type,
 				colours: active.length, opacity: active[0]?.paint["raster-opacity"],
 				ranges: colour.map(l => [l.minzoom, l.maxzoom, mb.sources[l.source].tileSize, l.paint["raster-opacity"]]),
+				colourMin: colour.map(l => mb.sources[l.source].minzoom),
+				heightMin: mb.sources["dw-terrain-dem"]?.minzoom,
 				heightSize: mb.sources["dw-terrain-dem"]?.tileSize,
 				order: mb.layers.map(l => l.type), loads: JSON.stringify(mb.loads) };
 		};
@@ -473,6 +477,8 @@ try {
 	assert.equal(first.opacity, 1);
 	assert.deepEqual(first.ranges, [[undefined, 17, 256, 1], [17, undefined, 512, 1]]);
 	assert.equal(first.heightSize, 256);
+	assert.equal(first.heightMin, 9, "Mapbox needs coarser heights at the 3D zoom boundary");
+	assert.deepEqual(first.colourMin, [12, 12]);
 	assert.deepEqual(first.order, ["background", "raster", "raster", "line", "sky"]); // route above both ranges
 	assert.equal(await page.evaluate(() => {
 		const mb = mode3d._mbMap;
@@ -495,6 +501,34 @@ try {
 	await slide("opacity", 50);
 	await page.waitForFunction(() => scene().colours === 1 && scene().opacity === 0.5);
 	assert.deepEqual(await page.evaluate(() => scene().ranges.map(r => r[3])), [0.5, 0.5]);
+	// A tilted 1040 × 760 map can show 67 colour tiles plus 13 coarser
+	// height tiles. Changing the light should reuse BOTH named surveys.
+	await showTab("compareTab");
+	await page.locator("#comparison").selectOption("difference");
+	await page.locator("#reference").selectOption("Forest_2014");
+	const redraw = () => page.evaluate(async () => {
+		const start = calls.length, { signal } = new AbortController();
+		const draw = terrain._dwMbLayers.get(overlay._dwMbKey);
+		const dem = terrain._dwMbLayers.get(overlay._dwMbTerrain._dwMbKey);
+		await Promise.all([
+			...Array.from({ length: 13 }, (_, i) => dem(13, 7570 + i, 4725, signal)),
+			...Array.from({ length: 67 }, (_, i) => draw(15, 30290 + i % 9, 18896 + Math.floor(i / 9), signal)),
+		]);
+		return calls.slice(start).filter(q => q.has("bbox")).length;
+	});
+	const fresh = await redraw();
+	assert.equal(fresh, 13 + 2 * 67);
+	const key = await page.evaluate(() => overlay._dwMbKey);
+	await showTab("lightTab");
+	await page.locator("#azimuth").press("ArrowRight");
+	await page.waitForFunction(old => overlay._dwMbKey !== old, key);
+	const relit = await redraw();
+	await showTab("compareTab");
+	await page.locator("#comparison").selectOption("none");
+	const single = await redraw();
+	console.log("3D survey downloads:", { fresh, relit, single });
+	assert.equal(relit, 0, "lighting refetched survey heights");
+	assert.equal(single, 0, "ending a comparison lost the displayed survey");
 	// A new survey must replace the heights as well as the picture, whether
 	// the controller swaps tile addresses or rebuilds the sources.
 	await page.evaluate(() => {
