@@ -5,7 +5,9 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { dwRegisterMbLayer, dwUnregisterMbLayer, prepareTerrainTiles } from "../src/bridge/mapbox-tile-bridge.js";
+import {
+	_dwTileBlobs, cacheTileBlob, dwRegisterMbLayer, dwUnregisterMbLayer, prepareTerrainTiles,
+} from "../src/bridge/mapbox-tile-bridge.js";
 
 const skip = !existsSync(chromium.executablePath()) && "Chromium unavailable";
 let browser, page;
@@ -80,7 +82,8 @@ test("Lost Tracks shares real worker results, skips abandoned tiles and preserve
 	assert.deepEqual(result, { sent: 1, returned: 1, match: true, marked: true });
 });
 
-test("the native loader never receives a placeholder DEM or a cancelled request", async () => {
+test("the native loader never receives a placeholder DEM or a cancelled request", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] }); // delayed revocation must not hold node open
 	const layer = {}, calls = [];
 	const source = { loadTile(tile, done) { calls.push(tile.tileID.canonical.x); done(); } };
 	const pending = new Map();
@@ -109,6 +112,66 @@ test("the native loader never receives a placeholder DEM or a cancelled request"
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(calls, [4, 4]);
 	dwUnregisterMbLayer(layer);
+});
+
+test("unregistering retires only that layer's tiles and revokes them after in-flight reads", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const revoked = [];
+	t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
+	// Register until one key is a prefix of another, such as lyr1 and lyr10.
+	const layers = [];
+	let short, long;
+	while (!long) {
+		const layer = {};
+		dwRegisterMbLayer(layer, () => null);
+		layers.push(layer);
+		short = layers.find(l => l !== layer && layer._dwMbKey.startsWith(l._dwMbKey));
+		if (short) long = layer;
+	}
+	const gone = short._dwMbKey, kept = `${long._dwMbKey}/12/1/1`;
+	const bytes = new Uint8Array([1]);
+	for (const id of [`${gone}/12/1/1`, kept, `${gone}/12/2/1`]) cacheTileBlob(id, bytes);
+	const urls = [1, 2].map(x => _dwTileBlobs.get(`${gone}/12/${x}/1`)), keptUrl = _dwTileBlobs.get(kept);
+	dwUnregisterMbLayer(short);
+	assert.deepEqual([..._dwTileBlobs], [[kept, keptUrl]]);
+	cacheTileBlob(`${gone}/12/3/1`, bytes); // a late overlay fetch
+	assert.deepEqual([..._dwTileBlobs.keys()], [kept]);
+	t.mock.timers.tick(29_999);
+	assert.deepEqual(revoked, []);
+	t.mock.timers.tick(1);
+	assert.deepEqual(revoked, urls);
+
+	// 600 live tiles fit: the dead ones no longer take up room.
+	for (let x = 2; x <= 600; x++) cacheTileBlob(`${long._dwMbKey}/12/${x}/1`, bytes);
+	assert.equal(_dwTileBlobs.get(kept), keptUrl);
+	cacheTileBlob(`${long._dwMbKey}/12/601/1`, bytes);
+	assert.equal(_dwTileBlobs.has(kept), false);
+	assert.equal(_dwTileBlobs.size, 600);
+	for (const layer of layers) dwUnregisterMbLayer(layer);
+	assert.equal(_dwTileBlobs.size, 0);
+});
+
+test("heights arriving after their layer is unregistered fail without reaching the loader", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const layer = {}, calls = [], pending = new Map();
+	const source = { loadTile(tile, done) { calls.push(tile.tileID.canonical.x); done(); } };
+	const key = dwRegisterMbLayer(layer, (z, x) => new Promise(resolve => pending.set(x, resolve)));
+	prepareTerrainTiles(source, key);
+	const tile = x => ({ tileID: { canonical: { x, y: 1, z: 12 } } });
+	const load = x => new Promise(resolve => source.loadTile(tile(x), resolve));
+	const cached = load(1), late = load(2), cancelled = tile(3);
+	source.loadTile(cancelled, assert.fail);
+	await Promise.resolve();
+	pending.get(1)(new Uint8Array([1]));
+	assert.equal(await cached, undefined);
+	dwUnregisterMbLayer(layer);
+	cancelled.request.cancel();
+	for (const x of [2, 3]) pending.get(x)(new Uint8Array([1]));
+	assert.equal((await late).status, 404);
+	assert.equal((await load(1)).status, 404); // retired, so it cannot be read again
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(calls, [1]);
+	assert.equal(_dwTileBlobs.size, 0);
 });
 
 test("heights decode to the decimetre, including below sea level", { skip }, async () => {

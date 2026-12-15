@@ -21,8 +21,11 @@ export function dwRegisterMbLayer(lyr, fetchTile) {
 
 export function dwUnregisterMbLayer(lyr) {
 	if (lyr && lyr._dwMbKey) {
+		const prefix = lyr._dwMbKey + "/";
 		_dwMbLayers.delete(lyr._dwMbKey);
 		lyr._dwMbKey = null;
+		// Dead tiles must not push useful ones out of the shared cache.
+		for (const id of _dwTileBlobs.keys()) if (id.startsWith(prefix)) _dwTileRetire(id);
 	}
 }
 
@@ -86,6 +89,9 @@ export function prepareTerrainTiles(source, key) {
 		Promise.resolve().then(() => fetchTile(z, x, y, controller.signal)).then(bytes => {
 			if (controller.signal.aborted || tile.aborted) return;
 			if (!bytes) throw new Error("No terrain here");
+			// The cache refuses retired layers. Loading anyway would decode
+			// the transparent placeholder as heights.
+			if (!_dwMbLayers.has(key)) throw new Error("Layer removed");
 			cacheTileBlob(id, bytes);
 			load.call(this, tile, done);
 		}).catch(err => {
@@ -97,7 +103,8 @@ export function prepareTerrainTiles(source, key) {
 }
 
 export function cacheTileBlob(key, bytes) {
-	if (_dwTileBlobs.has(key)) return;
+	// A fetch can finish after its layer was unregistered.
+	if (_dwTileBlobs.has(key) || !_dwMbLayers.has(key.split("/")[0])) return;
 	_dwTileBlobs.set(key, URL.createObjectURL(new Blob([bytes], { type: "image/png" })));
 	_dwTileEvict();
 }
@@ -114,13 +121,15 @@ export function _dwTileFailedRecently(cacheKey) {
 	return at != null && (Date.now() - at) < DW_TILE_FAIL_RETRY_MS;
 }
 
+// Mapbox may still be reading the URL, so revoke it later.
+function _dwTileRetire(id) {
+	const url = _dwTileBlobs.get(id);
+	_dwTileBlobs.delete(id);
+	setTimeout(() => {
+		try { URL.revokeObjectURL(url); } catch (_) {}
+	}, 30 * 1000);
+}
+
 export function _dwTileEvict() {
-	while (_dwTileBlobs.size > DW_TILE_BLOB_MAX) {
-		const first = _dwTileBlobs.keys().next().value;
-		const url = _dwTileBlobs.get(first);
-		_dwTileBlobs.delete(first);
-		setTimeout(() => {
-			try { URL.revokeObjectURL(url); } catch (_) {}
-		}, 30 * 1000);
-	}
+	while (_dwTileBlobs.size > DW_TILE_BLOB_MAX) _dwTileRetire(_dwTileBlobs.keys().next().value);
 }
