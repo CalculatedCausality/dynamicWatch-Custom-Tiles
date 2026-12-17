@@ -5579,7 +5579,6 @@
         child.dataset.dwDisplay = child.style.display;
         child.style.display = "none";
       }
-      const origTitle = titleBar ? titleBar.textContent : null;
       if (titleBar) titleBar.textContent = "Manage Layers";
       const buildRow = (item, displayName) => {
         const isActive = item.name === activeName;
@@ -5616,28 +5615,29 @@
       panel.querySelector(".dw-back-link").addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        this.closePanel(panel, origTitle);
+        this.closePanel();
       });
     }
-    closePanel(panel, origTitle) {
+    closePanel() {
       const container = this._ctrl.getContainer();
       const base = container.querySelector(".leaflet-control-layers-base");
-      const titleBar = container.querySelector(".title-bar");
-      if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
-      if (titleBar && origTitle !== null) titleBar.textContent = origTitle;
+      const panel = base.querySelector(".dw-manager-panel");
+      if (!panel) return;
+      panel.remove();
       for (const child of base.children) {
         if ("dwDisplay" in child.dataset) {
           child.style.display = child.dataset.dwDisplay;
           delete child.dataset.dwDisplay;
         }
       }
-      this.applyArchived();
+      this.refresh();
     }
     _setupMenuHeader() {
       const container = this._ctrl.getContainer();
       const list = container?.querySelector(".leaflet-control-layers-list");
       const title = list?.querySelector(":scope > .title-bar");
       const close = list?.querySelector(":scope > a.close-x");
+      this._menuTitle = title?.textContent;
       if (title && close) {
         const header = document.createElement("div");
         header.className = "dw-layer-menu-header";
@@ -5647,6 +5647,7 @@
         close.setAttribute("role", "button");
         close.setAttribute("aria-label", "Close layer menu");
         close.tabIndex = 0;
+        close.addEventListener("click", () => this.closePanel());
         close.addEventListener("keydown", (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
@@ -5655,11 +5656,19 @@
         });
       }
     }
+    // Leaflet replaces the labels (and any open manager) on a layer update.
+    refresh() {
+      if (!this._ready) return;
+      const title = this._ctrl.getContainer()?.querySelector(".title-bar");
+      if (title && this._menuTitle != null) title.textContent = this._menuTitle;
+      this.applyArchived();
+      this.addManageButton();
+    }
     setup() {
       setTimeout(() => {
         this._setupMenuHeader();
-        this.applyArchived();
-        this.addManageButton();
+        this._ready = true;
+        this.refresh();
       }, 0);
     }
   };
@@ -19779,7 +19788,8 @@
           getLabel: (i) => qldLyr.getCaptureDate(i)
         });
         addBase(CFG.LAYER_TOPO, new QldTopoLayerProvider());
-        this._injectGroupHeaders(ctrl);
+        const manager = new LayerManagerUI(ctrl);
+        this._injectGroupHeaders(ctrl, manager);
         addOverlay(CFG.LAYER_STRAVA, new StravaHeatmapLayerProvider());
         addOverlay(CFG.LAYER_GARMIN, new GarminHeatmapLayerProvider());
         addOverlay(CFG.LAYER_WATER, new WaterLayerProvider());
@@ -19894,7 +19904,7 @@
         this._normalizeBaseZoom(map);
         map.on("baselayerchange", () => this._normalizeBaseZoom(map));
         map.on("zoomend", () => this._reenableBaseSelectability());
-        new LayerManagerUI(ctrl).setup();
+        manager.setup();
         this._hookSitePopup(map);
       } catch (e) {
         this.injected = false;
@@ -20252,7 +20262,7 @@
         });
       }
     }
-    _injectGroupHeaders(ctrl) {
+    _injectGroupHeaders(ctrl, manager) {
       let savedGroups = [];
       try {
         savedGroups = JSON.parse(GM_getValue("dw_collapsed_groups", "[]")) || [];
@@ -20341,6 +20351,8 @@
       ctrl._update = function() {
         origUpdate();
         doInject();
+        manager.refresh();
+        return this;
       };
       doInject();
     }
@@ -20461,6 +20473,9 @@
     _injectStyles() {
       if (document.getElementById("dw-custom-tiles-styles")) return;
       const css = [
+        // Keep the focusable close link inside the list so focus cannot
+        // scroll the radios off the left edge.
+        "#leaflet-container .dw-layer-menu .dw-layer-menu-header a.close-x { right:0; }",
         // Let the list shrink between the other Leaflet controls, clear of the
         // planner toolbar. Leaflet's inline height is only measured on expand.
         `@media (pointer: coarse), (max-width: 600px) {
@@ -20476,7 +20491,7 @@
 					display:flex; flex-direction:column; min-height:0; max-width:calc(100vw - 20px);
 				}
 				.dw-layer-menu.leaflet-control-layers-expanded .leaflet-control-layers-list {
-					height:auto !important; overflow-y:auto; overscroll-behavior:contain;
+					height:auto !important; overflow:hidden auto; overscroll-behavior:contain;
 					touch-action:pan-y; scroll-padding-top:45px; padding-bottom:6px;
 					/* A scroll cue that disappears at the last row. */
 					background:linear-gradient(white,white) bottom/100% 12px no-repeat local,

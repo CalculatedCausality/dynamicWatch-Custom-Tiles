@@ -113,7 +113,6 @@ export class LayerManagerUI {
 			child.style.display = "none";
 		}
 
-		const origTitle = titleBar ? titleBar.textContent : null;
 		if (titleBar) titleBar.textContent = "Manage Layers";
 
 		const buildRow = (item, displayName) => {
@@ -170,17 +169,16 @@ export class LayerManagerUI {
 		panel.querySelector(".dw-back-link").addEventListener("click", (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			this.closePanel(panel, origTitle);
+			this.closePanel();
 		});
 	}
 
-	closePanel(panel, origTitle) {
+	closePanel() {
 		const container = this._ctrl.getContainer();
 		const base = container.querySelector(".leaflet-control-layers-base");
-		const titleBar = container.querySelector(".title-bar");
-
-		if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
-		if (titleBar && origTitle !== null) titleBar.textContent = origTitle;
+		const panel = base.querySelector(".dw-manager-panel");
+		if (!panel) return;
+		panel.remove();
 
 		for (const child of base.children) {
 			if ("dwDisplay" in child.dataset) {
@@ -188,7 +186,7 @@ export class LayerManagerUI {
 				delete child.dataset.dwDisplay;
 			}
 		}
-		this.applyArchived();
+		this.refresh();
 	}
 
 	_setupMenuHeader() {
@@ -196,6 +194,7 @@ export class LayerManagerUI {
 		const list = container?.querySelector(".leaflet-control-layers-list");
 		const title = list?.querySelector(":scope > .title-bar");
 		const close = list?.querySelector(":scope > a.close-x");
+		this._menuTitle = title?.textContent;
 		if (title && close) {
 			// Keep the site's close handler and the title that Manage Layers edits.
 			const header = document.createElement("div");
@@ -206,6 +205,7 @@ export class LayerManagerUI {
 			close.setAttribute("role", "button");
 			close.setAttribute("aria-label", "Close layer menu");
 			close.tabIndex = 0;
+			close.addEventListener("click", () => this.closePanel());
 			close.addEventListener("keydown", (event) => {
 				if (event.key !== "Enter" && event.key !== " ") return;
 				event.preventDefault();
@@ -215,11 +215,20 @@ export class LayerManagerUI {
 		}
 	}
 
+	// Leaflet replaces the labels (and any open manager) on a layer update.
+	refresh() {
+		if (!this._ready) return;
+		const title = this._ctrl.getContainer()?.querySelector(".title-bar");
+		if (title && this._menuTitle != null) title.textContent = this._menuTitle;
+		this.applyArchived();
+		this.addManageButton();
+	}
+
 	setup() {
 		setTimeout(() => {
 			this._setupMenuHeader();
-			this.applyArchived();
-			this.addManageButton();
+			this._ready = true;
+			this.refresh();
 		}, 0);
 	}
 }

@@ -28,6 +28,8 @@ try {
 	const close = menu.locator("a.close-x");
 	const shot = name => page.screenshot({ path: `test-results/menu-${name}.png` });
 	await toggle.tap();
+	const title = menu.locator(".title-bar");
+	const initialTitle = await title.textContent();
 	await shot("open");
 	const start = await close.boundingBox();
 	assert.ok(start.width >= 44 && start.height >= 44);
@@ -66,6 +68,7 @@ try {
 	await close.press("Enter");
 	await toggle.waitFor({ state: "visible" });
 	assert.ok(await toggle.evaluate(node => document.activeElement === node));
+	assert.equal(await title.textContent(), initialTitle);
 	console.log("Swipe, tap to close, reopen and keyboard close from Manage Layers passed");
 
 	// Two stacked bars reach below the top of the menu on narrow screens.
@@ -77,6 +80,8 @@ try {
 	});
 	await page.locator(".dw-map-bars > :nth-child(2)").waitFor();
 	await toggle.tap();
+	assert.equal(await title.textContent(), initialTitle);
+	assert.ok(await menu.locator(".dw-manage-link").isVisible());
 	await shot("bars");
 	await close.tap();
 	await toggle.waitFor({ state: "visible" });

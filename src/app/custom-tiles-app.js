@@ -308,7 +308,8 @@ export class CustomTilesApp {
 			});
 			addBase(CFG.LAYER_TOPO, new QldTopoLayerProvider());
 
-			this._injectGroupHeaders(ctrl);
+			const manager = new LayerManagerUI(ctrl);
+			this._injectGroupHeaders(ctrl, manager);
 
 			addOverlay(CFG.LAYER_STRAVA,     new StravaHeatmapLayerProvider());
 			addOverlay(CFG.LAYER_GARMIN,     new GarminHeatmapLayerProvider());
@@ -443,7 +444,7 @@ export class CustomTilesApp {
 			// captured _checkDisabledLayers reference on every zoomend.
 			map.on("baselayerchange", () => this._normalizeBaseZoom(map));
 			map.on("zoomend", () => this._reenableBaseSelectability());
-			new LayerManagerUI(ctrl).setup();
+			manager.setup();
 			this._hookSitePopup(map);
 		} catch (e) {
 			this.injected = false;
@@ -899,7 +900,7 @@ export class CustomTilesApp {
 		}
 	}
 
-	_injectGroupHeaders(ctrl) {
+	_injectGroupHeaders(ctrl, manager) {
 		// Guard the parse: a corrupt dw_collapsed_groups value would
 		// otherwise throw here and abort the whole layer-panel
 		// injection (custom groups + archive UI), leaving the user
@@ -992,6 +993,8 @@ export class CustomTilesApp {
 		ctrl._update = function () {
 			origUpdate();
 			doInject();
+			manager.refresh();
+			return this;
 		};
 		doInject();
 	}
@@ -1130,6 +1133,9 @@ export class CustomTilesApp {
 	_injectStyles() {
 		if (document.getElementById("dw-custom-tiles-styles")) return;
 		const css = [
+			// Keep the focusable close link inside the list so focus cannot
+			// scroll the radios off the left edge.
+			"#leaflet-container .dw-layer-menu .dw-layer-menu-header a.close-x { right:0; }",
 			// Let the list shrink between the other Leaflet controls, clear of the
 			// planner toolbar. Leaflet's inline height is only measured on expand.
 			`@media (pointer: coarse), (max-width: 600px) {
@@ -1145,7 +1151,7 @@ export class CustomTilesApp {
 					display:flex; flex-direction:column; min-height:0; max-width:calc(100vw - 20px);
 				}
 				.dw-layer-menu.leaflet-control-layers-expanded .leaflet-control-layers-list {
-					height:auto !important; overflow-y:auto; overscroll-behavior:contain;
+					height:auto !important; overflow:hidden auto; overscroll-behavior:contain;
 					touch-action:pan-y; scroll-padding-top:45px; padding-bottom:6px;
 					/* A scroll cue that disappears at the last row. */
 					background:linear-gradient(white,white) bottom/100% 12px no-repeat local,
