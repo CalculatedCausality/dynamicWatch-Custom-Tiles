@@ -1,0 +1,86 @@
+// Opt-in, read-only planner check. DW_STATE may point to saved Playwright state.
+import { chromium, devices } from "playwright";
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const browser = await chromium.launch();
+try {
+	const page = await browser.newPage({
+		...devices["Pixel 5"], viewport: { width: 412, height: 775 }, deviceScaleFactor: 1,
+		storageState: process.env.DW_STATE, serviceWorkers: "block",
+	});
+	await page.routeWebSocket("**/*", socket => socket.close());
+	await page.route("**/*", async route => {
+		const request = route.request();
+		if (request.method() !== "GET" || !(request.url() === "https://dynamic.watch/plan" ||
+			["script", "stylesheet", "font"].includes(request.resourceType()))) return route.abort();
+		try {
+			await route.fulfill({ response: await route.fetch({ maxRedirects: 0 }) });
+		} catch { await route.abort(); }
+	});
+	await page.addInitScript({ content: `${read("lib/bootstrap.js")}\n${read("../../dynamicwatch-custom-tiles.user.js")}` });
+	await page.goto("https://dynamic.watch/plan", { waitUntil: "domcontentloaded" });
+	await page.addStyleTag({ content: "#help-modal,.modal-backdrop { display:none!important }" });
+	const menu = page.locator(".dw-layer-menu");
+	const toggle = menu.locator(".leaflet-control-layers-toggle");
+	const list = menu.locator(".leaflet-control-layers-list");
+	const close = menu.locator("a.close-x");
+	const shot = name => page.screenshot({ path: `test-results/menu-${name}.png` });
+	await toggle.tap();
+	await shot("open");
+	const start = await close.boundingBox();
+	assert.ok(start.width >= 44 && start.height >= 44);
+
+	// A real swipe must scroll the list, not drag the map or pick a layer.
+	const session = await page.context().newCDPSession(page);
+	const box = await list.boundingBox();
+	const swipe = (type, y) => session.send("Input.dispatchTouchEvent", {
+		type, touchPoints: y == null ? [] : [{ x: box.x + 90, y: box.y + y }],
+	});
+	await swipe("touchStart", box.height - 20);
+	for (let y = box.height - 50; y > 60; y -= 30) await swipe("touchMove", y);
+	await swipe("touchEnd");
+	await page.waitForFunction(() => document.querySelector(".dw-layer-menu .leaflet-control-layers-list").scrollTop > 50);
+	assert.deepEqual(await close.boundingBox(), start);
+
+	for (const [width, height] of [[412, 775], [775, 360], [320, 568], [390, 700]]) {
+		await page.setViewportSize({ width, height });
+		await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+		await shot(width);
+		const last = await list.locator("label:visible").last().boundingBox();
+		const button = await close.boundingBox();
+		const toolbar = await page.locator(".leaflet-planner-controls").boundingBox();
+		const panel = await menu.boundingBox();
+		assert.ok(panel.y + panel.height <= toolbar.y && panel.x + panel.width <= width);
+		assert.ok(button.y >= 0 && button.y + button.height <= last.y);
+		assert.ok(last.y + last.height <= panel.y + panel.height);
+		console.log(width, height, "last layer visible, close target", button.width, button.height);
+	}
+	// Hit near the corner, outside the original tiny icon.
+	await close.tap({ position: { x: 6, y: 7 } });
+	await toggle.waitFor({ state: "visible" });
+	await toggle.tap();
+	await menu.locator(".dw-manage-link").tap();
+	await menu.locator(".dw-manager-panel").waitFor();
+	await close.press("Enter");
+	await toggle.waitFor({ state: "visible" });
+	assert.ok(await toggle.evaluate(node => document.activeElement === node));
+	console.log("Swipe, tap to close, reopen and keyboard close from Manage Layers passed");
+
+	// Two stacked bars reach below the top of the menu on narrow screens.
+	await page.evaluate(() => {
+		const ctrl = window._dwLayerCtrl;
+		for (const name of ["Esri Wayback", "QLD LiDAR"]) {
+			ctrl._layers.find(entry => entry.name === name).layer.addTo(ctrl._map);
+		}
+	});
+	await page.locator(".dw-map-bars > :nth-child(2)").waitFor();
+	await toggle.tap();
+	await shot("bars");
+	await close.tap();
+	await toggle.waitFor({ state: "visible" });
+	console.log("Close reachable with historical imagery and LiDAR bars");
+} finally {
+	await browser.close();
+}

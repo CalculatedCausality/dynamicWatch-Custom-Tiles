@@ -1130,6 +1130,40 @@ export class CustomTilesApp {
 	_injectStyles() {
 		if (document.getElementById("dw-custom-tiles-styles")) return;
 		const css = [
+			// Let the list shrink between the other Leaflet controls, clear of the
+			// planner toolbar. Leaflet's inline height is only measured on expand.
+			`@media (pointer: coarse), (max-width: 600px) {
+				.leaflet-top.leaflet-left:has(> .dw-layer-menu.leaflet-control-layers-expanded) {
+					display:flex; flex-direction:column; align-items:flex-start;
+					max-height:calc(100% - var(--dw-toolbar-space, 50px) - env(safe-area-inset-bottom, 0px)); z-index:1161;
+				}
+				@media (max-width: 360px) {
+					/* The bottom toolbar wraps to two rows. */
+					.leaflet-top.leaflet-left { --dw-toolbar-space:92px; }
+				}
+				.leaflet-top.leaflet-left > .dw-layer-menu.leaflet-control-layers-expanded {
+					display:flex; flex-direction:column; min-height:0; max-width:calc(100vw - 20px);
+				}
+				.dw-layer-menu.leaflet-control-layers-expanded .leaflet-control-layers-list {
+					height:auto !important; overflow-y:auto; overscroll-behavior:contain;
+					touch-action:pan-y; scroll-padding-top:45px; padding-bottom:6px;
+					/* A scroll cue that disappears at the last row. */
+					background:linear-gradient(white,white) bottom/100% 12px no-repeat local,
+						linear-gradient(transparent,#0002) bottom/100% 10px no-repeat scroll;
+				}
+				.dw-layer-menu-header {
+					display:flex; align-items:center; position:sticky; top:0; z-index:2;
+					background:white; border-bottom:1px solid #ddd;
+				}
+				#leaflet-container .dw-layer-menu .dw-layer-menu-header .title-bar {
+					flex:1; padding:0; border:0; font-size:14px; font-weight:600;
+				}
+				#leaflet-container .dw-layer-menu .dw-layer-menu-header a.close-x {
+					position:static; display:flex; align-items:center; justify-content:center;
+					width:44px; height:44px; padding:0; font-size:20px;
+				}
+				.dw-layer-menu .dw-layer-group-header { color:#606970; padding-block:8px; }
+			}`,
 			".dw-manage-btn { padding: 4px 8px 2px; border-top: 1px solid #ddd; margin-top: 3px; }",
 			".dw-manage-link { font-size: 11px; color: #888; text-decoration: none; white-space: nowrap; cursor: pointer; }",
 			".dw-manage-link:hover { color: #333; text-decoration: underline; }",

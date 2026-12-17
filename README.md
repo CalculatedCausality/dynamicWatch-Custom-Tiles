@@ -381,6 +381,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.39.5
+
+- On phones, the Map Type menu keeps a larger close button in view as you scroll. The list fits above the toolbar, even after you turn the phone.
+
 ### Release notes — 7.39.4
 
 - Fix flat ground in the 3D view at zooms 12 and 13, where LiDAR shading could appear without any hills beneath it.

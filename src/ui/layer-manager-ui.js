@@ -191,8 +191,33 @@ export class LayerManagerUI {
 		this.applyArchived();
 	}
 
+	_setupMenuHeader() {
+		const container = this._ctrl.getContainer();
+		const list = container?.querySelector(".leaflet-control-layers-list");
+		const title = list?.querySelector(":scope > .title-bar");
+		const close = list?.querySelector(":scope > a.close-x");
+		if (title && close) {
+			// Keep the site's close handler and the title that Manage Layers edits.
+			const header = document.createElement("div");
+			header.className = "dw-layer-menu-header";
+			title.before(header);
+			header.append(title, close);
+			container.classList.add("dw-layer-menu");
+			close.setAttribute("role", "button");
+			close.setAttribute("aria-label", "Close layer menu");
+			close.tabIndex = 0;
+			close.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				event.preventDefault();
+				close.click();
+				container.querySelector(".leaflet-control-layers-toggle")?.focus();
+			});
+		}
+	}
+
 	setup() {
 		setTimeout(() => {
+			this._setupMenuHeader();
 			this.applyArchived();
 			this.addManageButton();
 		}, 0);
