@@ -24,10 +24,38 @@ export class LidarProvider {
 		let warning = "";
 		const in3d = () => map?.getContainer().classList.contains("dw-3d-active");
 		const pending = new Set();
+		const touch = L.Browser.mobile || globalThis.matchMedia?.("(pointer: coarse)").matches;
+		let dragging = false, speedLimit;
+
+		function startDrag() {
+			if (!map.hasLayer(grid)) return;
+			dragging = true;
+			// Leaflet samples delivery time, not finger time. Events delivered
+			// together after a stall can otherwise fling the map kilometres.
+			// No coast during loading; once ready keep normal flicks up to 96px.
+			// Leaflet distance = speed² / (2 * deceleration * ease).
+			const opts = map.options;
+			const distance = grid.isLoading() || pending.size ? 0 : 96;
+			const cap = Math.sqrt(2 * distance * opts.inertiaDeceleration * opts.easeLinearity);
+			if (opts.inertia && cap < opts.inertiaMaxSpeed) {
+				speedLimit = { previous: opts.inertiaMaxSpeed, cap };
+				opts.inertiaMaxSpeed = cap;
+			}
+		}
+		function endDrag() {
+			dragging = false;
+			if (pending.size) paintFrame ??= requestAnimationFrame(paint);
+		}
+		function restoreSpeed() {
+			if (speedLimit && map.options.inertiaMaxSpeed === speedLimit.cap)
+				map.options.inertiaMaxSpeed = speedLimit.previous;
+			speedLimit = null;
+		}
 
 		function status() {
 			if (!map) return;
-			const waiting = [...tiles.values()].filter(t => !t.data && !t.error).length;
+			// A downloaded tile is still loading until its first paint.
+			const waiting = [...tiles.values()].filter(t => t.done && !t.error).length;
 			const failed = [...tiles.values()].some(t => t.error);
 			const visible = [...tiles.values()].filter(t => t.covered);
 			let text = "";
@@ -48,6 +76,7 @@ export class LidarProvider {
 		// Budget the work over frames and discard tiles panned away since input.
 		function paint() {
 			paintFrame = null;
+			if (dragging) return;
 			const start = performance.now();
 			for (const canvas of pending) {
 				pending.delete(canvas);
@@ -71,14 +100,14 @@ export class LidarProvider {
 					tile.done?.(err, canvas);
 				}
 				tile.done = null;
-				if (performance.now() - start >= 9) break;
+				if (touch || performance.now() - start >= 9) break;
 			}
 			if (pending.size) paintFrame ??= requestAnimationFrame(paint);
 			status();
 		}
 		function enqueue(canvas) {
 			pending.add(canvas);
-			paintFrame ??= requestAnimationFrame(paint);
+			if (!dragging) paintFrame ??= requestAnimationFrame(paint);
 		}
 		function forget(canvas) {
 			const tile = tiles.get(canvas);
@@ -252,6 +281,7 @@ export class LidarProvider {
 				observer = new MutationObserver(sync);
 				observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
 				map.on("moveend", moved);
+				if (touch) map.on({ dragstart: startDrag, dragend: endDrag, moveend: restoreSpeed });
 				map.on("resize", updateCacheLimit);
 				moved();
 				sync();
@@ -260,6 +290,9 @@ export class LidarProvider {
 				observer.disconnect();
 				m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
 				m.off("moveend", moved);
+				if (touch) m.off({ dragstart: startDrag, dragend: endDrag, moveend: restoreSpeed });
+				restoreSpeed();
+				dragging = false;
 				m.off("resize", updateCacheLimit);
 				m.off("dw:sheetchange", sheetChanged);
 				lookup?.abort();

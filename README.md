@@ -381,6 +381,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.39.6
+
+- You can drag the mobile map as soon as you switch on LiDAR. While terrain is loading, the map stops when you lift your finger. New terrain draws between drags. Once loaded, a swipe glides at most 96 pixels.
+
 ### Release notes — 7.39.5
 
 - On phones, the Map Type menu keeps a larger close button in view as you scroll. The list fits above the toolbar, even after you turn the phone.

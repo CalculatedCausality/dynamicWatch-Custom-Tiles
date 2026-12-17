@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.39.5
+// @version      7.39.6
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -5234,9 +5234,31 @@
       let warning = "";
       const in3d = () => map?.getContainer().classList.contains("dw-3d-active");
       const pending = /* @__PURE__ */ new Set();
+      const touch = L.Browser.mobile || globalThis.matchMedia?.("(pointer: coarse)").matches;
+      let dragging = false, speedLimit;
+      function startDrag() {
+        if (!map.hasLayer(grid)) return;
+        dragging = true;
+        const opts = map.options;
+        const distance = grid.isLoading() || pending.size ? 0 : 96;
+        const cap = Math.sqrt(2 * distance * opts.inertiaDeceleration * opts.easeLinearity);
+        if (opts.inertia && cap < opts.inertiaMaxSpeed) {
+          speedLimit = { previous: opts.inertiaMaxSpeed, cap };
+          opts.inertiaMaxSpeed = cap;
+        }
+      }
+      function endDrag() {
+        dragging = false;
+        if (pending.size) paintFrame ?? (paintFrame = requestAnimationFrame(paint));
+      }
+      function restoreSpeed() {
+        if (speedLimit && map.options.inertiaMaxSpeed === speedLimit.cap)
+          map.options.inertiaMaxSpeed = speedLimit.previous;
+        speedLimit = null;
+      }
       function status() {
         if (!map) return;
-        const waiting2 = [...tiles.values()].filter((t) => !t.data && !t.error).length;
+        const waiting2 = [...tiles.values()].filter((t) => t.done && !t.error).length;
         const failed = [...tiles.values()].some((t) => t.error);
         const visible = [...tiles.values()].filter((t) => t.covered);
         let text = "";
@@ -5254,6 +5276,7 @@
       }
       function paint() {
         paintFrame = null;
+        if (dragging) return;
         const start = performance.now();
         for (const canvas of pending) {
           pending.delete(canvas);
@@ -5276,14 +5299,14 @@
             tile.done?.(err, canvas);
           }
           tile.done = null;
-          if (performance.now() - start >= 9) break;
+          if (touch || performance.now() - start >= 9) break;
         }
         if (pending.size) paintFrame ?? (paintFrame = requestAnimationFrame(paint));
         status();
       }
       function enqueue(canvas) {
         pending.add(canvas);
-        paintFrame ?? (paintFrame = requestAnimationFrame(paint));
+        if (!dragging) paintFrame ?? (paintFrame = requestAnimationFrame(paint));
       }
       function forget(canvas) {
         const tile = tiles.get(canvas);
@@ -5458,6 +5481,7 @@
           observer = new MutationObserver(sync);
           observer.observe(map.getContainer(), { attributes: true, attributeFilter: ["class"] });
           map.on("moveend", moved);
+          if (touch) map.on({ dragstart: startDrag, dragend: endDrag, moveend: restoreSpeed });
           map.on("resize", updateCacheLimit);
           moved();
           sync();
@@ -5466,6 +5490,9 @@
           observer.disconnect();
           m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
           m.off("moveend", moved);
+          if (touch) m.off({ dragstart: startDrag, dragend: endDrag, moveend: restoreSpeed });
+          restoreSpeed();
+          dragging = false;
           m.off("resize", updateCacheLimit);
           m.off("dw:sheetchange", sheetChanged);
           lookup?.abort();

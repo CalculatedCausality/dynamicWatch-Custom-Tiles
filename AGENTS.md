@@ -2,6 +2,7 @@
 
 - Keep map controls compact like the historical imagery bar. Use `mountMapBar` for top-centre controls, reveal settings on request, and check narrow widths with both bars active.
 - The planner adds the Map Type heading and close link after Leaflet's `addTo` returns. Use the deferred layer manager setup for those elements. Check `tests/e2e/verify-mobile-layer-menu.mjs` for touch scrolling, closing after rotation and the title after a layer refresh.
+- For mobile LiDAR panning, run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar-pan.mjs`. Leaflet times drag events when delivered. Replay delayed moves close together and check movement after release separately from distance under the finger, both during loading and after it.
 
 - Use the planner's standard 3D toggle, camera, gestures and route renderer for every layer. Supply data through the shared Mapbox bridge rather than building another viewer. Check activation in either order, ordinary terrain after removal, and the position and zoom on entry and return to 2D. Read the initial view from `window._dwLayerCtrl._map`; `window._dwMap` is set only when 3D opens.
 - For terrain zoom changes, run `LIDAR_LOW_ZOOM=1` with `tests/e2e/verify-lidar-planner.mjs`. Mapbox can report a loaded elevation source with no tiles. Check actual heights at zooms 12, 13 and the fractional handover, not just the loaded flag.
