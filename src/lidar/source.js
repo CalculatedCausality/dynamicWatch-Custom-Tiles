@@ -14,6 +14,8 @@ const SERVICE = "https://spatial-img.information.qld.gov.au/arcgis/rest/services
 	"Elevation/DEM_TimeSeries_AllUsers/ImageServer";
 const WORLD = 20037508.342789244;
 const TILE = 256;
+export const TERRAIN_BOUNDS = [137.8, -29.25, 154, -9];
+export const TERRAIN_ZOOM = 17;
 export const TERRAIN_PAD = 16;
 export const TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
 const CACHE_MAX = 80; // about 330 kB each

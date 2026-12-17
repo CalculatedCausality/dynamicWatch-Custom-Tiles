@@ -1,7 +1,8 @@
 import { mountMapBar } from "../ui/map-bar.js";
+import { bindGpx } from "./gpx.js";
 
 // Keep the planner's Bootstrap styles and shortcuts out of terrain controls.
-export function makePanel(map, settings, actions) {
+export function makePanel(map, settings, actions, source) {
 	const host = document.createElement("div");
 	host.className = "dw-lidar-panel";
 	host.style.cssText = "order:1;width:390px;min-height:0;display:flex;container-type:inline-size";
@@ -43,6 +44,9 @@ export function makePanel(map, settings, actions) {
 			summary { cursor:pointer }
 			details { margin-top:6px }
 			#notice { margin-top:5px }
+			.row.gpx { border-top:1px solid #ddd;padding-top:6px;gap:8px }
+			#gpx { flex:none }
+			#gpxNote { flex:1;min-width:0;overflow-wrap:anywhere }
 			#hint { font-size:11px;color:#555;padding:0 8px 5px }
 			#retry { margin:4px }
 			#fold[data-alert] { color:#a23d19 }
@@ -111,6 +115,10 @@ export function makePanel(map, settings, actions) {
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
 				</div>
 				<div id="notice" role="status"></div>
+				<div class="row gpx">
+					<button id="gpx" type="button" aria-describedby="gpxNote">Export GPX</button>
+					<small id="gpxNote" role="status"></small>
+				</div>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
 					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
 					(Department of Natural Resources and Mines, Manufacturing, and Regional and Rural Development);
@@ -184,11 +192,13 @@ export function makePanel(map, settings, actions) {
 			: el("comparison").querySelector('[value="sheet"]').disabled ? "Align a Historic Map Sheet in 2D to compare it here." : "";
 	}
 	for (const key of ["survey", "reference", "aerial"]) choices(key, []);
+	const resetGpx = bindGpx(root, settings, source);
 	for (const key of ["mode", "survey", "comparison", "reference", "aerial"]) {
 		el(key).value = settings[key];
 		el(key).onchange = () => {
 			settings[key + "Label"] = el(key).selectedOptions[0].textContent;
 			actions.change(key, el(key).value);
+			if (key === "survey") resetGpx();
 			explain();
 			if (key === "comparison" && settings.comparison === "aerial" && !settings.aerial) actions.listPhotos();
 			if (key === "comparison" && settings.comparison === "difference" && el("survey").length === 1) actions.listSurveys();
@@ -255,6 +265,10 @@ export function makePanel(map, settings, actions) {
 			el("surveyNote").textContent = list.length ? "Named surveys stay pinned. Refresh years after panning."
 				: "No surveys found at this point.";
 		},
-		remove() { map.getContainer().removeEventListener("pointerdown", outside, true); detach(); },
+		remove() {
+			resetGpx();
+			map.getContainer().removeEventListener("pointerdown", outside, true);
+			detach();
+		},
 	};
 }

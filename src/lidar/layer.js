@@ -1,4 +1,4 @@
-import { createTerrainSource, surveysAt } from "./source.js";
+import { createTerrainSource, surveysAt, TERRAIN_BOUNDS, TERRAIN_ZOOM } from "./source.js";
 import { hasGround, prepareTracks, renderTerrain, showTracks } from "./relief.js";
 import { elevationPng, reliefPng } from "./mapbox.js";
 import { dwRegisterMbLayer, dwUnregisterMbLayer } from "../bridge/mapbox-tile-bridge.js";
@@ -16,7 +16,7 @@ export class LidarProvider {
 			comparison: "none", aerial: "", reference: "", blend: 65, hideRoads: false, sheetVersion: 0,
 		};
 		const source = createTerrainSource();
-		const terrain = { bounds: [137.8, -29.25, 154, -9], minzoom: 12, maxzoom: 17 };
+		const terrain = { bounds: TERRAIN_BOUNDS, minzoom: 12, maxzoom: TERRAIN_ZOOM };
 		const [west, south, east, north] = terrain.bounds;
 		const bounds = L.latLngBounds([south, west], [north, east]);
 		const tiles = new Map();
@@ -274,7 +274,7 @@ export class LidarProvider {
 				panel = makePanel(map, settings, {
 					change, listSurveys, listPhotos, retry: () => in3d() ? refresh("retry") : grid.redraw(),
 					remove: () => this.remove(),
-				});
+				}, source);
 				map.on("dw:sheetchange", sheetChanged);
 				refresh("survey");
 				sheetChanged();

@@ -1,6 +1,7 @@
 // LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { terrainTiff } from "../lidar-fixture.mjs";
@@ -229,6 +230,8 @@ try {
 	await checkCompact();
 	await page.locator("#fold").click();
 	await checkTab("lightTab");
+	await page.locator("#gpx").click();
+	assert.match(await page.locator("#gpxNote").textContent(), /Draw or open a route/);
 	await page.locator("#fold").click();
 	await checkPanel();
 	await page.setViewportSize({ width: 320, height: 360 });
@@ -290,6 +293,40 @@ try {
 	await page.locator("#blend").press("End");
 	await page.waitForFunction(() => document.querySelector(".dw-lidar-grid canvas").getContext("2d")
 		.getImageData(127, 127, 1, 1).data.join() === "245,125,20,255");
+	// The GPX uses the selected ground, not the comparison, display colour
+	// or exaggerated 3D height. A cached route needs no extra requests.
+	const beforeExport = await count();
+	const gpx = page.locator("#gpx");
+	await page.evaluate(() => {
+		window.leafletPlan = { lines: [[{ polyline: L.polyline([m.getCenter(), m.containerPointToLatLng([440, 275])]) }]] };
+	});
+	await gpx.click();
+	await page.getByRole("button", { name: "Download GPX" }).waitFor();
+	await page.evaluate(() => leafletPlan.lines[0][0].polyline.addLatLng(m.containerPointToLatLng([440, 305])));
+	await gpx.click();
+	assert.match(await page.locator("#gpxNote").textContent(), /changed/);
+	await gpx.click();
+	const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download GPX" }).click()]);
+	const xml = await readFile(await download.path(), "utf8");
+	const exported = await page.evaluate(text => {
+		const doc = new DOMParser().parseFromString(text, "application/xml");
+		return { namespace: doc.documentElement.namespaceURI, source: doc.querySelector("src")?.textContent,
+			elevations: [...doc.querySelectorAll("trkpt")].map(p => Number(p.querySelector("ele").textContent)) };
+	}, xml);
+	assert.equal(exported.namespace, "http://www.topografix.com/GPX/1/1");
+	assert.match(exported.source, /Forest_2022/);
+	assert.ok(exported.elevations.length > 3 && exported.elevations.every(h => h >= 470 && h <= 530));
+	const [east, north] = await page.evaluate(() => {
+		const point = L.CRS.EPSG3857.project(m.getCenter());
+		return [point.x, point.y];
+	});
+	// terrainTiff evaluates the wave at each cell's NW edge, half a
+	// sample west and north of its centre. Primary base 500, reference 495.
+	const halfCell = Math.PI * 6378137 / (256 * 2 ** 17);
+	const expected = 500 + 18 * Math.sin((east - halfCell) / 53) + 12 * Math.cos((north + halfCell) / 33);
+	assert.ok(Math.abs(exported.elevations[0] - expected) < 0.02, `${exported.elevations[0]} vs ${expected}`);
+	assert.equal(await count(), beforeExport);
+	await page.evaluate(() => { delete window.leafletPlan; });
 	await showTab("tracksTab");
 	await page.locator("#hideRoads").check();
 	await page.waitForFunction(() => calls.some(q => q.has("resultRecordCount")));

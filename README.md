@@ -255,6 +255,8 @@ Turn on **Property → QLD LiDAR** and zoom to level 12 or closer. The top bar c
 
 Under **Compare**, **Years here** checks the centre of the current view. The **Service mosaic** may use coarser elevation data outside LiDAR coverage. Pick a survey to keep that survey as you pan. Shading stops at the survey edge. In 3D the ground can extend into gaps using nearby heights, especially when zoomed out. Check again after moving, or switch back to the mosaic.
 
+**Export GPX** in the expanded LiDAR bar prepares the current route, including unsaved edits and sections off screen. Choose **Download GPX** to save the file. The export keeps bends and separate track segments, adding points at intervals of up to 5 m. It samples the selected survey's unexaggerated ground heights in metres at zoom 17, regardless of display zoom. This is the ground, not the deck of a bridge. Missing elevations stay blank and the panel shows how many are missing. If there are no heights, choose another survey. The planner's **Save** works as before.
+
 Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity to compare with the underlying map. Use the planner’s usual **3D** cube to switch views. Drag to pan, right-drag to rotate or tilt, and scroll or pinch to zoom. Switch off QLD LiDAR to return to standard terrain without leaving 3D.
 
 **Compare** works in both views. Move **Blend** back and forth to check the same ground without shifting the camera.
@@ -380,6 +382,10 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.40.0
+
+- Download a GPX track with ground elevations from the selected Queensland survey. Open **LiDAR → Export GPX**, check for any gaps, then choose **Download GPX**.
 
 ### Release notes — 7.39.6
 

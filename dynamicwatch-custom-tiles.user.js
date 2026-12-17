@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.39.6
+// @version      7.40.0
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -3191,6 +3191,8 @@
   var SERVICE = "https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer";
   var WORLD = 20037508342789244e-9;
   var TILE = 256;
+  var TERRAIN_BOUNDS = [137.8, -29.25, 154, -9];
+  var TERRAIN_ZOOM = 17;
   var TERRAIN_PAD = 16;
   var TERRAIN_WIDTH = TILE + 2 * TERRAIN_PAD;
   var CACHE_MAX = 80;
@@ -4941,8 +4943,509 @@
     };
   }
 
+  // src/utils/route-model.js
+  function _dwGetRouteModel() {
+    try {
+      const pageWin4 = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+      const plan = pageWin4.leafletPlan;
+      if (!plan || !Array.isArray(plan.lines)) return { paths: [], markers: [] };
+      const paths = [], markers = [], seenMarkers = /* @__PURE__ */ new Set();
+      const addMarker = (marker, type) => {
+        if (!marker || seenMarkers.has(marker) || typeof marker.getLatLng !== "function") return;
+        const point = marker.getLatLng();
+        if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return;
+        seenMarkers.add(marker);
+        markers.push({ marker, type, point: [point.lng, point.lat] });
+      };
+      for (const line of plan.lines) {
+        if (!Array.isArray(line)) continue;
+        for (let segmentIdx = 0; segmentIdx < line.length; segmentIdx++) {
+          const segment = line[segmentIdx];
+          addMarker(
+            segment && segment.marker_end,
+            segmentIdx === 0 ? "start" : segmentIdx === line.length - 1 ? "end" : "via"
+          );
+          const polyline = segment && segment.polyline;
+          if (!polyline || typeof polyline.getLatLngs !== "function") continue;
+          try {
+            const visit = (part) => {
+              if (!Array.isArray(part) || !part.length) return;
+              if (!part.some(Array.isArray)) {
+                const points = part.filter((point) => point && Number.isFinite(point.lat) && Number.isFinite(point.lng)).map((point) => [point.lng, point.lat]);
+                if (points.length > 1) paths.push({ points, polyline });
+                return;
+              }
+              for (const child of part) visit(child);
+            };
+            visit(polyline.getLatLngs());
+          } catch (_) {
+          }
+        }
+      }
+      for (const waypoint of Array.isArray(plan.waypoints) ? plan.waypoints : []) {
+        addMarker(waypoint && waypoint.marker, "waypoint");
+      }
+      return { paths, markers };
+    } catch (_) {
+      return { paths: [], markers: [] };
+    }
+  }
+  function _dwGetRoutePaths() {
+    return _dwGetRouteModel().paths.map((entry) => entry.points);
+  }
+
+  // src/utils/route-geometry.js
+  var EARTH_R = 63710088e-1;
+  var RAD2 = Math.PI / 180;
+  var M_PER_DEG_LAT = EARTH_R * RAD2;
+  var validPoint = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+  function haversine(a, b) {
+    const dLat = (b[1] - a[1]) * RAD2, dLng = (b[0] - a[0]) * RAD2;
+    const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * RAD2) * Math.cos(b[1] * RAD2) * Math.sin(dLng / 2) ** 2;
+    return 2 * EARTH_R * Math.asin(Math.min(1, Math.sqrt(s)));
+  }
+  function routeParts(paths, joinMeters = 30) {
+    const parts = [];
+    let current = null;
+    for (const path of paths || []) {
+      const points = (path || []).filter(validPoint);
+      if (points.length < 2) continue;
+      const continues = current && haversine(current[current.length - 1], points[0]) <= joinMeters;
+      if (!continues) {
+        current = [];
+        parts.push(current);
+      }
+      for (const p of continues ? points.slice(1) : points) {
+        const last = current[current.length - 1];
+        if (!last || last[0] !== p[0] || last[1] !== p[1]) current.push([p[0], p[1]]);
+      }
+    }
+    return parts.filter((part) => part.length > 1);
+  }
+  function measureRoute(parts) {
+    let total = 0, latSum = 0, count = 0;
+    const measured = [];
+    for (const points of parts || []) {
+      const cum = [total];
+      for (let i = 1; i < points.length; i++) {
+        total += haversine(points[i - 1], points[i]);
+        cum.push(total);
+      }
+      for (const p of points) {
+        latSum += p[1];
+        count++;
+      }
+      measured.push({ points, cum });
+    }
+    return { parts: measured, total, lat0: count ? latSum / count : 0 };
+  }
+  function createRouteIndex(route, radius) {
+    const kx = M_PER_DEG_LAT * Math.cos(route.lat0 * RAD2);
+    const ky = M_PER_DEG_LAT;
+    const cell = Math.max(radius * 2, 200);
+    const grid = /* @__PURE__ */ new Map();
+    const add = (key, seg) => {
+      const list = grid.get(key);
+      if (list) list.push(seg);
+      else grid.set(key, [seg]);
+    };
+    for (const { points, cum } of route.parts) {
+      for (let i = 1; i < points.length; i++) {
+        const seg = {
+          ax: points[i - 1][0] * kx,
+          ay: points[i - 1][1] * ky,
+          bx: points[i][0] * kx,
+          by: points[i][1] * ky,
+          along: cum[i - 1],
+          len: cum[i] - cum[i - 1]
+        };
+        const x0 = Math.floor((Math.min(seg.ax, seg.bx) - radius) / cell);
+        const x1 = Math.floor((Math.max(seg.ax, seg.bx) + radius) / cell);
+        const y0 = Math.floor((Math.min(seg.ay, seg.by) - radius) / cell);
+        const y1 = Math.floor((Math.max(seg.ay, seg.by) + radius) / cell);
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cy = y0; cy <= y1; cy++) add(cx + "," + cy, seg);
+        }
+      }
+    }
+    return { kx, ky, cell, grid, radius, total: route.total };
+  }
+  function routePasses(index, lng, lat) {
+    const px = lng * index.kx, py = lat * index.ky;
+    const segs = index.grid.get(Math.floor(px / index.cell) + "," + Math.floor(py / index.cell));
+    if (!segs) return [];
+    const hits = [];
+    for (const s of segs) {
+      const dx = s.bx - s.ax, dy = s.by - s.ay;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 ? Math.max(0, Math.min(1, ((px - s.ax) * dx + (py - s.ay) * dy) / len2)) : 0;
+      const offset = Math.hypot(px - (s.ax + t * dx), py - (s.ay + t * dy));
+      if (offset <= index.radius) hits.push({ along: s.along + t * s.len, offset });
+    }
+    hits.sort((a, b) => a.along - b.along);
+    const gap = Math.max(index.radius * 4, 400);
+    const passes = [];
+    let group = null;
+    for (const hit of hits) {
+      if (!group || hit.along - group.last > gap) {
+        group = { best: hit, last: hit.along };
+        passes.push(group);
+      } else {
+        group.last = hit.along;
+        if (hit.offset < group.best.offset) group.best = hit;
+      }
+    }
+    return passes.map((g) => g.best);
+  }
+  function routeSignature(paths) {
+    let h = 2166136261, n = 0;
+    const mix = (v2) => {
+      h = Math.imul(h ^ (v2 | 0), 16777619) >>> 0;
+    };
+    for (const path of paths || []) {
+      mix(2147483647);
+      for (const p of path || []) {
+        if (!validPoint(p)) continue;
+        mix(Math.round(p[0] * 1e6));
+        mix(Math.round(p[1] * 1e6));
+        n++;
+      }
+    }
+    return n + ":" + h.toString(16);
+  }
+  function longestGap(alongs, total) {
+    if (!(total > 0)) return null;
+    const stops = (alongs || []).filter(Number.isFinite).map((a) => Math.max(0, Math.min(total, a))).sort((a, b) => a - b);
+    let prev = 0, best = null;
+    for (const at of [...stops, total]) {
+      if (!best || at - prev > best.length) best = { from: prev, to: at, length: at - prev };
+      prev = at;
+    }
+    return best;
+  }
+  function sliceRoute(route, from, to) {
+    const out = [];
+    const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    for (const { points, cum } of route.parts) {
+      const piece = [];
+      for (let i = 1; i < points.length; i++) {
+        const a = cum[i - 1], b = cum[i];
+        if (b < from || a > to || b === a) continue;
+        if (!piece.length) piece.push(a >= from ? points[i - 1] : lerp(points[i - 1], points[i], (from - a) / (b - a)));
+        piece.push(b <= to ? points[i] : lerp(points[i - 1], points[i], (to - a) / (b - a)));
+      }
+      if (piece.length > 1) out.push(piece);
+    }
+    return out;
+  }
+  function lngLatToTile(lng, lat, z) {
+    const n = 2 ** z;
+    const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat)) * RAD2;
+    const x = Math.floor((lng + 180) / 360 * n);
+    const y = Math.floor((1 - Math.log(Math.tan(clampedLat) + 1 / Math.cos(clampedLat)) / Math.PI) / 2 * n);
+    return [Math.max(0, Math.min(n - 1, x)), Math.max(0, Math.min(n - 1, y))];
+  }
+  function routeTiles(route, radius, z, step = 200) {
+    const tiles = /* @__PURE__ */ new Map();
+    const reach = radius + step;
+    const addBox = (p) => {
+      const dLat = reach / M_PER_DEG_LAT;
+      const dLng = dLat / Math.max(0.01, Math.cos(p[1] * RAD2));
+      const [x0, y0] = lngLatToTile(p[0] - dLng, p[1] + dLat, z);
+      const [x1, y1] = lngLatToTile(p[0] + dLng, p[1] - dLat, z);
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) tiles.set(x + "/" + y, [x, y]);
+      }
+    };
+    for (const { points } of route.parts) {
+      addBox(points[0]);
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i];
+        const steps = Math.ceil(haversine(a, b) / step);
+        for (let k = 1; k <= steps; k++) {
+          const t = k / steps;
+          addBox([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+      }
+    }
+    return [...tiles.values()].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  }
+
+  // src/providers/route-elevation.js
+  var TILE3 = 256;
+  var _tiles2 = /* @__PURE__ */ new Map();
+  var TILE_CACHE_MAX = 48;
+  function decodeTerrarium(rgba) {
+    const out = new Float32Array(rgba.length / 4);
+    for (let i = 0, p = 0; i < out.length; i++, p += 4) {
+      out[i] = rgba[p] * 256 + rgba[p + 1] + rgba[p + 2] / 256 - 32768;
+    }
+    return out;
+  }
+  function tilePosition(lng, lat, z) {
+    const n = 2 ** z;
+    const r = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
+    return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
+  }
+  function sampleTile(heights, px, py) {
+    const x = Math.max(0, Math.min(TILE3 - 1.001, px - 0.5));
+    const y = Math.max(0, Math.min(TILE3 - 1.001, py - 0.5));
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const at = (cx, cy) => heights[cy * TILE3 + cx];
+    const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
+    const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
+    return top * (1 - fy) + bottom * fy;
+  }
+  async function decodePng(buffer) {
+    const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/png" }));
+    const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(TILE3, TILE3) : Object.assign(document.createElement("canvas"), { width: TILE3, height: TILE3 });
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    if (bitmap.close) bitmap.close();
+    return ctx.getImageData(0, 0, TILE3, TILE3).data;
+  }
+  function gmFetchTile(url, cb) {
+    const handle = gmGet(url, { responseType: "arraybuffer", timeout: 2e4 }, (err, r) => {
+      if (err || !r || r.status !== 200 || !r.response) cb(err || new Error("HTTP " + (r && r.status)));
+      else cb(null, r.response);
+    });
+    return { abort: () => gmCancel(handle) };
+  }
+  function cacheTile(key, heights) {
+    _tiles2.delete(key);
+    _tiles2.set(key, heights);
+    while (_tiles2.size > TILE_CACHE_MAX) _tiles2.delete(_tiles2.keys().next().value);
+  }
+  function fetchRouteElevations(samples, opts, cb) {
+    opts = opts || {};
+    const z = opts.zoom || CFG.ROUTE_ELEVATION_ZOOM;
+    const fetchTile2 = opts.fetchTile || gmFetchTile;
+    const decode3 = opts.decode || ((buffer) => decodePng(buffer).then(decodeTerrarium));
+    const byTile = /* @__PURE__ */ new Map();
+    samples.forEach((s, i) => {
+      const [fx, fy] = tilePosition(s.lng, s.lat, z);
+      const key = z + "/" + Math.floor(fx) + "/" + Math.floor(fy);
+      if (!byTile.has(key)) byTile.set(key, []);
+      byTile.get(key).push([i, (fx - Math.floor(fx)) * TILE3, (fy - Math.floor(fy)) * TILE3]);
+    });
+    if (byTile.size > CFG.ROUTE_ELEVATION_MAX_TILES) {
+      cb(new Error("too many elevation tiles"));
+      return { cancel() {
+      } };
+    }
+    const values = new Float64Array(samples.length).fill(NaN);
+    const keys = [...byTile.keys()];
+    const inflight = /* @__PURE__ */ new Set();
+    let next = 0, done = 0, failed = 0, cancelled2 = false;
+    const fill = (key, heights) => {
+      for (const [i, px, py] of byTile.get(key)) values[i] = sampleTile(heights, px, py);
+    };
+    const finish = () => {
+      if (cancelled2 || done < keys.length) return;
+      cancelled2 = true;
+      if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
+      else cb(null, values);
+    };
+    const pump = () => {
+      while (!cancelled2 && inflight.size < 4 && next < keys.length) {
+        const key = keys[next++];
+        const cached = _tiles2.get(key);
+        if (cached) {
+          fill(key, cached);
+          done++;
+          continue;
+        }
+        const [tz, tx, ty] = key.split("/");
+        const url = CFG.ROUTE_ELEVATION_TILE.replace("{z}", tz).replace("{x}", tx).replace("{y}", ty);
+        const slot = {};
+        inflight.add(slot);
+        slot.request = fetchTile2(url, (err, buffer) => {
+          inflight.delete(slot);
+          if (cancelled2) return;
+          const settle = (heights) => {
+            if (cancelled2) return;
+            if (heights && heights.length === TILE3 * TILE3) {
+              cacheTile(key, heights);
+              fill(key, heights);
+            } else failed++;
+            done++;
+            pump();
+          };
+          if (err || !buffer) {
+            settle(null);
+            return;
+          }
+          Promise.resolve().then(() => decode3(buffer)).then(settle, () => settle(null));
+        });
+      }
+      finish();
+    };
+    pump();
+    return {
+      cancel() {
+        cancelled2 = true;
+        for (const slot of inflight) {
+          try {
+            slot.request && slot.request.abort();
+          } catch (_) {
+          }
+        }
+        inflight.clear();
+      }
+    };
+  }
+
+  // src/lidar/route-heights.js
+  var SIZE5 = 256;
+  var MAX_TILES = 1e3;
+  function pixel(position) {
+    const p = position * SIZE5, nearest = Math.round(p);
+    return Math.abs(p - nearest) < 1e-8 ? nearest : p;
+  }
+  function sample2({ heights, width }, x, y) {
+    const col = Math.floor(x), row = Math.floor(y);
+    const i = (row + TERRAIN_PAD) * width + col + TERRAIN_PAD;
+    const fx = x - col, fy = y - row;
+    const across = (j) => fx === 0 ? heights[j] : (1 - fx) * heights[j] + fx * heights[j + 1];
+    const metres = fy === 0 ? across(i) : (1 - fy) * across(i) + fy * across(i + width);
+    return Number.isFinite(metres) ? metres : null;
+  }
+  async function sampleRouteHeights(parts, source, survey, signal, progress) {
+    signal?.throwIfAborted();
+    const [west, south, east, north] = TERRAIN_BOUNDS;
+    const jobs = /* @__PURE__ */ new Map();
+    const result = parts.map((part) => part.map(([lng, lat]) => {
+      const point = [lng, lat, null];
+      if (!(lng >= west && lng <= east && lat >= south && lat <= north)) return point;
+      const [px, py] = tilePosition(lng, lat, TERRAIN_ZOOM).map(pixel);
+      const x = Math.floor(px / SIZE5), y = Math.floor(py / SIZE5);
+      const key = x + "/" + y;
+      if (!jobs.has(key)) {
+        if (jobs.size >= MAX_TILES) throw new RangeError("Route exceeds 1000 terrain tiles");
+        jobs.set(key, { tile: { x, y, z: TERRAIN_ZOOM }, samples: [] });
+      }
+      jobs.get(key).samples.push([point, px - x * SIZE5, py - y * SIZE5]);
+      return point;
+    }));
+    const pending = jobs.values();
+    let done = 0, failed = false;
+    progress?.(0, jobs.size);
+    async function worker() {
+      try {
+        for (const { tile, samples } of pending) {
+          if (failed) return;
+          signal?.throwIfAborted();
+          const data = await source.load(tile, survey, signal);
+          if (failed) return;
+          signal?.throwIfAborted();
+          for (const [point, x, y] of samples) point[2] = sample2(data, x, y);
+          progress?.(++done, jobs.size);
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+    await Promise.all([worker(), worker()]);
+    signal?.throwIfAborted();
+    return result;
+  }
+
+  // src/lidar/gpx.js
+  function routeSamples(paths) {
+    let remaining = 1e5;
+    return routeParts(paths, 0).map((points) => {
+      const samples = [points[0]];
+      remaining--;
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i];
+        const steps = Math.max(1, Math.ceil(haversine(a, b) / 5));
+        if ((remaining -= steps) < 0) throw new RangeError("Route too long");
+        for (let j = 1; j < steps; j++) {
+          const t = j / steps;
+          samples.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+        samples.push(b);
+      }
+      return samples;
+    });
+  }
+  function routeGpx(parts, survey) {
+    const name = survey === "latest" ? "Service mosaic" : survey;
+    const lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<gpx version="1.1" creator="dynamicWatch – Map Layers &amp; Overlays" xmlns="http://www.topografix.com/GPX/1/1">',
+      "<trk><name>Planned route</name>",
+      esc`<src>Queensland DEM Time Series · ${name} · © State of Queensland · CC BY-NC</src>`
+    ];
+    let missing = 0, total = 0;
+    for (const part of parts) {
+      lines.push("<trkseg>");
+      for (const [lng, lat, height] of part) {
+        total++;
+        const point = `<trkpt lat="${lat.toFixed(8)}" lon="${lng.toFixed(8)}"`;
+        if (Number.isFinite(height)) lines.push(`${point}><ele>${height.toFixed(2)}</ele></trkpt>`);
+        else {
+          missing++;
+          lines.push(`${point}/>`);
+        }
+      }
+      lines.push("</trkseg>");
+    }
+    lines.push("</trk></gpx>");
+    return { xml: lines.join("\n"), missing, total };
+  }
+  function bindGpx(root, settings, source) {
+    const button = root.getElementById("gpx"), note = root.getElementById("gpxNote");
+    let job, ready;
+    function reset(message) {
+      job?.abort();
+      job = ready = null;
+      button.textContent = "Export GPX";
+      note.textContent = message || `Elevation · ${root.getElementById("survey").selectedOptions[0].textContent}`;
+    }
+    reset();
+    button.onclick = async () => {
+      if (job) return reset("Export cancelled.");
+      const paths = _dwGetRoutePaths();
+      const key = routeSignature(paths), survey = settings.survey;
+      if (ready) {
+        if (key !== ready.key || survey !== ready.survey) return reset("Route or survey changed. Export again.");
+        const link = document.createElement("a");
+        link.download = "route-lidar.gpx";
+        link.href = URL.createObjectURL(new Blob([ready.xml], { type: "application/gpx+xml" }));
+        root.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 6e4);
+        return reset();
+      }
+      job = new AbortController();
+      const { signal } = job;
+      try {
+        const parts = routeSamples(paths);
+        if (!parts.length) return reset("Draw or open a route first.");
+        button.textContent = "Cancel";
+        const sampled = await sampleRouteHeights(parts, source, survey, signal, (done, total2) => {
+          if (!signal.aborted) note.textContent = `Reading terrain · ${done} of ${total2} tiles`;
+        });
+        if (signal.aborted) return;
+        if (key !== routeSignature(_dwGetRoutePaths())) return reset("Route changed. Export again.");
+        const { xml, missing, total } = routeGpx(sampled, survey);
+        if (missing === total) return reset("No heights on this route. Try another survey.");
+        job = null;
+        ready = { xml, key, survey };
+        button.textContent = "Download GPX";
+        note.textContent = missing ? `${missing} of ${total} points have no elevation.` : `${total} points with elevation`;
+      } catch (error) {
+        if (!signal.aborted) reset(error instanceof RangeError ? "Route too long. Export a shorter section." : "Couldn’t load route heights. Try again.");
+      }
+    };
+    return reset;
+  }
+
   // src/lidar/panel.js
-  function makePanel(map, settings, actions) {
+  function makePanel(map, settings, actions, source) {
     const host = document.createElement("div");
     host.className = "dw-lidar-panel";
     host.style.cssText = "order:1;width:390px;min-height:0;display:flex;container-type:inline-size";
@@ -4984,6 +5487,9 @@
 			summary { cursor:pointer }
 			details { margin-top:6px }
 			#notice { margin-top:5px }
+			.row.gpx { border-top:1px solid #ddd;padding-top:6px;gap:8px }
+			#gpx { flex:none }
+			#gpxNote { flex:1;min-width:0;overflow-wrap:anywhere }
 			#hint { font-size:11px;color:#555;padding:0 8px 5px }
 			#retry { margin:4px }
 			#fold[data-alert] { color:#a23d19 }
@@ -5052,6 +5558,10 @@
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
 				</div>
 				<div id="notice" role="status"></div>
+				<div class="row gpx">
+					<button id="gpx" type="button" aria-describedby="gpxNote">Export GPX</button>
+					<small id="gpxNote" role="status"></small>
+				</div>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
 					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
 					(Department of Natural Resources and Mines, Manufacturing, and Regional and Rural Development);
@@ -5070,14 +5580,14 @@
       host.addEventListener(name, (e) => e.stopPropagation());
     }
     const detach = mountMapBar(map, host);
-    const sample2 = document.createElement("button");
-    sample2.className = "btn btn-primary";
-    sample2.style.display = "none";
-    host.appendChild(sample2);
-    const accent = getComputedStyle(sample2).backgroundColor;
-    if (getComputedStyle(sample2).color === "rgb(255, 255, 255)" && accent !== "rgba(0, 0, 0, 0)")
+    const sample3 = document.createElement("button");
+    sample3.className = "btn btn-primary";
+    sample3.style.display = "none";
+    host.appendChild(sample3);
+    const accent = getComputedStyle(sample3).backgroundColor;
+    if (getComputedStyle(sample3).color === "rgb(255, 255, 255)" && accent !== "rgba(0, 0, 0, 0)")
       host.style.setProperty("--accent", accent);
-    sample2.remove();
+    sample3.remove();
     const open = (value) => {
       el("body").hidden = !value;
       el("hint").hidden = value || !el("hint").textContent;
@@ -5122,11 +5632,13 @@
       el("compareNote").textContent = comparison === "difference" ? survey === "latest" || !reference || survey === reference ? "Use Years here and choose two different named surveys." : "Selected ground vs Against: orange higher, blue lower. Colour starts at 25 cm, strongest at 2 m. Survey error can look like change." : comparison === "sheet" ? "Uses the active sheet’s control points. Check alignment against landmarks." : comparison === "aerial" ? "Find photos at the view centre. Gaps show terrain." : el("comparison").querySelector('[value="sheet"]').disabled ? "Align a Historic Map Sheet in 2D to compare it here." : "";
     }
     for (const key of ["survey", "reference", "aerial"]) choices(key, []);
+    const resetGpx = bindGpx(root, settings, source);
     for (const key of ["mode", "survey", "comparison", "reference", "aerial"]) {
       el(key).value = settings[key];
       el(key).onchange = () => {
         settings[key + "Label"] = el(key).selectedOptions[0].textContent;
         actions.change(key, el(key).value);
+        if (key === "survey") resetGpx();
         explain();
         if (key === "comparison" && settings.comparison === "aerial" && !settings.aerial) actions.listPhotos();
         if (key === "comparison" && settings.comparison === "difference" && el("survey").length === 1) actions.listSurveys();
@@ -5201,6 +5713,7 @@
         el("surveyNote").textContent = list.length ? "Named surveys stay pinned. Refresh years after panning." : "No surveys found at this point.";
       },
       remove() {
+        resetGpx();
         map.getContainer().removeEventListener("pointerdown", outside, true);
         detach();
       }
@@ -5226,7 +5739,7 @@
         sheetVersion: 0
       };
       const source = createTerrainSource();
-      const terrain = { bounds: [137.8, -29.25, 154, -9], minzoom: 12, maxzoom: 17 };
+      const terrain = { bounds: TERRAIN_BOUNDS, minzoom: 12, maxzoom: TERRAIN_ZOOM };
       const [west, south, east, north] = terrain.bounds;
       const bounds = L.latLngBounds([south, west], [north, east]);
       const tiles = /* @__PURE__ */ new Map();
@@ -5474,7 +5987,7 @@
             listPhotos,
             retry: () => in3d() ? refresh("retry") : grid.redraw(),
             remove: () => this.remove()
-          });
+          }, source);
           map.on("dw:sheetchange", sheetChanged);
           refresh("survey");
           sheetChanged();
@@ -6903,38 +7416,38 @@
         return this._movedPixel(this._centerPixel, this._centerLatLng, center, this._scale());
       },
       // Moving the map by N screen pixels moves the photograph by N screen pixels.
-      _movedPixel(pixel, from, to, scale) {
+      _movedPixel(pixel2, from, to, scale) {
         const zoom = this._map.getZoom();
         const moved = this._map.project(to, zoom).subtract(this._map.project(from, zoom));
-        return [pixel[0] + moved.x / scale, pixel[1] + moved.y / scale];
+        return [pixel2[0] + moved.x / scale, pixel2[1] + moved.y / scale];
       },
       // Nearest centre that keeps the screen filled by the photograph.
-      _coveredPixel(pixel, scale) {
+      _coveredPixel(pixel2, scale) {
         const size = this._map.getSize();
         return [[size.x, this._frame.w], [size.y, this._frame.h]].map(([view, photo], axis) => {
           const half = view / (2 * scale);
-          return half * 2 >= photo ? photo / 2 : Math.max(half, Math.min(photo - half, pixel[axis]));
+          return half * 2 >= photo ? photo / 2 : Math.max(half, Math.min(photo - half, pixel2[axis]));
         });
       },
       // Share of the screen's width or height, whichever is worse, with no photograph.
       getViewGap() {
-        const pixel = this._estimatedCenterPixel();
-        if (!pixel) return 0;
+        const pixel2 = this._estimatedCenterPixel();
+        if (!pixel2) return 0;
         const scale = this._scale(), size = this._map.getSize();
-        if (this._viewCovered(pixel, scale)) return 0;
-        const covered = this._coveredPixel(pixel, scale);
+        if (this._viewCovered(pixel2, scale)) return 0;
+        const covered = this._coveredPixel(pixel2, scale);
         return Math.max(
-          Math.abs(covered[0] - pixel[0]) * scale / size.x,
-          Math.abs(covered[1] - pixel[1]) * scale / size.y
+          Math.abs(covered[0] - pixel2[0]) * scale / size.x,
+          Math.abs(covered[1] - pixel2[1]) * scale / size.y
         );
       },
       // Slide the photograph until it fills the screen again.
       fitView() {
         if (!this._map || !this._frame || this._isMoving()) return;
-        const pixel = this._estimatedCenterPixel(), scale = this._scale();
-        if (this._viewCovered(pixel, scale)) return;
-        const covered = this._coveredPixel(pixel, scale);
-        const offset = L.point((covered[0] - pixel[0]) * scale, (covered[1] - pixel[1]) * scale);
+        const pixel2 = this._estimatedCenterPixel(), scale = this._scale();
+        if (this._viewCovered(pixel2, scale)) return;
+        const covered = this._coveredPixel(pixel2, scale);
+        const offset = L.point((covered[0] - pixel2[0]) * scale, (covered[1] - pixel2[1]) * scale);
         if (Math.abs(offset.x) < 1 && Math.abs(offset.y) < 1) return;
         this._beginGesture();
         this._map.panBy(offset, { animate: true });
@@ -7004,14 +7517,14 @@
       // Keep the photograph filling the screen through a zoom.
       _coverZoom(center, zoom) {
         if (!this._frame || !this._centerPixel) return;
-        const pixel = this._estimatedCenterPixel(center);
+        const pixel2 = this._estimatedCenterPixel(center);
         if (!this._gesture && Math.hypot(
-          pixel[0] - this._centerPixel[0],
-          pixel[1] - this._centerPixel[1]
+          pixel2[0] - this._centerPixel[0],
+          pixel2[1] - this._centerPixel[1]
         ) * this._scale() > 1) return;
-        if (this._viewCovered(pixel, this._scale(zoom))) return;
-        const covered = this._coveredPixel(pixel, this._scale(zoom));
-        if (Math.hypot(covered[0] - pixel[0], covered[1] - pixel[1]) < 1e-6) return;
+        if (this._viewCovered(pixel2, this._scale(zoom))) return;
+        const covered = this._coveredPixel(pixel2, this._scale(zoom));
+        if (Math.hypot(covered[0] - pixel2[0], covered[1] - pixel2[1]) < 1e-6) return;
         this._beginGesture();
         this._centerPixel = covered;
         this._centerLatLng = L.latLng(center);
@@ -7113,9 +7626,9 @@
         if (!this._map || !this._frame || !this._container || !this._routeSvg) return null;
         const size = this._map.getSize();
         const layerCenter = this._map.containerPointToLayerPoint([size.x / 2, size.y / 2]);
-        const place = (pixel2, scale2, nodes, warp2) => {
-          const left = layerCenter.x - pixel2[0] * scale2;
-          const top = layerCenter.y - pixel2[1] * scale2;
+        const place = (pixel3, scale2, nodes, warp2) => {
+          const left = layerCenter.x - pixel3[0] * scale2;
+          const top = layerCenter.y - pixel3[1] * scale2;
           const base = `translate3d(${left}px,${top}px,0) scale(${scale2})`;
           for (const node of nodes) {
             if (node) node.style.transform = warp2 ? base + " " + _homographyCss(warp2) : base;
@@ -7125,30 +7638,30 @@
         const old = this._transitionView;
         if (old) {
           const scaleAt = (z) => old.nativeScale * 2 ** (z - old.baseZoom);
-          const pixel2 = this._movedPixel(
+          const pixel3 = this._movedPixel(
             old.pixel,
             old.latlng,
             center || this._map.getCenter(),
             scaleAt(this._map.getZoom())
           );
           place(
-            pixel2,
+            pixel3,
             scaleAt(zoom ?? this._map.getZoom()),
             [this._transitionContainer, this._transitionRouteSvg]
           );
         }
-        const pixel = this._estimatedCenterPixel(center);
-        if (!pixel) return null;
+        const pixel2 = this._estimatedCenterPixel(center);
+        if (!pixel2) return null;
         const scale = this._scale(zoom);
         const warp = this._relaxWarp();
-        const layout = place(pixel, scale, [this._container, this._routeSvg], warp);
+        const layout = place(pixel2, scale, [this._container, this._routeSvg], warp);
         layout.warp = warp;
         for (const neighbour of this._neighbours.values()) {
           if (!neighbour.routeSvg || !neighbour.toCurrent) continue;
           const toScreen = warp ? _vexcelComposeHomography(warp, neighbour.toCurrent) : neighbour.toCurrent;
           neighbour.routeSvg.style.transform = layout.base + " " + _homographyCss(toScreen);
           if (center) continue;
-          const at = _vexcelApplyHomography(neighbour.fromCurrent, pixel) || [neighbour.frame.w / 2, neighbour.frame.h / 2];
+          const at = _vexcelApplyHomography(neighbour.fromCurrent, pixel2) || [neighbour.frame.w / 2, neighbour.frame.h / 2];
           const local = Math.sqrt(_homographyAreaScale(neighbour.toCurrent, at)) || 1;
           neighbour.routeSvg.style.setProperty("--dw-vex-px", String(1 / (scale * local)));
         }
@@ -7195,23 +7708,23 @@
         return [point.x, point.y];
       },
       // The adjacent photograph, and its pixel, under a point beyond this photo.
-      _neighbourAt(pixel) {
-        if (!pixel) return null;
+      _neighbourAt(pixel2) {
+        if (!pixel2) return null;
         for (const neighbour of this._neighbours.values()) {
           if (neighbour.state !== "ready") continue;
-          const p = _vexcelApplyHomography(neighbour.fromCurrent, pixel);
+          const p = _vexcelApplyHomography(neighbour.fromCurrent, pixel2);
           if (p && p[0] >= 0 && p[1] >= 0 && p[0] <= neighbour.frame.w && p[1] <= neighbour.frame.h) {
             return { frame: neighbour.frame, pixel: p };
           }
         }
         return null;
       },
-      _photoAt(pixel) {
-        if (!pixel || !this._frame) return null;
-        if (pixel[0] >= 0 && pixel[1] >= 0 && pixel[0] <= this._frame.w && pixel[1] <= this._frame.h) {
-          return { frame: this._frame, pixel };
+      _photoAt(pixel2) {
+        if (!pixel2 || !this._frame) return null;
+        if (pixel2[0] >= 0 && pixel2[1] >= 0 && pixel2[0] <= this._frame.w && pixel2[1] <= this._frame.h) {
+          return { frame: this._frame, pixel: pixel2 };
         }
-        return this._neighbourAt(pixel);
+        return this._neighbourAt(pixel2);
       },
       _frameIsLive(frame) {
         if (frame === this._frame) return true;
@@ -7220,10 +7733,10 @@
         }
         return false;
       },
-      _projectPixel(pixel, callback, isCurrent, onError, frame) {
-        if (!pixel || !this._frame || !options.transformPoints) return;
+      _projectPixel(pixel2, callback, isCurrent, onError, frame) {
+        if (!pixel2 || !this._frame || !options.transformPoints) return;
         this._interactionQueue.push({
-          pixel: pixel.slice(),
+          pixel: pixel2.slice(),
           callback,
           isCurrent,
           onError,
@@ -7299,13 +7812,13 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!photo) return;
-        const { pixel, frame } = photo;
+        const { pixel: pixel2, frame } = photo;
         const containerRect = this._map.getContainer().getBoundingClientRect();
         const containerPoint = L.point(
           event.clientX - containerRect.left,
           event.clientY - containerRect.top
         );
-        this._projectPixel(pixel, ([lng, lat]) => {
+        this._projectPixel(pixel2, ([lng, lat]) => {
           const latlng = L.latLng(lat, lng);
           const data = {
             latlng,
@@ -7342,9 +7855,9 @@
       },
       _activateRouteHit(hit, event) {
         const source = this._routeSources[Number(hit.dataset.sourceIndex)];
-        const pixel = this._eventPixel(event);
-        if (!source || !source.polyline || !pixel) return;
-        this._projectPixel(pixel, ([lng, lat]) => {
+        const pixel2 = this._eventPixel(event);
+        if (!source || !source.polyline || !pixel2) return;
+        this._projectPixel(pixel2, ([lng, lat]) => {
           const latlng = L.latLng(lat, lng);
           const containerRect = this._map.getContainer().getBoundingClientRect();
           const containerPoint = L.point(
@@ -7431,11 +7944,11 @@
           drag.handle.classList.add("dw-vex-route-handle--dragging");
         }
         if (!drag.moved) return;
-        const pixel = this._eventPixel(event, true);
-        drag.handle.classList.toggle("dw-vex-route-handle--outside", !this._photoAt(pixel));
-        if (!pixel) return;
-        drag.handle.setAttribute("cx", String(pixel[0]));
-        drag.handle.setAttribute("cy", String(pixel[1]));
+        const pixel2 = this._eventPixel(event, true);
+        drag.handle.classList.toggle("dw-vex-route-handle--outside", !this._photoAt(pixel2));
+        if (!pixel2) return;
+        drag.handle.setAttribute("cx", String(pixel2[0]));
+        drag.handle.setAttribute("cy", String(pixel2[1]));
       },
       _routePointerUp(event) {
         const touch = this._routeTouch;
@@ -7819,13 +8332,13 @@
         const applyPixels = (pixels, start) => {
           let valid = false;
           for (let i = 0; i < pixels.length; i++) {
-            const pixel = pixels[i];
-            if (!pixel || !isFinite(pixel[0]) || !isFinite(pixel[1])) continue;
+            const pixel2 = pixels[i];
+            if (!pixel2 || !isFinite(pixel2[0]) || !isFinite(pixel2[1])) continue;
             valid = true;
             const target = targets[start + i];
             if (!target) continue;
-            for (const slot of target.slots) slot.array[slot.index] = pixel;
-            cache.set(target.key, pixel);
+            for (const slot of target.slots) slot.array[slot.index] = pixel2;
+            cache.set(target.key, pixel2);
             if (cache.size > 4096) cache.delete(cache.keys().next().value);
           }
           return valid;
@@ -8226,14 +8739,14 @@
         return false;
       },
       // Whether this photo and its adjacent ones fill the screen for a view.
-      _viewCovered(pixel, scale) {
-        if (!this._neighbours.size || !this._map || !this._frame || !pixel) return false;
+      _viewCovered(pixel2, scale) {
+        if (!this._neighbours.size || !this._map || !this._frame || !pixel2) return false;
         const size = this._map.getSize();
         for (let i = 0; i <= 4; i++) {
           for (let j = 0; j <= 4; j++) {
             const p = [
-              pixel[0] + (i / 4 - 0.5) * size.x / scale,
-              pixel[1] + (j / 4 - 0.5) * size.y / scale
+              pixel2[0] + (i / 4 - 0.5) * size.x / scale,
+              pixel2[1] + (j / 4 - 0.5) * size.y / scale
             ];
             if (!this._insideCurrent(p) && !this._neighbourCovers(p)) return false;
           }
@@ -8424,11 +8937,11 @@
               return;
             }
             if (Array.isArray(pixels) && pixels.length === flat.length) {
-              pixels.forEach((pixel, i) => {
-                if (!pixel || !Number.isFinite(pixel[0]) || !Number.isFinite(pixel[1])) return;
+              pixels.forEach((pixel2, i) => {
+                if (!pixel2 || !Number.isFinite(pixel2[0]) || !Number.isFinite(pixel2[1])) return;
                 const [pathIdx, pointIdx, cacheKey] = slots2[i];
-                projected[pathIdx].points[pointIdx] = pixel;
-                cache.set(cacheKey, pixel);
+                projected[pathIdx].points[pointIdx] = pixel2;
+                cache.set(cacheKey, pixel2);
                 if (cache.size > 4096) cache.delete(cache.keys().next().value);
               });
               draw();
@@ -8817,54 +9330,6 @@
     };
     if (collection) query.collection = collection;
     return query;
-  }
-
-  // src/utils/route-model.js
-  function _dwGetRouteModel() {
-    try {
-      const pageWin4 = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
-      const plan = pageWin4.leafletPlan;
-      if (!plan || !Array.isArray(plan.lines)) return { paths: [], markers: [] };
-      const paths = [], markers = [], seenMarkers = /* @__PURE__ */ new Set();
-      const addMarker = (marker, type) => {
-        if (!marker || seenMarkers.has(marker) || typeof marker.getLatLng !== "function") return;
-        const point = marker.getLatLng();
-        if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return;
-        seenMarkers.add(marker);
-        markers.push({ marker, type, point: [point.lng, point.lat] });
-      };
-      for (const line of plan.lines) {
-        if (!Array.isArray(line)) continue;
-        for (let segmentIdx = 0; segmentIdx < line.length; segmentIdx++) {
-          const segment = line[segmentIdx];
-          addMarker(
-            segment && segment.marker_end,
-            segmentIdx === 0 ? "start" : segmentIdx === line.length - 1 ? "end" : "via"
-          );
-          const polyline = segment && segment.polyline;
-          if (!polyline || typeof polyline.getLatLngs !== "function") continue;
-          try {
-            const visit = (part) => {
-              if (!Array.isArray(part) || !part.length) return;
-              if (!part.some(Array.isArray)) {
-                const points = part.filter((point) => point && Number.isFinite(point.lat) && Number.isFinite(point.lng)).map((point) => [point.lng, point.lat]);
-                if (points.length > 1) paths.push({ points, polyline });
-                return;
-              }
-              for (const child of part) visit(child);
-            };
-            visit(polyline.getLatLngs());
-          } catch (_) {
-          }
-        }
-      }
-      for (const waypoint of Array.isArray(plan.waypoints) ? plan.waypoints : []) {
-        addMarker(waypoint && waypoint.marker, "waypoint");
-      }
-      return { paths, markers };
-    } catch (_) {
-      return { paths: [], markers: [] };
-    }
   }
 
   // src/providers/vexcel.js
@@ -10894,7 +11359,7 @@
   };
   var MarineTrafficLayerProvider = class extends LayerProvider {
     create() {
-      const MAX_TILES = 25;
+      const MAX_TILES2 = 25;
       const MT_BASE = "https://www.marinetraffic.com/getData/get_data_json_4";
       function latLonToTile(lat, lon, z) {
         lat = Math.max(-85.0511, Math.min(85.0511, lat));
@@ -10950,10 +11415,10 @@
           iconSize: [size, size],
           iconAnchor: [size / 2, size / 2]
         });
-        const sample2 = vessels.slice(0, 5).map((v2) => _escHtml(v2.name)).join("<br>");
+        const sample3 = vessels.slice(0, 5).map((v2) => _escHtml(v2.name)).join("<br>");
         const more = vessels.length > 5 ? `<br><i>+${vessels.length - 5} more</i>` : "";
         L.marker([lat, lon], { icon, pane: "dwMarinePane", interactive: true }).bindTooltip(
-          `<b>${count} vessels</b><br><span class="dw-cad-sub">${sample2}${more}</span>`,
+          `<b>${count} vessels</b><br><span class="dw-cad-sub">${sample3}${more}</span>`,
           { className: "dw-marine-tip", sticky: true }
         ).on("click", () => {
           const zoom = Math.min(map.getZoom() + 2, map.getMaxZoom());
@@ -11028,8 +11493,8 @@
           const nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
           const se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
           const tiles = [];
-          for (let y = nw.y; y <= se.y && tiles.length < MAX_TILES; y++) {
-            for (let x = nw.x; x <= se.x && tiles.length < MAX_TILES; x++) {
+          for (let y = nw.y; y <= se.y && tiles.length < MAX_TILES2; y++) {
+            for (let x = nw.x; x <= se.x && tiles.length < MAX_TILES2; x++) {
               tiles.push({ x, y });
             }
           }
@@ -13685,7 +14150,7 @@
       const MIN_ZOOM = 10;
       const FETCH_MAX_Z = 13;
       const DEBOUNCE_MS = 500;
-      const MAX_TILES = 64;
+      const MAX_TILES2 = 64;
       const TYPE_LABELS2 = {
         2: "T",
         3: "M",
@@ -13864,7 +14329,7 @@
           for (const h of this._inflight) gmCancel(h);
           this._inflight.clear();
           const tiles = visibleTiles(map);
-          if (tiles.length > MAX_TILES) {
+          if (tiles.length > MAX_TILES2) {
             return;
           }
           const pinMode = map.getZoom() > FETCH_MAX_Z;
@@ -17282,183 +17747,6 @@
     }
   };
 
-  // src/utils/route-geometry.js
-  var EARTH_R = 63710088e-1;
-  var RAD2 = Math.PI / 180;
-  var M_PER_DEG_LAT = EARTH_R * RAD2;
-  var validPoint = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
-  function haversine(a, b) {
-    const dLat = (b[1] - a[1]) * RAD2, dLng = (b[0] - a[0]) * RAD2;
-    const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * RAD2) * Math.cos(b[1] * RAD2) * Math.sin(dLng / 2) ** 2;
-    return 2 * EARTH_R * Math.asin(Math.min(1, Math.sqrt(s)));
-  }
-  function routeParts(paths, joinMeters = 30) {
-    const parts = [];
-    let current = null;
-    for (const path of paths || []) {
-      const points = (path || []).filter(validPoint);
-      if (points.length < 2) continue;
-      const continues = current && haversine(current[current.length - 1], points[0]) <= joinMeters;
-      if (!continues) {
-        current = [];
-        parts.push(current);
-      }
-      for (const p of continues ? points.slice(1) : points) {
-        const last = current[current.length - 1];
-        if (!last || last[0] !== p[0] || last[1] !== p[1]) current.push([p[0], p[1]]);
-      }
-    }
-    return parts.filter((part) => part.length > 1);
-  }
-  function measureRoute(parts) {
-    let total = 0, latSum = 0, count = 0;
-    const measured = [];
-    for (const points of parts || []) {
-      const cum = [total];
-      for (let i = 1; i < points.length; i++) {
-        total += haversine(points[i - 1], points[i]);
-        cum.push(total);
-      }
-      for (const p of points) {
-        latSum += p[1];
-        count++;
-      }
-      measured.push({ points, cum });
-    }
-    return { parts: measured, total, lat0: count ? latSum / count : 0 };
-  }
-  function createRouteIndex(route, radius) {
-    const kx = M_PER_DEG_LAT * Math.cos(route.lat0 * RAD2);
-    const ky = M_PER_DEG_LAT;
-    const cell = Math.max(radius * 2, 200);
-    const grid = /* @__PURE__ */ new Map();
-    const add = (key, seg) => {
-      const list = grid.get(key);
-      if (list) list.push(seg);
-      else grid.set(key, [seg]);
-    };
-    for (const { points, cum } of route.parts) {
-      for (let i = 1; i < points.length; i++) {
-        const seg = {
-          ax: points[i - 1][0] * kx,
-          ay: points[i - 1][1] * ky,
-          bx: points[i][0] * kx,
-          by: points[i][1] * ky,
-          along: cum[i - 1],
-          len: cum[i] - cum[i - 1]
-        };
-        const x0 = Math.floor((Math.min(seg.ax, seg.bx) - radius) / cell);
-        const x1 = Math.floor((Math.max(seg.ax, seg.bx) + radius) / cell);
-        const y0 = Math.floor((Math.min(seg.ay, seg.by) - radius) / cell);
-        const y1 = Math.floor((Math.max(seg.ay, seg.by) + radius) / cell);
-        for (let cx = x0; cx <= x1; cx++) {
-          for (let cy = y0; cy <= y1; cy++) add(cx + "," + cy, seg);
-        }
-      }
-    }
-    return { kx, ky, cell, grid, radius, total: route.total };
-  }
-  function routePasses(index, lng, lat) {
-    const px = lng * index.kx, py = lat * index.ky;
-    const segs = index.grid.get(Math.floor(px / index.cell) + "," + Math.floor(py / index.cell));
-    if (!segs) return [];
-    const hits = [];
-    for (const s of segs) {
-      const dx = s.bx - s.ax, dy = s.by - s.ay;
-      const len2 = dx * dx + dy * dy;
-      const t = len2 ? Math.max(0, Math.min(1, ((px - s.ax) * dx + (py - s.ay) * dy) / len2)) : 0;
-      const offset = Math.hypot(px - (s.ax + t * dx), py - (s.ay + t * dy));
-      if (offset <= index.radius) hits.push({ along: s.along + t * s.len, offset });
-    }
-    hits.sort((a, b) => a.along - b.along);
-    const gap = Math.max(index.radius * 4, 400);
-    const passes = [];
-    let group = null;
-    for (const hit of hits) {
-      if (!group || hit.along - group.last > gap) {
-        group = { best: hit, last: hit.along };
-        passes.push(group);
-      } else {
-        group.last = hit.along;
-        if (hit.offset < group.best.offset) group.best = hit;
-      }
-    }
-    return passes.map((g) => g.best);
-  }
-  function routeSignature(paths) {
-    let h = 2166136261, n = 0;
-    const mix = (v2) => {
-      h = Math.imul(h ^ (v2 | 0), 16777619) >>> 0;
-    };
-    for (const path of paths || []) {
-      mix(2147483647);
-      for (const p of path || []) {
-        if (!validPoint(p)) continue;
-        mix(Math.round(p[0] * 1e6));
-        mix(Math.round(p[1] * 1e6));
-        n++;
-      }
-    }
-    return n + ":" + h.toString(16);
-  }
-  function longestGap(alongs, total) {
-    if (!(total > 0)) return null;
-    const stops = (alongs || []).filter(Number.isFinite).map((a) => Math.max(0, Math.min(total, a))).sort((a, b) => a - b);
-    let prev = 0, best = null;
-    for (const at of [...stops, total]) {
-      if (!best || at - prev > best.length) best = { from: prev, to: at, length: at - prev };
-      prev = at;
-    }
-    return best;
-  }
-  function sliceRoute(route, from, to) {
-    const out = [];
-    const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    for (const { points, cum } of route.parts) {
-      const piece = [];
-      for (let i = 1; i < points.length; i++) {
-        const a = cum[i - 1], b = cum[i];
-        if (b < from || a > to || b === a) continue;
-        if (!piece.length) piece.push(a >= from ? points[i - 1] : lerp(points[i - 1], points[i], (from - a) / (b - a)));
-        piece.push(b <= to ? points[i] : lerp(points[i - 1], points[i], (to - a) / (b - a)));
-      }
-      if (piece.length > 1) out.push(piece);
-    }
-    return out;
-  }
-  function lngLatToTile(lng, lat, z) {
-    const n = 2 ** z;
-    const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat)) * RAD2;
-    const x = Math.floor((lng + 180) / 360 * n);
-    const y = Math.floor((1 - Math.log(Math.tan(clampedLat) + 1 / Math.cos(clampedLat)) / Math.PI) / 2 * n);
-    return [Math.max(0, Math.min(n - 1, x)), Math.max(0, Math.min(n - 1, y))];
-  }
-  function routeTiles(route, radius, z, step = 200) {
-    const tiles = /* @__PURE__ */ new Map();
-    const reach = radius + step;
-    const addBox = (p) => {
-      const dLat = reach / M_PER_DEG_LAT;
-      const dLng = dLat / Math.max(0.01, Math.cos(p[1] * RAD2));
-      const [x0, y0] = lngLatToTile(p[0] - dLng, p[1] + dLat, z);
-      const [x1, y1] = lngLatToTile(p[0] + dLng, p[1] - dLat, z);
-      for (let x = x0; x <= x1; x++) {
-        for (let y = y0; y <= y1; y++) tiles.set(x + "/" + y, [x, y]);
-      }
-    };
-    for (const { points } of route.parts) {
-      addBox(points[0]);
-      for (let i = 1; i < points.length; i++) {
-        const a = points[i - 1], b = points[i];
-        const steps = Math.ceil(haversine(a, b) / step);
-        for (let k = 1; k <= steps; k++) {
-          const t = k / steps;
-          addBox([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-        }
-      }
-    }
-    return [...tiles.values()].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
-  }
-
   // src/utils/route-profile.js
   var SAMPLE_STEP_M = 50;
   function resampleRoute(route, step = SAMPLE_STEP_M) {
@@ -17781,130 +18069,6 @@
   function climbTopLabel(climb, metric = true, maxLength = 16) {
     const gain = gainText(climb.gain, metric);
     return firstFitting([`Top ${gain} climb`, `Top ${gain}`, "Top"], maxLength);
-  }
-
-  // src/providers/route-elevation.js
-  var TILE3 = 256;
-  var _tiles2 = /* @__PURE__ */ new Map();
-  var TILE_CACHE_MAX = 48;
-  function decodeTerrarium(rgba) {
-    const out = new Float32Array(rgba.length / 4);
-    for (let i = 0, p = 0; i < out.length; i++, p += 4) {
-      out[i] = rgba[p] * 256 + rgba[p + 1] + rgba[p + 2] / 256 - 32768;
-    }
-    return out;
-  }
-  function tilePosition(lng, lat, z) {
-    const n = 2 ** z;
-    const r = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
-    return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
-  }
-  function sampleTile(heights, px, py) {
-    const x = Math.max(0, Math.min(TILE3 - 1.001, px - 0.5));
-    const y = Math.max(0, Math.min(TILE3 - 1.001, py - 0.5));
-    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-    const at = (cx, cy) => heights[cy * TILE3 + cx];
-    const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
-    const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
-    return top * (1 - fy) + bottom * fy;
-  }
-  async function decodePng(buffer) {
-    const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/png" }));
-    const canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(TILE3, TILE3) : Object.assign(document.createElement("canvas"), { width: TILE3, height: TILE3 });
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(bitmap, 0, 0);
-    if (bitmap.close) bitmap.close();
-    return ctx.getImageData(0, 0, TILE3, TILE3).data;
-  }
-  function gmFetchTile(url, cb) {
-    const handle = gmGet(url, { responseType: "arraybuffer", timeout: 2e4 }, (err, r) => {
-      if (err || !r || r.status !== 200 || !r.response) cb(err || new Error("HTTP " + (r && r.status)));
-      else cb(null, r.response);
-    });
-    return { abort: () => gmCancel(handle) };
-  }
-  function cacheTile(key, heights) {
-    _tiles2.delete(key);
-    _tiles2.set(key, heights);
-    while (_tiles2.size > TILE_CACHE_MAX) _tiles2.delete(_tiles2.keys().next().value);
-  }
-  function fetchRouteElevations(samples, opts, cb) {
-    opts = opts || {};
-    const z = opts.zoom || CFG.ROUTE_ELEVATION_ZOOM;
-    const fetchTile2 = opts.fetchTile || gmFetchTile;
-    const decode3 = opts.decode || ((buffer) => decodePng(buffer).then(decodeTerrarium));
-    const byTile = /* @__PURE__ */ new Map();
-    samples.forEach((s, i) => {
-      const [fx, fy] = tilePosition(s.lng, s.lat, z);
-      const key = z + "/" + Math.floor(fx) + "/" + Math.floor(fy);
-      if (!byTile.has(key)) byTile.set(key, []);
-      byTile.get(key).push([i, (fx - Math.floor(fx)) * TILE3, (fy - Math.floor(fy)) * TILE3]);
-    });
-    if (byTile.size > CFG.ROUTE_ELEVATION_MAX_TILES) {
-      cb(new Error("too many elevation tiles"));
-      return { cancel() {
-      } };
-    }
-    const values = new Float64Array(samples.length).fill(NaN);
-    const keys = [...byTile.keys()];
-    const inflight = /* @__PURE__ */ new Set();
-    let next = 0, done = 0, failed = 0, cancelled2 = false;
-    const fill = (key, heights) => {
-      for (const [i, px, py] of byTile.get(key)) values[i] = sampleTile(heights, px, py);
-    };
-    const finish = () => {
-      if (cancelled2 || done < keys.length) return;
-      cancelled2 = true;
-      if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
-      else cb(null, values);
-    };
-    const pump = () => {
-      while (!cancelled2 && inflight.size < 4 && next < keys.length) {
-        const key = keys[next++];
-        const cached = _tiles2.get(key);
-        if (cached) {
-          fill(key, cached);
-          done++;
-          continue;
-        }
-        const [tz, tx, ty] = key.split("/");
-        const url = CFG.ROUTE_ELEVATION_TILE.replace("{z}", tz).replace("{x}", tx).replace("{y}", ty);
-        const slot = {};
-        inflight.add(slot);
-        slot.request = fetchTile2(url, (err, buffer) => {
-          inflight.delete(slot);
-          if (cancelled2) return;
-          const settle = (heights) => {
-            if (cancelled2) return;
-            if (heights && heights.length === TILE3 * TILE3) {
-              cacheTile(key, heights);
-              fill(key, heights);
-            } else failed++;
-            done++;
-            pump();
-          };
-          if (err || !buffer) {
-            settle(null);
-            return;
-          }
-          Promise.resolve().then(() => decode3(buffer)).then(settle, () => settle(null));
-        });
-      }
-      finish();
-    };
-    pump();
-    return {
-      cancel() {
-        cancelled2 = true;
-        for (const slot of inflight) {
-          try {
-            slot.request && slot.request.abort();
-          } catch (_) {
-          }
-        }
-        inflight.clear();
-      }
-    };
   }
 
   // src/providers/route-pois.js
