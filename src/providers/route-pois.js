@@ -562,7 +562,7 @@ export function findRoutePois(paths, radius, opts, cb) {
 	opts = opts || {};
 	const parts = routeParts(paths);
 	if (!parts.length) {
-		cb(poiError("noroute", "Draw a route first, then press the POI button."));
+		cb(poiError("noroute", "Draw a route first, then try again."));
 		return { cancel() {} };
 	}
 	const route = measureRoute(parts);
@@ -781,14 +781,16 @@ export class RoutePoiController {
 			const metric = this._metric();
 			const course = this._pois.filter((poi) => COURSE_TYPES.has(poi.type)).length;
 			const nearby = this._pois.length - course;
-			const found = nearby ? `${nearby} POI${nearby === 1 ? "" : "s"}` : "No POIs";
+			const found = [
+				nearby ? `${nearby} POI${nearby === 1 ? "" : "s"}` : "",
+				course ? `${course} course point${course === 1 ? "" : "s"}` : "",
+			].filter(Boolean).join(" · ") || "No POIs or course points";
 			const failed = (result.failedTiles
 				? ` · ${result.failedTiles} of ${result.tileCount} map tiles didn't load` : "") +
 				(result.elevationError ? " · no climbs (elevation data didn't load)" : "");
 			this._summary = {
 				text: `${found} within ${formatOffset(this._prefs.radius, metric)} of the ` +
-					`${formatRouteDistance(result.route.total, metric)} route` +
-					(course ? ` · ${course} course point${course === 1 ? "" : "s"}` : "") + failed,
+					`${formatRouteDistance(result.route.total, metric)} route${failed}`,
 				error: !!(result.failedTiles || result.elevationError),
 			};
 			this._setStatus(this._summary.text, this._summary.error);
@@ -1367,6 +1369,8 @@ export class RoutePoiController {
 	_ensurePanel() {
 		if (this._panel) return;
 		const el = L.DomUtil.create("div", "dw-poi-panel", this._map.getContainer());
+		el.setAttribute("role", "region");
+		el.setAttribute("aria-label", "POIs along route");
 		L.DomEvent.disableClickPropagation(el);
 		L.DomEvent.disableScrollPropagation(el);
 		// Re-rendering detaches the clicked element, after which Leaflet can no
@@ -1403,18 +1407,19 @@ export class RoutePoiController {
 		const rows = visible.slice(0, LIST_LIMIT).map((poi) => {
 			const cat = CATEGORY[poi.category];
 			const added = this._added.has(poi.id);
-			let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}" title="Add as waypoint">+</button>`;
+			const label = poi.name || poiTypeLabel(poi);
+			let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}" title="Add as waypoint" aria-label="Add ${label} as waypoint">+</button>`;
 			if (added && canRemove) {
 				button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-remove="${poi.id}"` +
-					` title="Remove this waypoint" aria-label="Remove this waypoint">` +
+					esc` title="Remove this waypoint" aria-label="Remove ${label} as waypoint">` +
 					`<span class="dw-poi-tick">✓</span><span class="dw-poi-untick">×</span></button>`;
 			} else if (added) {
 				button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-add="${poi.id}"` +
-					` disabled title="Waypoint added">✓</button>`;
+					esc` disabled title="Waypoint added" aria-label="${label} is a waypoint">✓</button>`;
 			}
 			return esc`<li class="dw-poi-row" data-poi-row="${poi.id}">` +
 				`<span class="dw-poi-dot" style="background:${cat.color}"></span>` +
-				esc`<span class="dw-poi-name" title="${poiTypeLabel(poi)}">${poi.name || poiTypeLabel(poi)}</span>` +
+				esc`<span class="dw-poi-name" title="${label}">${label}</span>` +
 				esc`<span class="dw-poi-km">${formatRouteDistance(poi.along, metric)}</span>` +
 				button + `</li>`;
 		}).join("");
@@ -1430,10 +1435,11 @@ export class RoutePoiController {
 			`<option value="${m.id}"${m.id === this._prefs.nameMode ? " selected" : ""}>${_escHtml(m.label)}</option>`).join("");
 		el.innerHTML =
 			`<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns">` +
-			`<button type="button" data-poi-act="collapse" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button>` +
-			`<button type="button" data-poi-act="close" title="Close and clear POIs">×</button></span></div>` +
-			`<div class="dw-poi-body">` +
-			esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}">${this._status.text}</div>` +
+			`<button type="button" data-poi-act="collapse" aria-controls="dw-poi-body" aria-expanded="${collapsed ? "false" : "true"}"` +
+			` aria-label="${collapsed ? "Expand route POIs" : "Collapse route POIs"}" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button>` +
+			`<button type="button" data-poi-act="close" aria-label="Close and clear route POIs" title="Close and clear POIs">×</button></span></div>` +
+			`<div class="dw-poi-body" id="dw-poi-body">` +
+			esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}" role="status">${this._status.text}</div>` +
 			this._gapHtml() +
 			`<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label>` +
 			`<button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div>` +

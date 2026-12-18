@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.41.0
+// @version      7.41.1
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -18693,7 +18693,7 @@
     opts = opts || {};
     const parts = routeParts(paths);
     if (!parts.length) {
-      cb(poiError("noroute", "Draw a route first, then press the POI button."));
+      cb(poiError("noroute", "Draw a route first, then try again."));
       return { cancel() {
       } };
     }
@@ -18910,10 +18910,13 @@
         const metric = this._metric();
         const course = this._pois.filter((poi) => COURSE_TYPES.has(poi.type)).length;
         const nearby = this._pois.length - course;
-        const found = nearby ? `${nearby} POI${nearby === 1 ? "" : "s"}` : "No POIs";
+        const found = [
+          nearby ? `${nearby} POI${nearby === 1 ? "" : "s"}` : "",
+          course ? `${course} course point${course === 1 ? "" : "s"}` : ""
+        ].filter(Boolean).join(" · ") || "No POIs or course points";
         const failed = (result.failedTiles ? ` · ${result.failedTiles} of ${result.tileCount} map tiles didn't load` : "") + (result.elevationError ? " · no climbs (elevation data didn't load)" : "");
         this._summary = {
-          text: `${found} within ${formatOffset(this._prefs.radius, metric)} of the ${formatRouteDistance(result.route.total, metric)} route` + (course ? ` · ${course} course point${course === 1 ? "" : "s"}` : "") + failed,
+          text: `${found} within ${formatOffset(this._prefs.radius, metric)} of the ${formatRouteDistance(result.route.total, metric)} route${failed}`,
           error: !!(result.failedTiles || result.elevationError)
         };
         this._setStatus(this._summary.text, this._summary.error);
@@ -19469,6 +19472,8 @@
     _ensurePanel() {
       if (this._panel) return;
       const el = L.DomUtil.create("div", "dw-poi-panel", this._map.getContainer());
+      el.setAttribute("role", "region");
+      el.setAttribute("aria-label", "POIs along route");
       L.DomEvent.disableClickPropagation(el);
       L.DomEvent.disableScrollPropagation(el);
       el.addEventListener("click", (e) => {
@@ -19498,13 +19503,14 @@
       const rows = visible.slice(0, LIST_LIMIT).map((poi) => {
         const cat = CATEGORY[poi.category];
         const added = this._added.has(poi.id);
-        let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}" title="Add as waypoint">+</button>`;
+        const label = poi.name || poiTypeLabel(poi);
+        let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}" title="Add as waypoint" aria-label="Add ${label} as waypoint">+</button>`;
         if (added && canRemove) {
-          button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-remove="${poi.id}"` + ` title="Remove this waypoint" aria-label="Remove this waypoint"><span class="dw-poi-tick">✓</span><span class="dw-poi-untick">×</span></button>`;
+          button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-remove="${poi.id}"` + esc` title="Remove this waypoint" aria-label="Remove ${label} as waypoint">` + `<span class="dw-poi-tick">✓</span><span class="dw-poi-untick">×</span></button>`;
         } else if (added) {
-          button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-add="${poi.id}"` + ` disabled title="Waypoint added">✓</button>`;
+          button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-add="${poi.id}"` + esc` disabled title="Waypoint added" aria-label="${label} is a waypoint">✓</button>`;
         }
-        return esc`<li class="dw-poi-row" data-poi-row="${poi.id}">` + `<span class="dw-poi-dot" style="background:${cat.color}"></span>` + esc`<span class="dw-poi-name" title="${poiTypeLabel(poi)}">${poi.name || poiTypeLabel(poi)}</span>` + esc`<span class="dw-poi-km">${formatRouteDistance(poi.along, metric)}</span>` + button + `</li>`;
+        return esc`<li class="dw-poi-row" data-poi-row="${poi.id}">` + `<span class="dw-poi-dot" style="background:${cat.color}"></span>` + esc`<span class="dw-poi-name" title="${label}">${label}</span>` + esc`<span class="dw-poi-km">${formatRouteDistance(poi.along, metric)}</span>` + button + `</li>`;
       }).join("");
       const more = visible.length > LIST_LIMIT ? `<li class="dw-poi-more">+${visible.length - LIST_LIMIT} more on the map</li>` : "";
       const radiusOptions = POI_RADIUS_OPTIONS.map((r) => `<option value="${r}"${r === this._prefs.radius ? " selected" : ""}>${_escHtml(formatOffset(r, metric))}</option>`).join("");
@@ -19513,7 +19519,7 @@
       const scrollTop = oldList && !this._scrollReset ? oldList.scrollTop : 0;
       this._scrollReset = false;
       const nameOptions = NAME_MODES.map((m) => `<option value="${m.id}"${m.id === this._prefs.nameMode ? " selected" : ""}>${_escHtml(m.label)}</option>`).join("");
-      el.innerHTML = `<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns"><button type="button" data-poi-act="collapse" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button><button type="button" data-poi-act="close" title="Close and clear POIs">×</button></span></div><div class="dw-poi-body">` + esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}">${this._status.text}</div>` + this._gapHtml() + `<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label><button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div><div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names <select data-poi-names>${nameOptions}</select></label></div>` + (chips ? `<div class="dw-poi-chips">${chips}</div>` : "") + (rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") + (visible.length || stale ? `<div class="dw-poi-ft">` + (visible.length ? `<button type="button" data-poi-act="build" title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") + (stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") + `</div>` : "") + `<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` + (this._state === "active" && this._hasElevation ? this._terrainLabel ? ` · Elevation Queensland DEM Time Series · ${_escHtml(this._terrainLabel)}` : ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") + `</div></div>`;
+      el.innerHTML = `<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns"><button type="button" data-poi-act="collapse" aria-controls="dw-poi-body" aria-expanded="${collapsed ? "false" : "true"}" aria-label="${collapsed ? "Expand route POIs" : "Collapse route POIs"}" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button><button type="button" data-poi-act="close" aria-label="Close and clear route POIs" title="Close and clear POIs">×</button></span></div><div class="dw-poi-body" id="dw-poi-body">` + esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}" role="status">${this._status.text}</div>` + this._gapHtml() + `<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label><button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div><div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names <select data-poi-names>${nameOptions}</select></label></div>` + (chips ? `<div class="dw-poi-chips">${chips}</div>` : "") + (rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") + (visible.length || stale ? `<div class="dw-poi-ft">` + (visible.length ? `<button type="button" data-poi-act="build" title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") + (stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") + `</div>` : "") + `<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` + (this._state === "active" && this._hasElevation ? this._terrainLabel ? ` · Elevation Queensland DEM Time Series · ${_escHtml(this._terrainLabel)}` : ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") + `</div></div>`;
       const list = el.querySelector(".dw-poi-list");
       if (list && scrollTop) list.scrollTop = scrollTop;
     }
@@ -20889,9 +20895,11 @@
         ".dw-poi-add-btn { padding: 2px 8px; border: 1px solid #1565c0; border-radius: 4px; background: #1e88e5; color: #fff; cursor: pointer; font-size: 11px; }",
         ".dw-poi-add-btn:disabled { background: #e3f2fd; color: #1565c0; cursor: default; }",
         ".dw-poi-panel { position: absolute; left: 12px; top: 90px; z-index: 1150; width: min(300px, calc(100% - 24px)); max-height: min(calc(100% - 110px), 760px); display: flex; flex-direction: column; background: rgba(255,255,255,.97); border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.35); font: 12px/1.4 sans-serif; color: #222; }",
-        ".dw-poi-hd { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 4px 10px; border-bottom: 1px solid #e5e5e5; }",
-        ".dw-poi-hd-btns button { border: 0; background: none; font-size: 16px; line-height: 1; padding: 0 4px; cursor: pointer; color: #555; }",
-        ".dw-poi-hd-btns button:hover { color: #000; }",
+        ".dw-poi-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 4px 4px 10px; border-bottom: 1px solid #e5e5e5; }",
+        ".dw-poi-hd > b { min-width: 0; font-weight: 700; line-height: 1.35; }",
+        ".dw-poi-hd-btns { display: flex; flex: 0 0 auto; gap: 2px; }",
+        ".dw-poi-hd-btns button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #555; font: inherit; font-size: 16px; line-height: 1; cursor: pointer; }",
+        ".dw-poi-hd-btns button:hover { color: #222; background: #eee; }",
         ".dw-poi-body { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px 8px; overflow-y: auto; min-height: 0; }",
         ".dw-poi-panel--collapsed .dw-poi-body { display: none; }",
         ".dw-poi-status { color: #374151; }",
@@ -20906,11 +20914,15 @@
         ".dw-poi-gap-sub .dw-poi-gap { color: #37474f; font-size: 11px; }",
         ".dw-poi-gap-warn { color: #9a3412; }",
         ".dw-poi-gap-warn .fa-tint { color: #c2410c; }",
-        ".dw-poi-opts { display: flex; align-items: center; justify-content: space-between; gap: 6px; }",
-        ".dw-poi-opts select, .dw-poi-opts button, .dw-poi-ft button { font-size: 11px; }",
+        ".dw-poi-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }",
+        ".dw-poi-opts label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }",
+        ".dw-poi-opts select, .dw-poi-opts button, .dw-poi-ft button { font: inherit; font-size: 11px; color: #333; background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 3px 7px; min-height: 26px; max-width: 100%; cursor: pointer; }",
+        ".dw-poi-opts select { padding-block: 2px; }",
+        ".dw-poi-opts select:hover, .dw-poi-opts button:hover:not(:disabled), .dw-poi-ft button:hover { background: #e6e6e6; border-color: #adadad; }",
+        ".dw-poi-opts button:disabled { opacity: .55; cursor: default; }",
         ".dw-poi-ft { display: flex; flex-wrap: wrap; gap: 6px; }",
         ".dw-poi-chips { display: flex; flex-wrap: wrap; gap: 4px; }",
-        ".dw-poi-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid #bbb; border-radius: 10px; background: #fff; cursor: pointer; font-size: 11px; }",
+        ".dw-poi-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid #bbb; border-radius: 10px; background: #fff; cursor: pointer; font: inherit; font-size: 11px; line-height: 1.4; }",
         ".dw-poi-chip--off { opacity: .45; text-decoration: line-through; }",
         ".dw-poi-count { color: #6b7280; }",
         ".dw-poi-dot { display: inline-block; flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; }",
@@ -20919,7 +20931,7 @@
         ".dw-poi-row:hover { background: #f5f8ff; }",
         ".dw-poi-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
         ".dw-poi-km { flex: 0 0 auto; color: #6b7280; font-variant-numeric: tabular-nums; }",
-        ".dw-poi-row-add { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 1px solid #90caf9; border-radius: 4px; background: #fff; color: #1565c0; cursor: pointer; line-height: 1; }",
+        ".dw-poi-row-add { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 1px solid #90caf9; border-radius: 4px; background: #fff; color: #1565c0; cursor: pointer; font: inherit; font-size: 14px; line-height: 1; }",
         ".dw-poi-row-add:disabled { border-color: #ddd; color: #2e7d32; cursor: default; }",
         // An added row's tick removes the waypoint again; it turns into a
         // red cross under the pointer to say so.
@@ -20929,8 +20941,20 @@
         ".dw-poi-row-add--added:not(:disabled):hover .dw-poi-tick { display: none; }",
         ".dw-poi-row-add--added:not(:disabled):hover .dw-poi-untick { display: inline; }",
         ".dw-poi-more { padding: 4px 2px; color: #6b7280; }",
-        ".dw-poi-attr { font-size: 9.5px; color: #888; }",
-        ".dw-poi-attr a { color: #888; }",
+        ".dw-poi-attr { font-size: 10px; line-height: 1.45; color: #6b7280; }",
+        ".dw-poi-attr a { color: #6b7280; }",
+        "@media (pointer: coarse) {",
+        "  .dw-poi-panel { font-size: 12.5px; }",
+        "  .dw-poi-hd { padding: 2px 3px 2px 10px; }",
+        "  .dw-poi-hd-btns button { width: 36px; height: 36px; font-size: 19px; }",
+        "  .dw-poi-opts select, .dw-poi-opts button, .dw-poi-ft button { min-height: 34px; padding: 5px 9px; font-size: 12px; }",
+        "  .dw-poi-chip { min-height: 30px; padding: 4px 9px; font-size: 12px; }",
+        "  .dw-poi-row { min-height: 36px; padding: 5px 2px; gap: 8px; }",
+        "  .dw-poi-row-add { width: 30px; height: 30px; font-size: 15px; }",
+        "  .dw-poi-gaps { padding: 5px 7px; gap: 4px; }",
+        "  .dw-poi-gap { padding: 2px 0; }",
+        "  .dw-poi-attr { font-size: 10.5px; }",
+        "}",
         ".dw-flight-icon { background: none !important; border: none !important; }",
         ".dw-flight-tip { font-size: 11px; line-height: 1.4; }",
         // Geocache icon — overflow:visible so the favourites-points

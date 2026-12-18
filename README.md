@@ -383,6 +383,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.41.1
+
+- Tidied the Route POIs panel: clearer summary wording (for example “2 course points within 100 m of the 1.6 km route”), buttons and selects matching the LiDAR panel, larger touch targets on phones, and labelled controls for keyboard and screen-reader use.
+
 ### Release notes — 7.41.0
 
 - With **QLD LiDAR** on, **Find POIs along the route** now calculates climbs from the selected elevation survey instead of the coarser AWS terrain tiles. Changing the survey or turning LiDAR off updates the climbs, and the panel names the elevation source.
