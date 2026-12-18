@@ -383,6 +383,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.41.3
+
+- Tightened **Manage Layers** spacing: rows, list side padding, hint and footer are compact again while checkboxes and names stay aligned and touch controls remain comfortable.
+
 ### Release notes — 7.41.2
 
 - Tidied **Manage Layers**: clearer hint and **Active** label, styled **Back** button, checkboxes and names centred together, larger phone tap targets and checkboxes, removed the bottom scroll-shadow strip, and opening the manager now shows its top instead of the old list scroll position.
