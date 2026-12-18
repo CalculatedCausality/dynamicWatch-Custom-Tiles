@@ -20,6 +20,7 @@ import {
 } from "../utils/route-features.js";
 import { resampleRoute } from "../utils/route-profile.js";
 import { fetchRouteElevations } from "./route-elevation.js";
+import { sampleProfileHeights } from "../lidar/route-heights.js";
 
 /* -- POIs along the planned route ---------------------------------------
  * The planner-toolbar button reads dynamic.watch's route, loads the z14
@@ -542,6 +543,18 @@ function poiError(code, message) {
 	return error;
 }
 
+// Same callback contract as fetchRouteElevations, using one survey's
+// real ground instead of the coarser AWS profile.
+function fetchLidarElevations({ source, survey }) {
+	return (samples, done) => {
+		const controller = new AbortController();
+		sampleProfileHeights(samples, source, survey, controller.signal).then(
+			(values) => { if (!controller.signal.aborted) done(null, values); },
+			(error) => { if (!controller.signal.aborted) done(error); });
+		return { cancel: () => controller.abort() };
+	};
+}
+
 // Route paths ([lng, lat] arrays per planner segment) → POIs and course
 // features along the route. Map tiles and the elevation profile load in
 // parallel; without elevations the search still succeeds, minus climbs.
@@ -582,7 +595,9 @@ export function findRoutePois(paths, radius, opts, cb) {
 			tileCount: tiles.length, failedTiles: tileResult.failed,
 		});
 	};
-	const fetchElevations = opts.fetchElevations || ((points, done) => fetchRouteElevations(points, {}, done));
+	const fetchElevations = opts.fetchElevations || (opts.lidarTerrain
+		? fetchLidarElevations(opts.lidarTerrain)
+		: ((points, done) => fetchRouteElevations(points, {}, done)));
 	try {
 		elevationJob = fetchElevations(samples, (err, values) => {
 			elevation = { err: err || null, values: err ? null : values };
@@ -676,8 +691,9 @@ const CONFIRM_ADD_ALL_OVER = 20;
 const ROUTE_WATCH_MS = 1500;
 
 export class RoutePoiController {
-	constructor(map) {
+	constructor(map, getTerrain) {
 		this._map = map;
+		this._getTerrain = typeof getTerrain === "function" ? getTerrain : null;
 		this._state = "idle";
 		this._gen = 0;
 		this._handle = null;
@@ -698,6 +714,9 @@ export class RoutePoiController {
 		this._pendingSig = null;
 		this._scrollReset = false;
 		this._hasElevation = false;
+		this._terrainKey = null;
+		this._terrainLabel = null;
+		this._onTerrain = () => this._checkTerrain();
 		this._ledger = null;
 		// Undo, deleting a waypoint or reloading the plan swaps planner markers;
 		// re-derive which POIs are waypoints after any marker change.
@@ -723,18 +742,22 @@ export class RoutePoiController {
 		else this.clear();
 	}
 
-	search(auto = false) {
+	search(auto = false, message) {
 		this._cancel();
 		const gen = ++this._gen;
 		this._ensurePanel();
 		this._setState("loading");
-		this._setStatus(auto ? "Route changed — updating POIs…" : "Finding POIs along the route…");
+		this._setStatus(message || (auto ? "Route changed — updating POIs…" : "Finding POIs along the route…"));
 		const paths = this._currentPaths();
+		const terrain = this._terrain();
+		this._terrainKey = terrain ? terrain.survey : null;
+		this._terrainLabel = terrain?.label || null;
 		this._searchedSig = routeSignature(paths);
 		this._pendingSig = null;
 		this._startWatching();
 		this._handle = findRoutePois(paths, this._prefs.radius, {
 			metric: this._metric(),
+			lidarTerrain: terrain,
 			onProgress: (done, total) => {
 				if (gen === this._gen) this._setStatus(`Reading map data… ${done}/${total} tiles`);
 			},
@@ -781,6 +804,7 @@ export class RoutePoiController {
 		clearTimeout(this._syncTimer);
 		this._stopWatching();
 		this._hasElevation = false;
+		this._terrainKey = this._terrainLabel = null;
 		this._clearGap();
 		if (this._group) { this._group.remove(); this._group = null; }
 		this._markers.clear();
@@ -798,15 +822,28 @@ export class RoutePoiController {
 
 	// -- Following route edits ----------------------------------------------
 
+	_terrain() {
+		try { return this._getTerrain?.() || null; } catch (_) { return null; }
+	}
+
 	_startWatching() {
 		if (this._watchTimer) return;
 		this._watchTimer = setInterval(() => this._checkRoute(), ROUTE_WATCH_MS);
+		this._map.on("dw:lidar-elevation", this._onTerrain);
 	}
 
 	_stopWatching() {
 		clearInterval(this._watchTimer);
 		this._watchTimer = null;
+		this._map.off("dw:lidar-elevation", this._onTerrain);
 		this._searchedSig = this._pendingSig = null;
+	}
+
+	_checkTerrain() {
+		if (this._state === "idle") return;
+		const terrain = this._terrain();
+		if ((terrain ? terrain.survey : null) !== this._terrainKey)
+			this.search(true, "Terrain source changed — updating POIs…");
 	}
 
 	_checkRoute() {
@@ -1412,7 +1449,10 @@ export class RoutePoiController {
 			`© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via ` +
 			`<a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` +
 			(this._state === "active" && this._hasElevation
-				? ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") +
+				? this._terrainLabel
+					? ` · Elevation Queensland DEM Time Series · ${_escHtml(this._terrainLabel)}`
+					: ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>`
+				: "") +
 			`</div></div>`;
 		// Keep the list where the user left it when adding waypoints or filtering.
 		const list = el.querySelector(".dw-poi-list");

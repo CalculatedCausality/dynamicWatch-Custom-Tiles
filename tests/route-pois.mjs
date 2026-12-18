@@ -176,6 +176,86 @@ test("waypoint names fit dynamic.watch's limit and fall back to the POI type", (
 	assert.equal(formatRouteDistance(1609.344, false), "1.0 mi");
 });
 
+test("route profile uses the active LiDAR survey and falls back when switched off", async () => {
+	const X = 121195, Y = 75600, n = 2 ** 17;
+	const point = (px, py) => [(X + px / 256) / n * 360 - 180,
+		Math.atan(Math.sinh(Math.PI * (1 - 2 * (Y + py / 256) / n))) * 180 / Math.PI];
+	const start = point(128, 256), end = point(128, -1300);
+	const paths = [[start, end]];
+	const template = "https://tiles.openfreemap.org/lidar-route-test/{z}/{x}/{y}.pbf";
+	const tile = new Uint8Array(encodeLayer("poi", [])).buffer;
+	const base = {
+		resolveTemplate: (cb) => cb(null, template),
+		fetchTile: (_url, cb) => { queueMicrotask(() => cb(null, tile)); return { abort() {} }; },
+	};
+	const queried = [];
+	let aborted = false;
+	const source = { async load({ z, x, y }, survey, signal) {
+		assert.equal(z, 17);
+		queried.push(survey);
+		const heights = new Float32Array(288 * 288);
+		for (let row = 0; row < 288; row++) {
+			const gy = y * 256 + row - 16;
+			const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * gy / (n * 256)))) * 180 / Math.PI;
+			heights.fill(100 + 0.06 * 111195 * (lat - start[1]), row * 288, (row + 1) * 288);
+		}
+		signal.addEventListener("abort", () => { aborted = true; });
+		return { width: 288, heights, step: 1.07 };
+	} };
+	const search = (lidarTerrain) => new Promise((resolve) => findRoutePois(paths, 100, {
+		...base, lidarTerrain, fetchSurveyMarks: (_box, done) => { done([]); return { cancel() {} }; },
+	}, (err, result) => resolve({ err, result })));
+	const { err, result } = await search({ source, survey: "Forest_2022" });
+	assert.equal(err, null);
+	assert.ok(queried.length > 0 && queried.every((survey) => survey === "Forest_2022"));
+	assert.ok(Math.abs(result.elevations[0] - 100) < 1.2);
+	assert.ok(result.elevations.at(-1) > 160);
+	assert.ok(result.pois.some((p) => p.type === "climb"), "climb from surveyed heights");
+	const loads = queried.length;
+	const previous = globalThis.GM_xmlhttpRequest;
+	let awsUrl = "";
+	globalThis.GM_xmlhttpRequest = (req) => {
+		awsUrl = req.url;
+		setTimeout(() => req.onload({ status: 500 }), 0);
+		return { abort() {} };
+	};
+	try {
+		const fallback = await search(undefined);
+		assert.equal(fallback.err, null);
+		assert.match(awsUrl, /elevation-tiles-prod\.s3\.amazonaws\.com/);
+		assert.equal(queried.length, loads, "LiDAR source not used when switched off");
+		assert.ok(fallback.result.elevationError, "falls back to the AWS terrain profile");
+	} finally {
+		if (previous === undefined) delete globalThis.GM_xmlhttpRequest;
+		else globalThis.GM_xmlhttpRequest = previous;
+	}
+	const running = findRoutePois(paths, 100, { ...base, lidarTerrain: { source, survey: "Forest_2022" } },
+		() => assert.fail("cancelled search called back"));
+	running.cancel();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.ok(aborted, "cancelling the search aborts its LiDAR height loads");
+});
+
+test("switching the LiDAR source refreshes active route results", () => {
+	let terrain = null;
+	const calls = [];
+	const ctl = new RoutePoiController({}, () => terrain);
+	ctl._state = "active";
+	ctl.search = (auto, message) => {
+		calls.push([auto, message]);
+		ctl._terrainKey = terrain ? terrain.survey : null;
+	};
+	ctl._checkTerrain();
+	assert.equal(calls.length, 0, "same source needs no refresh");
+	terrain = { survey: "Forest_2022" };
+	ctl._checkTerrain();
+	ctl._checkTerrain();
+	assert.deepEqual(calls, [[true, "Terrain source changed — updating POIs…"]]);
+	terrain = null;
+	ctl._checkTerrain();
+	assert.equal(calls.length, 2, "turning LiDAR off refreshes again");
+});
+
 function fakeTransport(failures = new Map()) {
 	const calls = [];
 	let active = 0, maxActive = 0;

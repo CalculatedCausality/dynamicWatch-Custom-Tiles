@@ -361,7 +361,8 @@ export class CustomTilesApp {
 
 			this._mode3DController = new Mode3DController(this);
 			Mode3DButton.attach(map, this._mode3DController);
-			this._routePois = new RoutePoiController(map);
+			this._routePois = new RoutePoiController(map,
+				() => this.layers[CFG.LAYER_LIDAR].getRouteTerrain());
 			this._routePois.attachButton();
 
 			if (!map.getPane("dwRoadsPane")) {

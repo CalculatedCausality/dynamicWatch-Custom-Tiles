@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.40.0
+// @version      7.41.0
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -5310,6 +5310,20 @@
     const metres = fy === 0 ? across(i) : (1 - fy) * across(i) + fy * across(i + width);
     return Number.isFinite(metres) ? metres : null;
   }
+  async function sampleProfileHeights(samples, source, survey, signal, progress) {
+    const parts = [];
+    for (const sample3 of samples) {
+      if (sample3.partStart || !parts.length) parts.push([]);
+      parts[parts.length - 1].push([sample3.lng, sample3.lat]);
+    }
+    const values = new Float64Array(samples.length).fill(NaN);
+    if (!samples.length) return values;
+    const grouped = await sampleRouteHeights(parts, source, survey, signal, progress);
+    let i = 0;
+    for (const part of grouped)
+      for (const point of part) values[i++] = point[2] ?? NaN;
+    return values;
+  }
   async function sampleRouteHeights(parts, source, survey, signal, progress) {
     signal?.throwIfAborted();
     const [west, south, east, north] = TERRAIN_BOUNDS;
@@ -5744,6 +5758,7 @@
       const bounds = L.latLngBounds([south, west], [north, east]);
       const tiles = /* @__PURE__ */ new Map();
       let panel, lookup, photoLookup, observer, paintFrame, map, reload;
+      let active = false;
       let warning = "";
       const in3d = () => map?.getContainer().classList.contains("dw-3d-active");
       const pending = /* @__PURE__ */ new Set();
@@ -5921,6 +5936,7 @@
       }
       function change(key, value) {
         settings[key] = value;
+        if (key === "survey" && active) map?.fire("dw:lidar-elevation");
         if (key === "comparison" || key === "reference" || key === "survey") sync();
         if (key === "opacity") grid.setOpacity(value / 100);
         else if (key === "survey") {
@@ -5973,8 +5989,18 @@
         options: { pane: grid.options.pane, maxNativeZoom: terrain.maxzoom },
         _dwMbTerrain: terrain,
         _dwMb3DReloadOn: ["terrainchange"],
+        // Route tooling reads the survey shown on the map, not a hidden copy.
+        getRouteTerrain() {
+          if (!active) return null;
+          return {
+            source,
+            survey: settings.survey,
+            label: settings.survey === "latest" ? "Service mosaic" : settings.surveyLabel || settings.survey
+          };
+        },
         onAdd(m) {
           map = m;
+          active = true;
           if (!m.getPane("dwLidarPane")) {
             const pane = m.createPane("dwLidarPane");
             pane.style.zIndex = "210";
@@ -5998,8 +6024,10 @@
           map.on("resize", updateCacheLimit);
           moved();
           sync();
+          m.fire("dw:lidar-elevation");
         },
         onRemove(m) {
+          active = false;
           observer.disconnect();
           m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
           m.off("moveend", moved);
@@ -6021,6 +6049,7 @@
           panel.remove();
           panel = null;
           source.clear();
+          m.fire("dw:lidar-elevation");
         }
       });
       const layer = new Layer();
@@ -18646,6 +18675,20 @@
     error.code = code;
     return error;
   }
+  function fetchLidarElevations({ source, survey }) {
+    return (samples, done) => {
+      const controller = new AbortController();
+      sampleProfileHeights(samples, source, survey, controller.signal).then(
+        (values) => {
+          if (!controller.signal.aborted) done(null, values);
+        },
+        (error) => {
+          if (!controller.signal.aborted) done(error);
+        }
+      );
+      return { cancel: () => controller.abort() };
+    };
+  }
   function findRoutePois(paths, radius, opts, cb) {
     opts = opts || {};
     const parts = routeParts(paths);
@@ -18693,7 +18736,7 @@
         failedTiles: tileResult.failed
       });
     };
-    const fetchElevations = opts.fetchElevations || ((points, done) => fetchRouteElevations(points, {}, done));
+    const fetchElevations = opts.fetchElevations || (opts.lidarTerrain ? fetchLidarElevations(opts.lidarTerrain) : ((points, done) => fetchRouteElevations(points, {}, done)));
     try {
       elevationJob = fetchElevations(samples, (err, values) => {
         elevation = { err: err || null, values: err ? null : values };
@@ -18779,8 +18822,9 @@
   var CONFIRM_ADD_ALL_OVER = 20;
   var ROUTE_WATCH_MS = 1500;
   var RoutePoiController = class {
-    constructor(map) {
+    constructor(map, getTerrain) {
       this._map = map;
+      this._getTerrain = typeof getTerrain === "function" ? getTerrain : null;
       this._state = "idle";
       this._gen = 0;
       this._handle = null;
@@ -18801,6 +18845,9 @@
       this._pendingSig = null;
       this._scrollReset = false;
       this._hasElevation = false;
+      this._terrainKey = null;
+      this._terrainLabel = null;
+      this._onTerrain = () => this._checkTerrain();
       this._ledger = null;
       this._onMapLayers = () => {
         clearTimeout(this._syncTimer);
@@ -18824,18 +18871,22 @@
       if (this._state === "idle") this.search();
       else this.clear();
     }
-    search(auto = false) {
+    search(auto = false, message) {
       this._cancel();
       const gen = ++this._gen;
       this._ensurePanel();
       this._setState("loading");
-      this._setStatus(auto ? "Route changed — updating POIs…" : "Finding POIs along the route…");
+      this._setStatus(message || (auto ? "Route changed — updating POIs…" : "Finding POIs along the route…"));
       const paths = this._currentPaths();
+      const terrain = this._terrain();
+      this._terrainKey = terrain ? terrain.survey : null;
+      this._terrainLabel = terrain?.label || null;
       this._searchedSig = routeSignature(paths);
       this._pendingSig = null;
       this._startWatching();
       this._handle = findRoutePois(paths, this._prefs.radius, {
         metric: this._metric(),
+        lidarTerrain: terrain,
         onProgress: (done, total) => {
           if (gen === this._gen) this._setStatus(`Reading map data… ${done}/${total} tiles`);
         }
@@ -18877,6 +18928,7 @@
       clearTimeout(this._syncTimer);
       this._stopWatching();
       this._hasElevation = false;
+      this._terrainKey = this._terrainLabel = null;
       this._clearGap();
       if (this._group) {
         this._group.remove();
@@ -18899,14 +18951,29 @@
       return _dwGetRouteModel().paths.map((entry) => entry.points);
     }
     // -- Following route edits ----------------------------------------------
+    _terrain() {
+      try {
+        return this._getTerrain?.() || null;
+      } catch (_) {
+        return null;
+      }
+    }
     _startWatching() {
       if (this._watchTimer) return;
       this._watchTimer = setInterval(() => this._checkRoute(), ROUTE_WATCH_MS);
+      this._map.on("dw:lidar-elevation", this._onTerrain);
     }
     _stopWatching() {
       clearInterval(this._watchTimer);
       this._watchTimer = null;
+      this._map.off("dw:lidar-elevation", this._onTerrain);
       this._searchedSig = this._pendingSig = null;
+    }
+    _checkTerrain() {
+      if (this._state === "idle") return;
+      const terrain = this._terrain();
+      if ((terrain ? terrain.survey : null) !== this._terrainKey)
+        this.search(true, "Terrain source changed — updating POIs…");
     }
     _checkRoute() {
       if (this._state === "idle") return;
@@ -19446,7 +19513,7 @@
       const scrollTop = oldList && !this._scrollReset ? oldList.scrollTop : 0;
       this._scrollReset = false;
       const nameOptions = NAME_MODES.map((m) => `<option value="${m.id}"${m.id === this._prefs.nameMode ? " selected" : ""}>${_escHtml(m.label)}</option>`).join("");
-      el.innerHTML = `<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns"><button type="button" data-poi-act="collapse" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button><button type="button" data-poi-act="close" title="Close and clear POIs">×</button></span></div><div class="dw-poi-body">` + esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}">${this._status.text}</div>` + this._gapHtml() + `<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label><button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div><div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names <select data-poi-names>${nameOptions}</select></label></div>` + (chips ? `<div class="dw-poi-chips">${chips}</div>` : "") + (rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") + (visible.length || stale ? `<div class="dw-poi-ft">` + (visible.length ? `<button type="button" data-poi-act="build" title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") + (stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") + `</div>` : "") + `<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` + (this._state === "active" && this._hasElevation ? ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") + `</div></div>`;
+      el.innerHTML = `<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns"><button type="button" data-poi-act="collapse" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button><button type="button" data-poi-act="close" title="Close and clear POIs">×</button></span></div><div class="dw-poi-body">` + esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}">${this._status.text}</div>` + this._gapHtml() + `<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label><button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div><div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names <select data-poi-names>${nameOptions}</select></label></div>` + (chips ? `<div class="dw-poi-chips">${chips}</div>` : "") + (rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") + (visible.length || stale ? `<div class="dw-poi-ft">` + (visible.length ? `<button type="button" data-poi-act="build" title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") + (stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") + `</div>` : "") + `<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` + (this._state === "active" && this._hasElevation ? this._terrainLabel ? ` · Elevation Queensland DEM Time Series · ${_escHtml(this._terrainLabel)}` : ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") + `</div></div>`;
       const list = el.querySelector(".dw-poi-list");
       if (list && scrollTop) list.scrollTop = scrollTop;
     }
@@ -20034,7 +20101,10 @@
         );
         this._mode3DController = new Mode3DController(this);
         Mode3DButton.attach(map, this._mode3DController);
-        this._routePois = new RoutePoiController(map);
+        this._routePois = new RoutePoiController(
+          map,
+          () => this.layers[CFG.LAYER_LIDAR].getRouteTerrain()
+        );
         this._routePois.attachButton();
         if (!map.getPane("dwRoadsPane")) {
           map.createPane("dwRoadsPane");

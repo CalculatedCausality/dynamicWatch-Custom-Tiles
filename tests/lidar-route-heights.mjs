@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sampleRouteHeights } from "../src/lidar/route-heights.js";
+import { sampleProfileHeights, sampleRouteHeights } from "../src/lidar/route-heights.js";
 
 const X = 121195, Y = 75600;
 function point(x, y) {
@@ -37,6 +37,30 @@ test("corner-aligned slope across padded edges; reuses tiles across parts", asyn
 	]);
 	assert.deepEqual(calls, [{ x: X, y: Y, z: 17 }, { x: X + 1, y: Y + 1, z: 17 }]);
 	assert.deepEqual(updates, [[0, 2], [1, 2], [2, 2]]);
+});
+
+test("profile samples preserve part starts, gaps and order", async () => {
+	const sample = (x, y, partStart = false) => {
+		const [lng, lat] = point(x, y), along = Math.hypot(x, y);
+		return { lng, lat, partStart, along };
+	};
+	const samples = [sample(0, 0, true), sample(1, 0), sample(0, 1, true), { lng: 137.7, lat: -26 }];
+	const source = { async load(tile) {
+		const data = terrain(NaN);
+		for (let y = 0; y <= 256; y++) for (let x = 0; x <= 256; x++) {
+			data.heights[(y + 16) * 288 + x + 16] =
+				2 * (x + 256 * (tile.x - X)) - 3 * (y + 256 * (tile.y - Y)) + 0.125;
+		}
+		return data;
+	} };
+	const values = await sampleProfileHeights(samples, source, "locked");
+	assert.ok(values instanceof Float64Array);
+	assert.equal(values.length, samples.length);
+	assert.ok(Math.abs(values[0] - 0.125) < 1e-5);
+	assert.ok(Math.abs(values[1] - 2.125) < 1e-5);
+	assert.ok(Math.abs(values[2] + 2.875) < 1e-5);
+	assert.ok(Number.isNaN(values[3]));
+	assert.deepEqual(await sampleProfileHeights([], source, "locked"), new Float64Array());
 });
 
 test("only missing samples with positive weight create gaps", async () => {

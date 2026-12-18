@@ -20,6 +20,23 @@ function sample({ heights, width }, x, y) {
 	return Number.isFinite(metres) ? metres : null;
 }
 
+// Planner profile samples → the same length with metres, NaN where missing.
+// Each part starts at `partStart`, matching the route seen by climb detection.
+export async function sampleProfileHeights(samples, source, survey, signal, progress) {
+	const parts = [];
+	for (const sample of samples) {
+		if (sample.partStart || !parts.length) parts.push([]);
+		parts[parts.length - 1].push([sample.lng, sample.lat]);
+	}
+	const values = new Float64Array(samples.length).fill(NaN);
+	if (!samples.length) return values;
+	const grouped = await sampleRouteHeights(parts, source, survey, signal, progress);
+	let i = 0;
+	for (const part of grouped)
+		for (const point of part) values[i++] = point[2] ?? NaN;
+	return values;
+}
+
 export async function sampleRouteHeights(parts, source, survey, signal, progress) {
 	signal?.throwIfAborted();
 	const [west, south, east, north] = TERRAIN_BOUNDS;

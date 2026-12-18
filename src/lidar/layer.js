@@ -21,6 +21,7 @@ export class LidarProvider {
 		const bounds = L.latLngBounds([south, west], [north, east]);
 		const tiles = new Map();
 		let panel, lookup, photoLookup, observer, paintFrame, map, reload;
+		let active = false;
 		let warning = "";
 		const in3d = () => map?.getContainer().classList.contains("dw-3d-active");
 		const pending = new Set();
@@ -208,6 +209,7 @@ export class LidarProvider {
 		}
 		function change(key, value) {
 			settings[key] = value;
+			if (key === "survey" && active) map?.fire("dw:lidar-elevation");
 			if (key === "comparison" || key === "reference" || key === "survey") sync();
 			if (key === "opacity") grid.setOpacity(value / 100);
 			else if (key === "survey") {
@@ -261,8 +263,17 @@ export class LidarProvider {
 			options: { pane: grid.options.pane, maxNativeZoom: terrain.maxzoom },
 			_dwMbTerrain: terrain,
 			_dwMb3DReloadOn: ["terrainchange"],
+			// Route tooling reads the survey shown on the map, not a hidden copy.
+			getRouteTerrain() {
+				if (!active) return null;
+				return {
+					source, survey: settings.survey,
+					label: settings.survey === "latest" ? "Service mosaic" : settings.surveyLabel || settings.survey,
+				};
+			},
 			onAdd(m) {
 				map = m;
+				active = true;
 				// The layer picker raises basemaps inside tilePane (200). Keep
 				// terrain above that whole pane but below routes and labels.
 				if (!m.getPane("dwLidarPane")) {
@@ -285,8 +296,10 @@ export class LidarProvider {
 				map.on("resize", updateCacheLimit);
 				moved();
 				sync();
+				m.fire("dw:lidar-elevation");
 			},
 			onRemove(m) {
+				active = false;
 				observer.disconnect();
 				m.getContainer().classList.remove("dw-lidar-open", "dw-lidar-sheet");
 				m.off("moveend", moved);
@@ -308,6 +321,7 @@ export class LidarProvider {
 				panel.remove();
 				panel = null;
 				source.clear();
+				m.fire("dw:lidar-elevation");
 			},
 		});
 		const layer = new Layer();

@@ -187,7 +187,7 @@ The **signpost** button in the planner toolbar (beside 3D) finds useful stops al
 
 It also finds **course points** on the route itself, so your watch's Up Ahead list shows what's coming:
 
-- **Climbs** and **climb tops**: rises of at least 40 m averaging 3% or more, from [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) elevation data (about 35 m resolution). A climb ends where the route levels out or drops more than about 12 m. A climb is named like `Climb 171m 3.7k` and its top `Top 171m climb`. The popup gives the average and steepest gradient. On watches without ClimbPro, such as the Instinct 3, this gives you a climb list in Up Ahead.
+- **Climbs** and **climb tops**: rises of at least 40 m averaging 3% or more, from [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) elevation data (about 35 m resolution). When **QLD LiDAR** is on, they use the selected survey’s ground heights instead; the panel names the survey, and changing it or switching LiDAR off updates the climbs. A climb ends where the route levels out, drops more than about 12 m, or leaves the survey’s data. A climb is named like `Climb 171m 3.7k` and its top `Top 171m climb`. The popup gives the average and steepest gradient. On watches without ClimbPro, such as the Instinct 3, this gives you a climb list in Up Ahead.
 - **Creek crossings**, named where the map names the creek
 - **Track sections**: where the route moves onto a differently named track or road, such as `Turpentine Track`
 
@@ -382,6 +382,10 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.41.0
+
+- With **QLD LiDAR** on, **Find POIs along the route** now calculates climbs from the selected elevation survey instead of the coarser AWS terrain tiles. Changing the survey or turning LiDAR off updates the climbs, and the panel names the elevation source.
 
 ### Release notes — 7.40.0
 
