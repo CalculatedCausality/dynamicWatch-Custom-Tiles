@@ -104,6 +104,8 @@ export class LayerManagerUI {
 		const titleBar = container.querySelector(".title-bar");
 		if (!base) return;
 
+		const list = container.querySelector(".leaflet-control-layers-list");
+		this._managerScroll = list ? list.scrollTop : null;
 		const archived = this.getArchived();
 		const activeName = this._getActiveLayerName();
 		const items = this._getBaseLayers();
@@ -125,10 +127,10 @@ export class LayerManagerUI {
 				` data-name="${_escHtml(item.name)}"` +
 				(checked ? " checked" : "") +
 				(isActive
-					? ' disabled title="Switch to another layer before archiving this one"'
+					? ' disabled title="Switch to another layer before hiding this one"'
 					: "") +
 				`><span class="dw-manager-name">${_escHtml(displayName || item.name)}</span>` +
-				(isActive ? '<span class="dw-badge">active</span>' : "") +
+				(isActive ? '<span class="dw-badge">Active</span>' : "") +
 				"</label>"
 			);
 		};
@@ -152,11 +154,16 @@ export class LayerManagerUI {
 
 		const panel = document.createElement("div");
 		panel.className = "dw-manager-panel";
+		panel.setAttribute("role", "region");
+		panel.setAttribute("aria-label", "Manage layers");
 		panel.innerHTML =
-			'<p class="dw-manager-hint">Uncheck a layer to hide it from the map&#8209;type selector.</p>' +
+			'<p class="dw-manager-hint">Uncheck a layer to hide it from Map Type.</p>' +
 			`<div class="dw-manager-list">${rows}</div>` +
 			'<div class="dw-manager-footer"><a href="#" class="dw-back-link">&#8592;&#160;Back</a></div>';
 		base.appendChild(panel);
+		// The link sits at the bottom; show the top of the manager, not the
+		// tail of the list where the menu was scrolled to reach it.
+		if (list) list.scrollTop = 0;
 
 		panel
 			.querySelector(".dw-manager-list")
@@ -187,6 +194,9 @@ export class LayerManagerUI {
 			}
 		}
 		this.refresh();
+		const list = container.querySelector(".leaflet-control-layers-list");
+		if (list && this._managerScroll != null) list.scrollTop = this._managerScroll;
+		this._managerScroll = null;
 	}
 
 	_setupMenuHeader() {

@@ -3,6 +3,7 @@
 - Keep map controls compact like the historical imagery bar. Use `mountMapBar` for top-centre controls, reveal settings on request, and check narrow widths with both bars active.
 - The planner adds the Map Type heading and close link after Leaflet's `addTo` returns. Use the deferred layer manager setup for those elements. Check `tests/e2e/verify-mobile-layer-menu.mjs` for touch scrolling, closing after rotation and the title after a layer refresh.
 - For mobile LiDAR panning, run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar-pan.mjs`. Leaflet times drag events when delivered. Replay delayed moves close together and check movement after release separately from distance under the finger, both during loading and after it.
+- For any layer control styles, scope custom rows under `.dw-layer-menu`; the site's `.leaflet-control-layers label` rule outranks a lone class and overrides `display:flex`. Keep checkboxes and names centred on the same row line and reset the menu's scroll position when opening Manage Layers.
 - For route heights, sample the original padded grid, not the 3D gap fill or exaggerated display. Check a downloaded GPX against raw heights. `tests/lidar-fixture.mjs` evaluates its synthetic wave at the cell's northwest edge; see `tests/e2e/verify-lidar.mjs` for the half-cell adjustment in that test only.
 - With QLD LiDAR on, route climb POIs use the same selected survey and shared terrain source; turning LiDAR off or changing survey re-runs an active POI search. Keep AWS Terrain Tiles as the fallback when LiDAR is off.
 

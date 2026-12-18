@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.41.1
+// @version      7.41.2
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -6141,6 +6141,8 @@
       const base = container.querySelector(".leaflet-control-layers-base");
       const titleBar = container.querySelector(".title-bar");
       if (!base) return;
+      const list = container.querySelector(".leaflet-control-layers-list");
+      this._managerScroll = list ? list.scrollTop : null;
       const archived = this.getArchived();
       const activeName = this._getActiveLayerName();
       const items = this._getBaseLayers();
@@ -6153,7 +6155,7 @@
         const isActive = item.name === activeName;
         const checked = !archived.has(item.name);
         const chkId = "dw-chk-" + item.name.replace(/[^a-z0-9]/gi, "_");
-        return `<label class="dw-manager-row${isActive ? " dw-manager-row--active" : ""}"><input type="checkbox" id="${_escHtml(chkId)}" data-name="${_escHtml(item.name)}"` + (checked ? " checked" : "") + (isActive ? ' disabled title="Switch to another layer before archiving this one"' : "") + `><span class="dw-manager-name">${_escHtml(displayName || item.name)}</span>` + (isActive ? '<span class="dw-badge">active</span>' : "") + "</label>";
+        return `<label class="dw-manager-row${isActive ? " dw-manager-row--active" : ""}"><input type="checkbox" id="${_escHtml(chkId)}" data-name="${_escHtml(item.name)}"` + (checked ? " checked" : "") + (isActive ? ' disabled title="Switch to another layer before hiding this one"' : "") + `><span class="dw-manager-name">${_escHtml(displayName || item.name)}</span>` + (isActive ? '<span class="dw-badge">Active</span>' : "") + "</label>";
       };
       const usedNames = /* @__PURE__ */ new Set();
       let rows = "";
@@ -6174,8 +6176,11 @@
       }
       const panel = document.createElement("div");
       panel.className = "dw-manager-panel";
-      panel.innerHTML = `<p class="dw-manager-hint">Uncheck a layer to hide it from the map&#8209;type selector.</p><div class="dw-manager-list">${rows}</div><div class="dw-manager-footer"><a href="#" class="dw-back-link">&#8592;&#160;Back</a></div>`;
+      panel.setAttribute("role", "region");
+      panel.setAttribute("aria-label", "Manage layers");
+      panel.innerHTML = `<p class="dw-manager-hint">Uncheck a layer to hide it from Map Type.</p><div class="dw-manager-list">${rows}</div><div class="dw-manager-footer"><a href="#" class="dw-back-link">&#8592;&#160;Back</a></div>`;
       base.appendChild(panel);
+      if (list) list.scrollTop = 0;
       panel.querySelector(".dw-manager-list").addEventListener("change", (e) => {
         if (e.target.type !== "checkbox") return;
         const name = e.target.getAttribute("data-name");
@@ -6200,6 +6205,9 @@
         }
       }
       this.refresh();
+      const list = container.querySelector(".leaflet-control-layers-list");
+      if (list && this._managerScroll != null) list.scrollTop = this._managerScroll;
+      this._managerScroll = null;
     }
     _setupMenuHeader() {
       const container = this._ctrl.getContainer();
@@ -20760,9 +20768,6 @@
 				.dw-layer-menu.leaflet-control-layers-expanded .leaflet-control-layers-list {
 					height:auto !important; overflow:hidden auto; overscroll-behavior:contain;
 					touch-action:pan-y; scroll-padding-top:45px; padding-bottom:6px;
-					/* A scroll cue that disappears at the last row. */
-					background:linear-gradient(white,white) bottom/100% 12px no-repeat local,
-						linear-gradient(transparent,#0002) bottom/100% 10px no-repeat scroll;
 				}
 				.dw-layer-menu-header {
 					display:flex; align-items:center; position:sticky; top:0; z-index:2;
@@ -20777,21 +20782,24 @@
 				}
 				.dw-layer-menu .dw-layer-group-header { color:#606970; padding-block:8px; }
 			}`,
-        ".dw-manage-btn { padding: 4px 8px 2px; border-top: 1px solid #ddd; margin-top: 3px; }",
-        ".dw-manage-link { font-size: 11px; color: #888; text-decoration: none; white-space: nowrap; cursor: pointer; }",
-        ".dw-manage-link:hover { color: #333; text-decoration: underline; }",
-        ".dw-manager-panel { padding-bottom: 2px; }",
-        ".dw-manager-hint { font-size: 10px; color: #999; padding: 0 8px 5px; margin: 0; line-height: 1.35; }",
-        ".dw-manager-list { padding: 0 2px; }",
-        ".dw-manager-row { display: flex; align-items: center; gap: 5px; padding: 3px 6px; cursor: pointer; white-space: nowrap; font-size: 12px; border-radius: 3px; margin: 1px 0; user-select: none; }",
-        ".dw-manager-row:not(.dw-manager-row--active):hover { background: rgba(0,0,0,0.06); }",
-        ".dw-manager-row--active { opacity: 0.5; cursor: default; }",
-        ".dw-manager-row input[type=checkbox] { margin: 0; flex-shrink: 0; }",
-        ".dw-manager-name { flex: 1; }",
-        ".dw-badge { font-size: 9px; background: #e0e0e0; color: #555; padding: 1px 4px; border-radius: 2px; flex-shrink: 0; font-weight: normal; }",
-        ".dw-manager-footer { padding: 5px 8px 1px; border-top: 1px solid #ddd; margin-top: 4px; }",
-        ".dw-back-link { font-size: 11px; color: #888; text-decoration: none; cursor: pointer; }",
-        ".dw-back-link:hover { color: #333; text-decoration: underline; }",
+        ".dw-layer-menu .dw-manage-btn { padding: 4px 8px 3px; border-top: 1px solid #ddd; margin-top: 3px; }",
+        ".dw-layer-menu .dw-manage-link { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 4px; margin-left: -4px; border-radius: 4px; color: #555; font-size: 11px; text-decoration: none; white-space: nowrap; cursor: pointer; }",
+        ".dw-layer-menu .dw-manage-link:hover { color: #222; background: #f0f0f0; }",
+        ".dw-layer-menu .dw-manager-panel { padding: 0 0 4px; }",
+        ".dw-layer-menu .dw-manager-hint { font-size: 11px; color: #6b7280; padding: 4px 8px 6px; margin: 0; line-height: 1.4; }",
+        ".dw-layer-menu .dw-manager-list { padding: 0 4px; }",
+        // The site's label rule outranks a lone class and makes it block;
+        // scope the flex row to the menu so checkboxes and names centre.
+        ".dw-layer-menu .dw-manager-row { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 6px; cursor: pointer; white-space: nowrap; font-size: 12px; border-radius: 4px; margin: 1px 0; user-select: none; }",
+        ".dw-layer-menu .dw-manager-row:not(.dw-manager-row--active):hover { background: #f1f3f5; }",
+        ".dw-layer-menu .dw-manager-row--active { color: #6b7280; cursor: default; }",
+        ".dw-layer-menu .dw-manager-row input[type=checkbox] { margin: 0; flex-shrink: 0; width: 14px; height: 14px; accent-color: #337ab7; }",
+        ".dw-layer-menu .dw-manager-row--active input[type=checkbox] { opacity: 0.55; }",
+        ".dw-layer-menu .dw-manager-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
+        ".dw-layer-menu .dw-badge { font-size: 10px; background: #eef2f6; color: #546273; padding: 2px 6px; border-radius: 999px; flex-shrink: 0; font-weight: 600; letter-spacing: 0.01em; }",
+        ".dw-layer-menu .dw-manager-footer { padding: 6px 8px; border-top: 1px solid #ddd; margin-top: 4px; }",
+        ".dw-layer-menu .dw-back-link { display: inline-flex; align-items: center; min-height: 26px; padding: 3px 9px; border: 1px solid #ccc; border-radius: 4px; background: #fff; color: #333; font-size: 11px; text-decoration: none; cursor: pointer; }",
+        ".dw-layer-menu .dw-back-link:hover { background: #e6e6e6; border-color: #adadad; color: #222; }",
         // Keep the shared date bar above map panes and below the Vexcel compass.
         ".dw-history-bar { display:flex;align-items:center;gap:8px;padding:5px 10px;font:11px sans-serif;white-space:nowrap;width:100%;flex:none; }",
         ".dw-history-slider { flex: 1; min-width: 0; margin: 0; accent-color: #4a8; cursor: pointer; }",
@@ -20805,8 +20813,16 @@
         ".dw-layer-group:not(.dw-layer-group--closed) > .dw-layer-group-header::before { content: '▾  '; }",
         ".dw-layer-group--closed > .dw-layer-group-header::before { content: '▸  '; }",
         ".dw-layer-group--closed > .dw-layer-group-content { display: none; }",
-        ".dw-manager-group-hd { font-size: 10px; font-weight: 700; color: #aaa; text-transform: uppercase; letter-spacing: 0.05em; padding: 5px 6px 1px; margin-top: 3px; border-top: 1px solid #f0f0f0; }",
-        ".dw-manager-group { padding-left: 6px; border-left: 2px solid #eee; margin: 0 0 2px 8px; }",
+        ".dw-layer-menu .dw-manager-group-hd { font-size: 10px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; padding: 6px 6px 2px; margin-top: 3px; border-top: 1px solid #f0f0f0; }",
+        ".dw-layer-menu .dw-manager-group { padding-left: 6px; border-left: 2px solid #eee; margin: 0 0 2px 8px; }",
+        "@media (pointer: coarse) {",
+        "  .dw-layer-menu .dw-manage-btn { padding: 3px 8px 4px; }",
+        "  .dw-layer-menu .dw-manage-link { min-height: 34px; padding: 4px 6px; font-size: 12px; }",
+        "  .dw-layer-menu .dw-manager-hint { font-size: 11.5px; }",
+        "  .dw-layer-menu .dw-manager-row { min-height: 36px; padding: 6px 8px; gap: 8px; font-size: 12.5px; }",
+        "  .dw-layer-menu .dw-manager-row input[type=checkbox] { width: 18px; height: 18px; }",
+        "  .dw-layer-menu .dw-back-link { min-height: 34px; padding: 5px 10px; font-size: 12px; }",
+        "}",
         ".dw-popup-coords { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; color: #6b7280; margin: 0 0 10px; letter-spacing: 0.04em; cursor: pointer; transition: color 0.12s; }",
         ".dw-popup-coords:hover { color: #374151; }",
         ".dw-popup-coords--copied { color: #16a34a !important; }",
