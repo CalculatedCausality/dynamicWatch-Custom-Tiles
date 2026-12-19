@@ -745,9 +745,12 @@ export class RoutePoiController {
 	search(auto = false, message) {
 		this._cancel();
 		const gen = ++this._gen;
+		const opening = !this._panel || this._panel.classList.contains("dw-poi-panel--collapsed");
 		this._ensurePanel();
 		this._setState("loading");
 		this._setStatus(message || (auto ? "Route changed — updating POIs…" : "Finding POIs along the route…"));
+		if (opening && !this._panel.classList.contains("dw-poi-panel--collapsed"))
+			this._map.fire("dw:panel-opened", { panel: "route-pois" });
 		const paths = this._currentPaths();
 		const terrain = this._terrain();
 		this._terrainKey = terrain ? terrain.survey : null;
@@ -1480,8 +1483,9 @@ export class RoutePoiController {
 			else if (action === "build") this._buildUpAhead();
 			else if (action === "update-names") this._updateNames();
 			else if (action === "collapse") {
-				this._panel.classList.toggle("dw-poi-panel--collapsed");
+				const collapsed = this._panel.classList.toggle("dw-poi-panel--collapsed");
 				this._renderPanel();
+				if (!collapsed) this._map.fire("dw:panel-opened", { panel: "route-pois" });
 			}
 			return;
 		}

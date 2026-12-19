@@ -232,6 +232,8 @@ export function makeDistortableMapOverlay(map, opts) {
 
 	// Floating control: opacity, reset-mesh, remove.
 	const ctl = L.DomUtil.create("div", "dw-histmap-ctl");
+	ctl.setAttribute("role", "region");
+	ctl.setAttribute("aria-label", "Historical map: " + (opts.title || "Overlay").slice(0, 60));
 	ctl.innerHTML =
 		`<div class="dw-histmap-ttl">${_escHtml((opts.title || "Historical map").slice(0, 60))}</div>` +
 		`<label>Opacity <input type="range" class="dw-histmap-op" min="0" max="1" step="0.05" value="0.7"></label>` +
@@ -244,6 +246,7 @@ export function makeDistortableMapOverlay(map, opts) {
 	L.DomEvent.disableClickPropagation(ctl);
 	L.DomEvent.disableScrollPropagation(ctl);
 	const msgEl = ctl.querySelector(".dw-histmap-msg");
+	if (msgEl) msgEl.setAttribute("role", "status");
 	const setMsg = (t, ok) => {
 		if (!msgEl) return;
 		msgEl.textContent = t || "";
@@ -287,6 +290,7 @@ export function makeDistortableMapOverlay(map, opts) {
 	ctl.querySelector(".dw-histmap-del").addEventListener("click", () => handle.remove());
 	_activeOverlay = handle;
 	_sheetChanged(map);
+	map.fire?.("dw:panel-opened", { panel: "histmap" });
 	return handle;
 }
 

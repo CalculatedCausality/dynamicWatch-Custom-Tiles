@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.41.3
+// @version      7.41.4
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -4434,11 +4434,14 @@
     const onMove = () => update();
     map.on("move zoom viewreset zoomend moveend", onMove);
     const ctl = L.DomUtil.create("div", "dw-histmap-ctl");
+    ctl.setAttribute("role", "region");
+    ctl.setAttribute("aria-label", "Historical map: " + (opts.title || "Overlay").slice(0, 60));
     ctl.innerHTML = `<div class="dw-histmap-ttl">${_escHtml((opts.title || "Historical map").slice(0, 60))}</div><label>Opacity <input type="range" class="dw-histmap-op" min="0" max="1" step="0.05" value="0.7"></label><div class="dw-histmap-msg"></div><div class="dw-histmap-btns"><button type="button" class="dw-histmap-lock">Hide points</button><button type="button" class="dw-histmap-fit">Reset points</button><button type="button" class="dw-histmap-del">Remove</button></div>`;
     map.getContainer().appendChild(ctl);
     L.DomEvent.disableClickPropagation(ctl);
     L.DomEvent.disableScrollPropagation(ctl);
     const msgEl = ctl.querySelector(".dw-histmap-msg");
+    if (msgEl) msgEl.setAttribute("role", "status");
     const setMsg = (t, ok) => {
       if (!msgEl) return;
       msgEl.textContent = t || "";
@@ -4481,6 +4484,7 @@
     ctl.querySelector(".dw-histmap-del").addEventListener("click", () => handle.remove());
     _activeOverlay = handle;
     _sheetChanged(map);
+    map.fire?.("dw:panel-opened", { panel: "histmap" });
     return handle;
   }
   function _pick(a, keys) {
@@ -5602,11 +5606,20 @@
     if (getComputedStyle(sample3).color === "rgb(255, 255, 255)" && accent !== "rgba(0, 0, 0, 0)")
       host.style.setProperty("--accent", accent);
     sample3.remove();
-    const open = (value) => {
+    const narrow = () => map.getSize().x < 1024;
+    const open = (value, notify = true) => {
+      const was = !el("body").hidden;
       el("body").hidden = !value;
       el("hint").hidden = value || !el("hint").textContent;
       el("fold").setAttribute("aria-expanded", String(value));
+      map.getContainer().classList.toggle("dw-lidar-panel-open", value);
+      if (notify && value && !was && narrow())
+        map.fire("dw:panel-opened", { panel: "lidar" });
     };
+    const onOtherPanel = (e) => {
+      if (e.panel !== "lidar" && narrow() && !el("body").hidden) open(false, false);
+    };
+    map.on("dw:panel-opened", onOtherPanel);
     el("fold").onclick = () => open(el("body").hidden);
     const outside = (e) => {
       if (!e.composedPath().includes(host)) open(false);
@@ -5728,6 +5741,8 @@
       },
       remove() {
         resetGpx();
+        map.off("dw:panel-opened", onOtherPanel);
+        map.getContainer().classList.remove("dw-lidar-panel-open");
         map.getContainer().removeEventListener("pointerdown", outside, true);
         detach();
       }
@@ -18882,9 +18897,12 @@
     search(auto = false, message) {
       this._cancel();
       const gen = ++this._gen;
+      const opening = !this._panel || this._panel.classList.contains("dw-poi-panel--collapsed");
       this._ensurePanel();
       this._setState("loading");
       this._setStatus(message || (auto ? "Route changed — updating POIs…" : "Finding POIs along the route…"));
+      if (opening && !this._panel.classList.contains("dw-poi-panel--collapsed"))
+        this._map.fire("dw:panel-opened", { panel: "route-pois" });
       const paths = this._currentPaths();
       const terrain = this._terrain();
       this._terrainKey = terrain ? terrain.survey : null;
@@ -19545,8 +19563,9 @@
         else if (action === "build") this._buildUpAhead();
         else if (action === "update-names") this._updateNames();
         else if (action === "collapse") {
-          this._panel.classList.toggle("dw-poi-panel--collapsed");
+          const collapsed = this._panel.classList.toggle("dw-poi-panel--collapsed");
           this._renderPanel();
+          if (!collapsed) this._map.fire("dw:panel-opened", { panel: "route-pois" });
         }
         return;
       }
@@ -20876,16 +20895,22 @@
         ".dw-lidar-sheet .dw-histmap-warp { visibility:hidden; }",
         ".dw-lidar-open .dw-histmap-ctl { left:12px;right:auto; }",
         ".dw-3d-active.dw-lidar-open .dw-histmap-ctl { display:none; }",
+        // On phones a map bar, the POI panel, or the historical-sheet
+        // controls cannot share the same strip; an open LiDAR bar wins.
+        "@media (max-width: 1023px) {",
+        "  .dw-lidar-panel-open .dw-poi-panel, .dw-lidar-panel-open .dw-histmap-ctl { display:none; }",
+        "}",
         ".dw-popup-ident-mining .dw-mine-hd { font-weight: 700; margin-bottom: 3px; }",
         ".dw-popup-ident-mining .dw-mine-row { margin: 4px 0; padding-top: 4px; border-top: 1px solid rgba(0,0,0,.12); }",
         ".dw-popup-ident-mining .dw-mine-list { max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }",
-        ".dw-histmap-ctl { position: absolute; top: 90px; right: 12px; z-index: 1000; background: rgba(255,255,255,.96); border: 1px solid #999; border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.3); max-width: 240px; }",
-        ".dw-histmap-ctl .dw-histmap-ttl { font-weight: 700; margin-bottom: 6px; }",
-        ".dw-histmap-ctl label { display: block; margin: 4px 0; }",
-        ".dw-histmap-ctl input[type=range] { width: 100%; }",
-        ".dw-histmap-ctl .dw-histmap-msg { color: #b91c1c; min-height: 0; }",
+        ".dw-histmap-ctl { position: absolute; top: 90px; right: 12px; z-index: 1000; width: min(236px, calc(100% - 24px)); background: rgba(255,255,255,.97); border: 1px solid #ccc; border-radius: 6px; padding: 8px 10px; font: 12px/1.4 sans-serif; color: #222; box-shadow: 0 1px 6px rgba(0,0,0,.35); }",
+        ".dw-histmap-ctl .dw-histmap-ttl { font-weight: 700; line-height: 1.35; margin-bottom: 5px; overflow-wrap: anywhere; }",
+        ".dw-histmap-ctl label { display: flex; align-items: center; gap: 8px; margin: 4px 0 2px; }",
+        ".dw-histmap-ctl input[type=range] { flex: 1; min-width: 0; width: auto; margin: 0; accent-color: #337ab7; cursor: pointer; }",
+        ".dw-histmap-ctl .dw-histmap-msg { color: #b91c1c; min-height: 0; margin: 2px 0; }",
         ".dw-histmap-ctl .dw-histmap-btns { display: flex; gap: 6px; margin-top: 6px; }",
-        ".dw-histmap-ctl button { flex: 1; padding: 5px 6px; font-size: 12px; cursor: pointer; }",
+        ".dw-histmap-ctl button { flex: 1; min-width: 0; min-height: 26px; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; background: #fff; color: #333; font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; }",
+        ".dw-histmap-ctl button:hover { background: #e6e6e6; border-color: #adadad; }",
         // Script buttons in the planner action row are spaced like the
         // native ones (see insertPlannerButton). On phones about 360 px
         // wide that makes the row a few pixels too long and the distance
@@ -20970,6 +20995,12 @@
         "  .dw-poi-gaps { padding: 5px 7px; gap: 4px; }",
         "  .dw-poi-gap { padding: 2px 0; }",
         "  .dw-poi-attr { font-size: 10.5px; }",
+        "  .dw-poi-add-btn { min-height: 32px; padding: 4px 9px; font-size: 12px; }",
+        "  .dw-vxh-btn { width: 30px; height: 30px; font-size: 13px; }",
+        "  .dw-history-bar { gap: 6px; padding: 4px 8px; }",
+        "  .dw-histmap-ctl { padding: 6px 8px; }",
+        "  .dw-histmap-ctl label { min-height: 32px; gap: 6px; }",
+        "  .dw-histmap-ctl button { min-height: 32px; padding: 5px 6px; font-size: 12px; }",
         "}",
         ".dw-flight-icon { background: none !important; border: none !important; }",
         ".dw-flight-tip { font-size: 11px; line-height: 1.4; }",

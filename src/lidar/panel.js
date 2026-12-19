@@ -147,11 +147,20 @@ export function makePanel(map, settings, actions, source) {
 	if (getComputedStyle(sample).color === "rgb(255, 255, 255)" && accent !== "rgba(0, 0, 0, 0)")
 		host.style.setProperty("--accent", accent);
 	sample.remove();
-	const open = value => {
+	const narrow = () => map.getSize().x < 1024;
+	const open = (value, notify = true) => {
+		const was = !el("body").hidden;
 		el("body").hidden = !value;
 		el("hint").hidden = value || !el("hint").textContent;
 		el("fold").setAttribute("aria-expanded", String(value));
+		map.getContainer().classList.toggle("dw-lidar-panel-open", value);
+		if (notify && value && !was && narrow())
+			map.fire("dw:panel-opened", { panel: "lidar" });
 	};
+	const onOtherPanel = e => {
+		if (e.panel !== "lidar" && narrow() && !el("body").hidden) open(false, false);
+	};
+	map.on("dw:panel-opened", onOtherPanel);
 	el("fold").onclick = () => open(el("body").hidden);
 	const outside = e => { if (!e.composedPath().includes(host)) open(false); };
 	map.getContainer().addEventListener("pointerdown", outside, true);
@@ -267,6 +276,8 @@ export function makePanel(map, settings, actions, source) {
 		},
 		remove() {
 			resetGpx();
+			map.off("dw:panel-opened", onOtherPanel);
+			map.getContainer().classList.remove("dw-lidar-panel-open");
 			map.getContainer().removeEventListener("pointerdown", outside, true);
 			detach();
 		},

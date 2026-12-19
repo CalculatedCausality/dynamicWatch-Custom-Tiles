@@ -111,6 +111,11 @@ try {
 				id: c.dataset.poiCat, count: Number(c.querySelector(".dw-poi-count").textContent) })),
 			active: document.getElementById("dw-poi-btn").classList.contains("active"),
 			gaps: document.querySelector(".dw-poi-gaps")?.textContent.trim() || "",
+			panelRole: document.querySelector(".dw-poi-panel")?.getAttribute("role"),
+			panelLabel: document.querySelector(".dw-poi-panel")?.getAttribute("aria-label"),
+			statusRole: document.querySelector(".dw-poi-status")?.getAttribute("role"),
+			collapseExpanded: document.querySelector('[data-poi-act="collapse"]')?.getAttribute("aria-expanded"),
+			firstAddLabel: document.querySelector(".dw-poi-row-add")?.getAttribute("aria-label") || "",
 		};
 	});
 	console.log(`  ${found.status} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
@@ -118,6 +123,10 @@ try {
 	check(found.markers === found.rows, "every listed POI is pinned on the map", `${found.markers} markers`);
 	check(found.km.every((km, i) => i === 0 || km >= found.km[i - 1]), "list is ordered by distance along the route");
 	check(found.active, "toolbar button shows the active state");
+	check(found.panelRole === "region" && found.panelLabel === "POIs along route" &&
+		found.statusRole === "status" && found.collapseExpanded === "true" &&
+		/Add .+ as waypoint|.+ is a waypoint/.test(found.firstAddLabel),
+	"panel, status and row controls carry accessible labels", found.firstAddLabel);
 	const activeLabel = await hoverLabel("#dw-poi-btn");
 	await page.mouse.move(700, 300);
 	check(activeLabel.count === 1 && activeLabel.text === "Clear route POIs", "the POI button's label follows its state",

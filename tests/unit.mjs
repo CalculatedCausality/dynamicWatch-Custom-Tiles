@@ -1295,7 +1295,7 @@ t("historical scan URL rejects unsafe schemes, foreign hosts and CSS escapes", (
 
 t("historical overlay checks URL before use and keeps scan CSS in backgroundImage", () => {
 	const triangles = [], probes = [];
-	const element = () => ({ style: {}, addEventListener: () => {},
+	const element = () => ({ style: {}, addEventListener: () => {}, setAttribute: () => {},
 		querySelector: () => element(), appendChild: () => {}, remove: () => {} });
 	const pane = element();
 	const L = {

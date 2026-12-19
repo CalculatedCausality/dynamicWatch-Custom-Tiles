@@ -383,6 +383,12 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.41.4
+
+- On phones, opening **QLD LiDAR** settings tucks the **Route POIs** panel and historical-sheet controls; opening Route POIs or a historical sheet folds LiDAR, and closing LiDAR restores the other panel.
+- Tidied the historical-sheet control to match the compact map bars, with screen-reader labels, a horizontal opacity slider and larger phone buttons. History-bar arrows and POI popup buttons also get phone-sized targets.
+- Added regression checks for Manage Layers alignment, touch targets and opening scroll; Route POI labels; and LiDAR panel coordination.
+
 ### Release notes — 7.41.3
 
 - Tightened **Manage Layers** spacing: rows, list side padding, hint and footer are compact again while checkboxes and names stay aligned and touch controls remain comfortable.

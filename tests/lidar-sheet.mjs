@@ -51,6 +51,7 @@ const element = () => {
 	const parts = {}, handlers = {};
 	return {
 		style: {}, classList: { add() {}, remove() {}, toggle: () => true }, appendChild() {}, remove() {},
+		setAttribute() {},
 		addEventListener: (name, fn) => { handlers[name] = fn; },
 		click: () => handlers.click(),
 		querySelector: s => parts[s] ??= element(),
@@ -203,11 +204,13 @@ test("placing, swapping, resetting and removing each announce one change", () =>
 	controls.querySelector(".dw-histmap-fit").click();
 	overlay.remove();
 	overlay.remove();
-	assert.deepEqual(map.events.map(e => e[1]), [true, true, true, false]);
+	const sheetEvents = map.events.filter(e => e[0] === "dw:sheetchange");
+	assert.deepEqual(sheetEvents.map(e => e[1]), [true, true, true, false]);
+	assert.ok(map.events.some(e => e[0] === "dw:panel-opened"), "opening a sheet announces the panel");
 	place(map);
 	const other = makeMap();
 	place(other);
-	assert.deepEqual(map.events.at(-1), ["dw:sheetchange", false], "moved to another map");
+	assert.deepEqual(sheetEvents.at(-1), ["dw:sheetchange", false], "moved to another map");
 	assert.equal(hasSheet(other), true);
 });
 

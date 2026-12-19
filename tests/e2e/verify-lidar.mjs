@@ -232,7 +232,10 @@ try {
 	await checkTab("lightTab");
 	await page.locator("#gpx").click();
 	assert.match(await page.locator("#gpxNote").textContent(), /Draw or open a route/);
-	await page.locator("#fold").click();
+	assert.ok(await page.evaluate(() => m.getContainer().classList.contains("dw-lidar-panel-open")));
+	await page.evaluate(() => m.fire("dw:panel-opened", { panel: "route-pois" }));
+	assert.ok(await page.locator("#body").isHidden(), "another narrow-screen panel folds the LiDAR bar");
+	assert.ok(!(await page.evaluate(() => m.getContainer().classList.contains("dw-lidar-panel-open"))));
 	await checkPanel();
 	await page.setViewportSize({ width: 320, height: 360 });
 	await page.evaluate(() => m.invalidateSize({ animate: false }));

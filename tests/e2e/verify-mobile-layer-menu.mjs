@@ -65,6 +65,40 @@ try {
 	await toggle.tap();
 	await menu.locator(".dw-manage-link").tap();
 	await menu.locator(".dw-manager-panel").waitFor();
+	const manager = await page.evaluate(() => {
+		const panel = document.querySelector(".dw-manager-panel");
+		const list = panel.closest(".leaflet-control-layers-list");
+		const rows = [...panel.querySelectorAll(".dw-manager-row")];
+		const listBox = list.getBoundingClientRect(), first = rows[0].getBoundingClientRect();
+		const centre = (r) => r.top + r.height / 2;
+		return {
+			role: panel.getAttribute("role"), label: panel.getAttribute("aria-label"),
+			hint: panel.querySelector(".dw-manager-hint").textContent,
+			badge: panel.querySelector(".dw-badge")?.textContent,
+			scrollTop: Math.round(list.scrollTop),
+			background: getComputedStyle(list).backgroundImage,
+			overflowX: getComputedStyle(list).overflowX,
+			aligned: rows.every((r) => {
+				const row = r.getBoundingClientRect(), box = r.querySelector("input").getBoundingClientRect(), name = r.querySelector(".dw-manager-name").getBoundingClientRect();
+				return getComputedStyle(r).display === "flex" && getComputedStyle(r).alignItems === "center" &&
+					Math.abs(centre(box) - centre(row)) <= 0.5 && Math.abs(centre(name) - centre(row)) <= 0.5;
+			}),
+			minRow: Math.min(...rows.map((r) => r.getBoundingClientRect().height)),
+			minCheckbox: Math.min(...rows.map((r) => r.querySelector("input").getBoundingClientRect().height)),
+			back: panel.querySelector(".dw-back-link").getBoundingClientRect().height,
+			firstVisible: first.top >= listBox.top && first.bottom <= listBox.bottom,
+		};
+	});
+	assert.equal(manager.role, "region");
+	assert.equal(manager.label, "Manage layers");
+	assert.match(manager.hint, /Map Type/);
+	assert.equal(manager.badge, "Active");
+	assert.equal(manager.scrollTop, 0, "manager opens at the top");
+	assert.equal(manager.background, "none", "no bottom shadow strip");
+	assert.equal(manager.overflowX, "hidden");
+	assert.ok(manager.aligned, "checkboxes and names share the row centre line");
+	assert.ok(manager.minRow >= 28 && manager.minCheckbox >= 16 && manager.back >= 30, "comfortable touch targets");
+	assert.ok(manager.firstVisible, "first layer visible when manager opens");
 	await close.press("Enter");
 	await toggle.waitFor({ state: "visible" });
 	assert.ok(await toggle.evaluate(node => document.activeElement === node));
