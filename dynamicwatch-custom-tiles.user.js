@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.41.4
+// @version      7.42.0
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -5175,6 +5175,39 @@
     return [...tiles.values()].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
   }
 
+  // src/utils/route-profile.js
+  var SAMPLE_STEP_M = 50;
+  function resampleRoute(route, step = SAMPLE_STEP_M) {
+    const samples = [];
+    for (const { points, cum } of route.parts) {
+      let i = 1;
+      const end = cum[cum.length - 1];
+      for (let at = cum[0]; ; at = end - at < step + 1 ? end : at + step) {
+        while (i < cum.length - 1 && cum[i] < at) i++;
+        const a = cum[i - 1], b = cum[i];
+        const t = b > a ? (at - a) / (b - a) : 0;
+        const p = points[i - 1], q = points[i];
+        samples.push({ along: at, lng: p[0] + (q[0] - p[0]) * t, lat: p[1] + (q[1] - p[1]) * t, partStart: at === cum[0] });
+        if (at >= end) break;
+      }
+    }
+    return samples;
+  }
+  function smoothElevations(values, window2 = 5) {
+    const half = Math.floor(window2 / 2), out = new Float64Array(values.length);
+    for (let i = 0; i < values.length; i++) {
+      let sum = 0, n = 0;
+      for (let k = i - half; k <= i + half; k++) {
+        if (k >= 0 && k < values.length && Number.isFinite(values[k])) {
+          sum += values[k];
+          n++;
+        }
+      }
+      out[i] = n ? sum / n : NaN;
+    }
+    return out;
+  }
+
   // src/providers/route-elevation.js
   var TILE3 = 256;
   var _tiles2 = /* @__PURE__ */ new Map();
@@ -5369,6 +5402,120 @@
     return result;
   }
 
+  // src/lidar/coverage.js
+  var COVERAGE_STEP_M = 5;
+  var MAX_COVERAGE_SAMPLES = 1e5;
+  function summarizeCoverage(samples, heights) {
+    if (!samples || !heights || samples.length !== heights.length)
+      throw new RangeError("Coverage samples do not match heights");
+    let total = 0, covered = 0;
+    const gaps = [];
+    let start = 0;
+    const finishPart = (end) => {
+      let gapFrom = null;
+      for (let j = start + 1; j < end; j++) {
+        const a = samples[j - 1], b = samples[j];
+        const distance = b.along - a.along;
+        if (!(distance > 0)) continue;
+        total += distance;
+        const ground = Number.isFinite(heights[j - 1]) && Number.isFinite(heights[j]);
+        if (ground) {
+          covered += distance;
+          if (gapFrom != null) {
+            gaps.push({ from: gapFrom, to: a.along, length: a.along - gapFrom });
+            gapFrom = null;
+          }
+        } else if (gapFrom == null) gapFrom = a.along;
+      }
+      if (gapFrom != null) gaps.push({ from: gapFrom, to: samples[end - 1].along, length: samples[end - 1].along - gapFrom });
+      start = end;
+    };
+    for (let i = 1; i <= samples.length; i++) {
+      if (i === samples.length || samples[i].partStart) finishPart(i);
+    }
+    const missing = Math.max(0, total - covered);
+    const raw = total > 0 ? covered / total * 100 : 0;
+    const percent = total > 0 && missing === 0 ? 100 : Math.max(0, Math.min(99.9, Math.round(raw * 10) / 10));
+    return { total, covered, missing, percent, gaps: gaps.filter((g) => g.length > 0) };
+  }
+  async function checkRouteCoverage(paths, source, survey, signal, progress) {
+    const route = measureRoute(routeParts(paths, 0));
+    if (!(route.total > 0)) throw new RangeError("No route to check");
+    if (route.total / COVERAGE_STEP_M + route.parts.length > MAX_COVERAGE_SAMPLES)
+      throw new RangeError("Route exceeds coverage limit");
+    const samples = resampleRoute(route, COVERAGE_STEP_M);
+    const heights = await sampleProfileHeights(samples, source, survey, signal, progress);
+    return summarizeCoverage(samples, heights);
+  }
+  function formatCoverage(result, metric = true) {
+    if (!result || !(result.total > 0)) return "No route to check.";
+    const unit = metric ? 1e3 : 1609.344;
+    const units = metric ? ["km", "m"] : ["mi", "ft"];
+    const distance = (metres) => {
+      const value = metres / unit;
+      if (value >= 1) return `${value.toFixed(1)} ${units[0]}`;
+      return `${Math.round(metric ? metres : metres * 3.28084)} ${units[1]}`;
+    };
+    const range = (gap) => {
+      const end = gap.to / unit;
+      if (end >= 1) return `${(gap.from / unit).toFixed(2)}–${end.toFixed(2)} ${units[0]}`;
+      const from = metric ? gap.from : gap.from * 3.28084, to = metric ? gap.to : gap.to * 3.28084;
+      return `${Math.round(from)}–${Math.round(to)} ${units[1]}`;
+    };
+    const text = [`${result.percent}% covered`];
+    if (!result.gaps.length) text.push(distance(result.total));
+    else if (!(result.covered > 0)) text.push("no LiDAR heights on this route");
+    else {
+      const ranges = result.gaps.slice(0, 2).map(range);
+      const more = result.gaps.length > 2 ? ` +${result.gaps.length - 2} more` : "";
+      text.push(`${distance(result.missing)} missing at ${ranges.join(", ")}${more}`);
+    }
+    return text.join(" · ");
+  }
+  function plannerMetric() {
+    try {
+      const page = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+      const plan = page.leafletPlan;
+      return !plan || plan.unitsMetric !== false;
+    } catch (_) {
+      return true;
+    }
+  }
+  function bindCoverage(root, settings, source) {
+    const button = root.getElementById("coverage"), note = root.getElementById("coverageNote");
+    let job = null;
+    const reset = (message) => {
+      job?.abort();
+      job = null;
+      button.textContent = "Check coverage";
+      note.textContent = message || `Coverage · ${root.getElementById("survey").selectedOptions[0].textContent}`;
+    };
+    reset();
+    button.onclick = async () => {
+      if (job) return reset("Coverage check cancelled.");
+      const paths = _dwGetRoutePaths();
+      const key = routeSignature(paths);
+      const controller = job = new AbortController();
+      const { signal } = controller;
+      button.textContent = "Cancel";
+      try {
+        if (!routeParts(paths, 0).length) return reset("Draw or open a route first.");
+        note.textContent = "Checking coverage…";
+        const result = await checkRouteCoverage(paths, source, settings.survey, signal, (done, total) => {
+          if (!signal.aborted) note.textContent = total ? `Checking coverage · ${done} of ${total} tiles` : "Checking coverage…";
+        });
+        if (signal.aborted) return;
+        if (job === controller) job = null;
+        if (key !== routeSignature(_dwGetRoutePaths())) return reset("Route changed. Check coverage again.");
+        note.textContent = formatCoverage(result, plannerMetric());
+        button.textContent = "Check again";
+      } catch (error) {
+        if (!signal.aborted) reset(error instanceof RangeError ? "Route too long. Check a shorter section." : "Couldn’t check coverage. Try again.");
+      }
+    };
+    return reset;
+  }
+
   // src/lidar/gpx.js
   function routeSamples(paths) {
     let remaining = 1e5;
@@ -5505,9 +5652,10 @@
 			summary { cursor:pointer }
 			details { margin-top:6px }
 			#notice { margin-top:5px }
-			.row.gpx { border-top:1px solid #ddd;padding-top:6px;gap:8px }
-			#gpx { flex:none }
-			#gpxNote { flex:1;min-width:0;overflow-wrap:anywhere }
+			.route-tools { border-top:1px solid #ddd;padding-top:6px;margin-top:5px;display:flex;flex-direction:column;gap:5px }
+			.route-tools .row { margin:0;gap:8px }
+			#coverage,#gpx { flex:none }
+			#coverageNote,#gpxNote { flex:1;min-width:0;overflow-wrap:anywhere }
 			#hint { font-size:11px;color:#555;padding:0 8px 5px }
 			#retry { margin:4px }
 			#fold[data-alert] { color:#a23d19 }
@@ -5576,9 +5724,15 @@
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
 				</div>
 				<div id="notice" role="status"></div>
-				<div class="row gpx">
-					<button id="gpx" type="button" aria-describedby="gpxNote">Export GPX</button>
-					<small id="gpxNote" role="status"></small>
+				<div class="route-tools">
+					<div class="row">
+						<button id="coverage" type="button" aria-describedby="coverageNote">Check coverage</button>
+						<small id="coverageNote" role="status"></small>
+					</div>
+					<div class="row">
+						<button id="gpx" type="button" aria-describedby="gpxNote">Export GPX</button>
+						<small id="gpxNote" role="status"></small>
+					</div>
 				</div>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
 					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
@@ -5660,12 +5814,16 @@
     }
     for (const key of ["survey", "reference", "aerial"]) choices(key, []);
     const resetGpx = bindGpx(root, settings, source);
+    const resetCoverage = bindCoverage(root, settings, source);
     for (const key of ["mode", "survey", "comparison", "reference", "aerial"]) {
       el(key).value = settings[key];
       el(key).onchange = () => {
         settings[key + "Label"] = el(key).selectedOptions[0].textContent;
         actions.change(key, el(key).value);
-        if (key === "survey") resetGpx();
+        if (key === "survey") {
+          resetGpx();
+          resetCoverage();
+        }
         explain();
         if (key === "comparison" && settings.comparison === "aerial" && !settings.aerial) actions.listPhotos();
         if (key === "comparison" && settings.comparison === "difference" && el("survey").length === 1) actions.listSurveys();
@@ -5740,6 +5898,7 @@
         el("surveyNote").textContent = list.length ? "Named surveys stay pinned. Refresh years after panning." : "No surveys found at this point.";
       },
       remove() {
+        resetCoverage();
         resetGpx();
         map.off("dw:panel-opened", onOtherPanel);
         map.getContainer().classList.remove("dw-lidar-panel-open");
@@ -17798,39 +17957,6 @@
       return layer;
     }
   };
-
-  // src/utils/route-profile.js
-  var SAMPLE_STEP_M = 50;
-  function resampleRoute(route, step = SAMPLE_STEP_M) {
-    const samples = [];
-    for (const { points, cum } of route.parts) {
-      let i = 1;
-      const end = cum[cum.length - 1];
-      for (let at = cum[0]; ; at = end - at < step + 1 ? end : at + step) {
-        while (i < cum.length - 1 && cum[i] < at) i++;
-        const a = cum[i - 1], b = cum[i];
-        const t = b > a ? (at - a) / (b - a) : 0;
-        const p = points[i - 1], q = points[i];
-        samples.push({ along: at, lng: p[0] + (q[0] - p[0]) * t, lat: p[1] + (q[1] - p[1]) * t, partStart: at === cum[0] });
-        if (at >= end) break;
-      }
-    }
-    return samples;
-  }
-  function smoothElevations(values, window2 = 5) {
-    const half = Math.floor(window2 / 2), out = new Float64Array(values.length);
-    for (let i = 0; i < values.length; i++) {
-      let sum = 0, n = 0;
-      for (let k = i - half; k <= i + half; k++) {
-        if (k >= 0 && k < values.length && Number.isFinite(values[k])) {
-          sum += values[k];
-          n++;
-        }
-      }
-      out[i] = n ? sum / n : NaN;
-    }
-    return out;
-  }
 
   // src/utils/route-features.js
   var M_PER_DEG = 63710088e-1 * Math.PI / 180;

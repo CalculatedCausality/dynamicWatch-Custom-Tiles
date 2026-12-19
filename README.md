@@ -257,6 +257,8 @@ Under **Compare**, **Years here** checks the centre of the current view. The **S
 
 **Export GPX** in the expanded LiDAR bar prepares the current route, including unsaved edits and sections off screen. Choose **Download GPX** to save the file. The export keeps bends and separate track segments, adding points at intervals of up to 5 m. It samples the selected survey's unexaggerated ground heights in metres at zoom 17, regardless of display zoom. This is the ground, not the deck of a bridge. Missing elevations stay blank and the panel shows how many are missing. If there are no heights, choose another survey. The planner's **Save** works as before.
 
+**Check coverage** in the same bar compares the current route with the selected survey's ground heights, using the same terrain data as the export. It reports the covered percentage and any missing stretches by distance along the route, such as “96.5% covered · 56 m missing at 1.56–1.61 km”. It uses the planner's metric or imperial units, and **Cancel** stops a check. Changing the survey clears the result; choose a named survey when the mosaic reaches its coverage boundary.
+
 Use **Local relief** to bring out subtle banks and hollows, **Slope** to see changes in steepness, or move the light across a hill from opposite sides. Reduce opacity to compare with the underlying map. Use the planner’s usual **3D** cube to switch views. Drag to pan, right-drag to rotate or tilt, and scroll or pinch to zoom. Switch off QLD LiDAR to return to standard terrain without leaving 3D.
 
 **Compare** works in both views. Move **Blend** back and forth to check the same ground without shifting the camera.
@@ -382,6 +384,10 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.42.0
+
+- Added **Check coverage** beside **Export GPX** in the LiDAR bar. It reports how much of the current route the selected survey covers and lists missing stretches by distance. It respects metric or imperial planner units, can be cancelled, and resets when the survey changes.
 
 ### Release notes — 7.41.4
 

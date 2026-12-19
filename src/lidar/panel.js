@@ -1,4 +1,5 @@
 import { mountMapBar } from "../ui/map-bar.js";
+import { bindCoverage } from "./coverage.js";
 import { bindGpx } from "./gpx.js";
 
 // Keep the planner's Bootstrap styles and shortcuts out of terrain controls.
@@ -44,9 +45,10 @@ export function makePanel(map, settings, actions, source) {
 			summary { cursor:pointer }
 			details { margin-top:6px }
 			#notice { margin-top:5px }
-			.row.gpx { border-top:1px solid #ddd;padding-top:6px;gap:8px }
-			#gpx { flex:none }
-			#gpxNote { flex:1;min-width:0;overflow-wrap:anywhere }
+			.route-tools { border-top:1px solid #ddd;padding-top:6px;margin-top:5px;display:flex;flex-direction:column;gap:5px }
+			.route-tools .row { margin:0;gap:8px }
+			#coverage,#gpx { flex:none }
+			#coverageNote,#gpxNote { flex:1;min-width:0;overflow-wrap:anywhere }
 			#hint { font-size:11px;color:#555;padding:0 8px 5px }
 			#retry { margin:4px }
 			#fold[data-alert] { color:#a23d19 }
@@ -115,9 +117,15 @@ export function makePanel(map, settings, actions, source) {
 				<small id="warning" hidden>Experimental terrain clues only. Not verified paths or access. Zoom in for detail.</small>
 				</div>
 				<div id="notice" role="status"></div>
-				<div class="row gpx">
-					<button id="gpx" type="button" aria-describedby="gpxNote">Export GPX</button>
-					<small id="gpxNote" role="status"></small>
+				<div class="route-tools">
+					<div class="row">
+						<button id="coverage" type="button" aria-describedby="coverageNote">Check coverage</button>
+						<small id="coverageNote" role="status"></small>
+					</div>
+					<div class="row">
+						<button id="gpx" type="button" aria-describedby="gpxNote">Export GPX</button>
+						<small id="gpxNote" role="status"></small>
+					</div>
 				</div>
 				<details><summary>© State of Queensland · CC BY-NC</summary>
 					<small>Derived from Queensland DEM Time Series, Aerial Ortho, Roads and Tracks and historical sheets. Includes material © State of Queensland
@@ -202,12 +210,16 @@ export function makePanel(map, settings, actions, source) {
 	}
 	for (const key of ["survey", "reference", "aerial"]) choices(key, []);
 	const resetGpx = bindGpx(root, settings, source);
+	const resetCoverage = bindCoverage(root, settings, source);
 	for (const key of ["mode", "survey", "comparison", "reference", "aerial"]) {
 		el(key).value = settings[key];
 		el(key).onchange = () => {
 			settings[key + "Label"] = el(key).selectedOptions[0].textContent;
 			actions.change(key, el(key).value);
-			if (key === "survey") resetGpx();
+			if (key === "survey") {
+				resetGpx();
+				resetCoverage();
+			}
 			explain();
 			if (key === "comparison" && settings.comparison === "aerial" && !settings.aerial) actions.listPhotos();
 			if (key === "comparison" && settings.comparison === "difference" && el("survey").length === 1) actions.listSurveys();
@@ -275,6 +287,7 @@ export function makePanel(map, settings, actions, source) {
 				: "No surveys found at this point.";
 		},
 		remove() {
+			resetCoverage();
 			resetGpx();
 			map.off("dw:panel-opened", onOtherPanel);
 			map.getContainer().classList.remove("dw-lidar-panel-open");
