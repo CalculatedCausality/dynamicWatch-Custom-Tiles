@@ -385,6 +385,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.1
+
+- Fixed route math: out-and-back passes near a turnaround stay separate, nearby matching path segments keep their first vertex, route slices stop producing empty boundary pieces, tracks and creeks no longer merge across real gaps or separate lines, and repeated climbs or tracks get distinct IDs. Climbs still bridge a single missing sample but stop at larger elevation holes.
+- **Check coverage** now updates when the route or planner units change and handles long routes with many short sections safely. Route searches warn when some elevation tiles failed instead of silently dropping climbs.
+- History arrows are real disabled buttons and pending slider scrubs are cancelled when the bar is removed. Manage Layers returns keyboard focus to its trigger, diagnostics traps Tab and closes with Escape from anywhere, historical-sheet controls keep key events to themselves and ignore late scans after removal, and coordinate copy works from the keyboard.
+- Map panels now clear one another on narrow screens, stay above the bottom toolbar and hide overlapping Vexcel or historical-sheet controls while another panel is open.
+
 ### Release notes — 7.42.0
 
 - Added **Check coverage** beside **Export GPX** in the LiDAR bar. It reports how much of the current route the selected survey covers and lists missing stretches by distance. It respects metric or imperial planner units, can be cancelled, and resets when the survey changes.

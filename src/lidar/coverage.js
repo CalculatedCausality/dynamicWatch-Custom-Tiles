@@ -44,9 +44,11 @@ export function summarizeCoverage(samples, heights) {
 export async function checkRouteCoverage(paths, source, survey, signal, progress) {
 	const route = measureRoute(routeParts(paths, 0));
 	if (!(route.total > 0)) throw new RangeError("No route to check");
-	if (route.total / COVERAGE_STEP_M + route.parts.length > MAX_COVERAGE_SAMPLES)
-		throw new RangeError("Route exceeds coverage limit");
+	let maxSamples = 0;
+	for (const { cum } of route.parts) maxSamples += Math.floor((cum[cum.length - 1] - cum[0]) / COVERAGE_STEP_M) + 2;
+	if (maxSamples > MAX_COVERAGE_SAMPLES) throw new RangeError("Route exceeds coverage limit");
 	const samples = resampleRoute(route, COVERAGE_STEP_M);
+	if (samples.length > MAX_COVERAGE_SAMPLES) throw new RangeError("Route exceeds coverage limit");
 	const heights = await sampleProfileHeights(samples, source, survey, signal, progress);
 	return summarizeCoverage(samples, heights);
 }
@@ -91,16 +93,36 @@ function plannerMetric() {
 // if the route changes while the check is running.
 export function bindCoverage(root, settings, source) {
 	const button = root.getElementById("coverage"), note = root.getElementById("coverageNote");
-	let job = null;
+	let job = null, result = null, resultKey = null, watch = null;
+	const stopWatch = () => {
+		if (watch != null) clearInterval(watch);
+		watch = null;
+	};
 	const reset = (message) => {
 		job?.abort();
 		job = null;
+		stopWatch();
+		result = resultKey = null;
 		button.textContent = "Check coverage";
 		note.textContent = message || `Coverage · ${root.getElementById("survey").selectedOptions[0].textContent}`;
+	};
+	const watchResult = () => {
+		stopWatch();
+		watch = setInterval(() => {
+			if (typeof document !== "undefined" && document.hidden) return;
+			if (root.getElementById("body").hidden) return;
+			if (resultKey != null && routeSignature(_dwGetRoutePaths()) !== resultKey)
+				return reset("Route changed. Check again.");
+			if (!result) return;
+			const text = formatCoverage(result, plannerMetric());
+			if (note.textContent !== text) note.textContent = text;
+		}, 1500);
 	};
 	reset();
 	button.onclick = async () => {
 		if (job) return reset("Coverage check cancelled.");
+		stopWatch();
+		result = resultKey = null;
 		const paths = _dwGetRoutePaths();
 		const key = routeSignature(paths);
 		const controller = job = new AbortController();
@@ -109,14 +131,17 @@ export function bindCoverage(root, settings, source) {
 		try {
 			if (!routeParts(paths, 0).length) return reset("Draw or open a route first.");
 			note.textContent = "Checking coverage…";
-			const result = await checkRouteCoverage(paths, source, settings.survey, signal, (done, total) => {
+			const checked = await checkRouteCoverage(paths, source, settings.survey, signal, (done, total) => {
 				if (!signal.aborted) note.textContent = total ? `Checking coverage · ${done} of ${total} tiles` : "Checking coverage…";
 			});
 			if (signal.aborted) return;
 			if (job === controller) job = null;
 			if (key !== routeSignature(_dwGetRoutePaths())) return reset("Route changed. Check coverage again.");
+			result = checked;
+			resultKey = key;
 			note.textContent = formatCoverage(result, plannerMetric());
 			button.textContent = "Check again";
+			watchResult();
 		} catch (error) {
 			if (!signal.aborted) reset(error instanceof RangeError
 				? "Route too long. Check a shorter section." : "Couldn’t check coverage. Try again.");

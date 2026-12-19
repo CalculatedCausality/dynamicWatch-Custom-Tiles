@@ -743,10 +743,12 @@ export function createVexcelControl() {
 		}
 	};
 	ctl.setCapture = (i) => {
+		const count = ctl.captures.length, requested = Number(i);
+		if (!count || !Number.isFinite(requested) || requested < 0 || requested >= count) return;
 		ctl.captureGen++;
 		ctl.capturePendingKey = "";
 		ctl.frameGen++;
-		ctl.capIdx = Math.max(0, Math.min(Number(i) || 0, Math.max(0, ctl.captures.length - 1)));
+		ctl.capIdx = Math.floor(requested);
 		applyCaptureSelection(true);
 		if (!ctl.queried) setTimeout(refreshCaptures, 0);
 	};

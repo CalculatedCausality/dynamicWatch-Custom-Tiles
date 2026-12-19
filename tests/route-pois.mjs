@@ -16,6 +16,13 @@ import {
 const north = (km) => [0, km / 111.195];
 const east = (m) => m / 111195;
 
+test("nearby matching paths keep the next path's first vertex", () => {
+	const a = [0, 0], b = [0, 0.0001], c = [0, 0.0002], d = [0.001, 0.0002];
+	const joined = routeParts([[a, b], [c, d]]);
+	assert.equal(joined.length, 1, "a small gap still joins");
+	assert.deepEqual(joined[0], [a, b, c, d], "the connector starts at the second path's own first vertex");
+});
+
 test("planner segments join into continuous parts with cumulative distance", () => {
 	const parts = routeParts([
 		[north(0), north(1)],
@@ -42,6 +49,10 @@ test("out-and-back routes report one pass per direction; distant points none", (
 	assert.ok(passes[0].offset < 25 && passes[1].offset < 25);
 	assert.deepEqual(routePasses(index, east(400), north(1)[1]), []);
 	assert.deepEqual(routePasses(index, 40, 40), []);
+	const back = measureRoute(routeParts([[north(0), north(5)], [north(5), north(0)]]));
+	const turn = routePasses(createRouteIndex(back, 100), east(20), north(4.9)[1]);
+	assert.equal(turn.length, 2, "both directions survive near the turnaround");
+	assert.ok(turn[0].along < 5000 && turn[1].along > 5000);
 });
 
 test("corridor tiles include points a full radius from the route", () => {
@@ -433,6 +444,14 @@ test("route slices interpolate the stretch, including across separate parts", ()
 	assert.equal(across.length, 2, "one polyline per route part");
 	assert.ok(Math.abs(across[1][0][1]) < 1e-9 && Math.abs(across[1].at(-1)[1] - north(1)[1]) < 1e-7);
 	assert.deepEqual(sliceRoute(route, 7000, 9000), []);
+	const boundary = route.parts[0].cum.at(-1);
+	const ending = sliceRoute(route, 1000, boundary);
+	assert.equal(ending.length, 1, "no empty piece at a part boundary");
+	assert.equal(ending[0].length, 2);
+	const starting = sliceRoute(route, boundary, 5000);
+	assert.equal(starting.length, 1, "starts in the next part without a degenerate prior piece");
+	assert.deepEqual(starting[0][0], [1, 0]);
+	assert.deepEqual(sliceRoute(route, 1000, 1000), []);
 });
 
 test("route signature changes on edits but not when the same route is redrawn", () => {

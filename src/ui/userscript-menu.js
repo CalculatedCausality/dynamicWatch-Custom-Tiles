@@ -80,7 +80,11 @@ export function buildDiagnostics(snapshot = {}) {
 
 function showDiagnostics(win, text) {
 	const doc = win.document;
-	doc.getElementById("dw-diag-overlay")?.remove();
+	const old = doc.getElementById("dw-diag-overlay");
+	if (old) {
+		old._dwCleanup?.();
+		old.remove();
+	}
 	if (!doc.getElementById("dw-diag-style")) {
 		const style = doc.createElement("style");
 		style.id = "dw-diag-style";
@@ -115,8 +119,36 @@ function showDiagnostics(win, text) {
 	const close = doc.createElement("button");
 	close.textContent = "Close";
 	const previousFocus = doc.activeElement;
-	close.onclick = () => { overlay.remove(); previousFocus?.focus(); };
-	overlay.onkeydown = (event) => { if (event.key === "Escape") close.onclick(); };
+	const onKey = (event) => {
+		if (!overlay.isConnected) {
+			doc.removeEventListener("keydown", onKey, true);
+			return;
+		}
+		if (event.key === "Escape") {
+			event.preventDefault();
+			closeDialog();
+			return;
+		}
+		if (event.key !== "Tab") return;
+		const items = [...panel.querySelectorAll("textarea,button,a[href]")].filter((item) => !item.disabled);
+		if (!items.length) return;
+		const first = items[0], last = items[items.length - 1], active = doc.activeElement;
+		if (event.shiftKey && (active === first || !panel.contains(active))) {
+			event.preventDefault();
+			last.focus();
+		} else if (!event.shiftKey && (active === last || !panel.contains(active))) {
+			event.preventDefault();
+			first.focus();
+		}
+	};
+	const closeDialog = () => {
+		doc.removeEventListener("keydown", onKey, true);
+		overlay.remove();
+		if (previousFocus?.isConnected !== false) previousFocus?.focus?.();
+	};
+	close.onclick = closeDialog;
+	overlay._dwCleanup = () => doc.removeEventListener("keydown", onKey, true);
+	doc.addEventListener("keydown", onKey, true);
 	const link = doc.createElement("a");
 	link.href = "https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles/issues/new";
 	link.target = "_blank";

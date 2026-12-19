@@ -150,6 +150,8 @@ export function makeDistortableMapOverlay(map, opts) {
 	if (!scanUrl) return null;
 	// Swapping sheets on one map is a single change, announced once placed.
 	if (_activeOverlay) _activeOverlay.remove(_activeOverlay.map === map);
+	const box = map.getContainer();
+	box.classList.add("dw-histmap-open");
 
 	if (!map.getPane(OVERLAY_PANE)) {
 		map.createPane(OVERLAY_PANE);
@@ -213,9 +215,13 @@ export function makeDistortableMapOverlay(map, opts) {
 	};
 
 	// Preload to learn the natural pixel size, then build + place the mesh.
+	let removed = false;
 	const probe = new Image();
-	probe.addEventListener("load", () => { W = probe.naturalWidth; H = probe.naturalHeight; buildTris(); update(); });
-	probe.addEventListener("error", () => setMsg("Couldn't load the map scan."));
+	probe.addEventListener("load", () => {
+		if (removed) return;
+		W = probe.naturalWidth; H = probe.naturalHeight; buildTris(); update();
+	});
+	probe.addEventListener("error", () => { if (!removed) setMsg("Couldn't load the map scan."); });
 	probe.src = scanUrl;
 
 	markers.forEach((m) => m.on("drag", update));
@@ -245,6 +251,8 @@ export function makeDistortableMapOverlay(map, opts) {
 	map.getContainer().appendChild(ctl);
 	L.DomEvent.disableClickPropagation(ctl);
 	L.DomEvent.disableScrollPropagation(ctl);
+	for (const type of ["keydown", "keypress", "keyup"])
+		ctl.addEventListener(type, (event) => event.stopPropagation());
 	const msgEl = ctl.querySelector(".dw-histmap-msg");
 	if (msgEl) msgEl.setAttribute("role", "status");
 	const setMsg = (t, ok) => {
@@ -266,7 +274,6 @@ export function makeDistortableMapOverlay(map, opts) {
 	});
 	// Hiding the points leaves the sheet as a plain backdrop, so a route can
 	// be drawn over it without catching a handle.
-	const box = map.getContainer();
 	const lockBtn = ctl.querySelector(".dw-histmap-lock");
 	lockBtn.addEventListener("click", () => {
 		const hidden = box.classList.toggle("dw-histmap-locked");
@@ -276,6 +283,7 @@ export function makeDistortableMapOverlay(map, opts) {
 	const handle = {
 		map, url: scanUrl, points: points(), release: null,
 		remove(replacing) {
+			removed = true;
 			map.off("move zoom viewreset zoomend moveend", onMove);
 			markers.forEach((m) => m.remove());
 			if (wrap.parentNode) wrap.remove();
@@ -283,6 +291,7 @@ export function makeDistortableMapOverlay(map, opts) {
 			if (box.classList) box.classList.remove("dw-histmap-locked");
 			if (_activeOverlay !== handle) return;
 			_activeOverlay = null;
+			box.classList.remove("dw-histmap-open");
 			if (handle.release) handle.release();
 			if (!replacing) _sheetChanged(map);
 		},

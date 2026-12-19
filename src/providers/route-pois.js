@@ -164,12 +164,17 @@ export function tileLines(tile) {
 
 // Course features as list items shaped like POIs (on the route: offset 0).
 export function courseFeatures({ route, samples, elevations, lines, metric = true }) {
-	const items = [];
-	const id = (type, lng, lat) => type + ":" + lat.toFixed(5) + "," + lng.toFixed(5);
-	const item = (type, category, at, name, passes, extra) => ({
-		id: id(type, at.lng, at.lat), category, type, name, ele: null, lng: at.lng, lat: at.lat,
-		passes: passes.map((along) => ({ along, offset: 0 })), along: passes[0], offset: 0, ...extra,
-	});
+	const items = [], ids = new Set();
+	const baseId = (type, lng, lat) => type + ":" + lat.toFixed(5) + "," + lng.toFixed(5);
+	const item = (type, category, at, name, passes, extra) => {
+		let id = baseId(type, at.lng, at.lat);
+		for (let i = 2; ids.has(id); i++) id = id.replace(/#\d+$/, "") + "#" + i;
+		ids.add(id);
+		return {
+			id, category, type, name, ele: null, lng: at.lng, lat: at.lat,
+			passes: passes.map((along) => ({ along, offset: 0 })), along: passes[0], offset: 0, ...extra,
+		};
+	};
 	for (const c of creekCrossings(route, lines.filter((l) => l.kind === "water"))) {
 		items.push(item("creek_crossing", "creek", c, c.name, c.passes, { cls: c.cls }));
 	}
@@ -592,6 +597,7 @@ export function findRoutePois(paths, radius, opts, cb) {
 			.sort((a, b) => a.along - b.along || a.offset - b.offset);
 		cb(null, {
 			pois, route, samples, elevations: elevation.values, elevationError: elevation.err || null,
+			elevationMissing: elevation.failed, elevationTileCount: elevation.total,
 			tileCount: tiles.length, failedTiles: tileResult.failed,
 		});
 	};
@@ -599,12 +605,12 @@ export function findRoutePois(paths, radius, opts, cb) {
 		? fetchLidarElevations(opts.lidarTerrain)
 		: ((points, done) => fetchRouteElevations(points, {}, done)));
 	try {
-		elevationJob = fetchElevations(samples, (err, values) => {
-			elevation = { err: err || null, values: err ? null : values };
+		elevationJob = fetchElevations(samples, (err, values, info) => {
+			elevation = { err: err || null, values: err ? null : values, failed: info?.failed || 0, total: info?.total || 0 };
 			finish();
 		});
 	} catch (e) {
-		elevation = { err: e, values: null };
+		elevation = { err: e, values: null, failed: 0, total: 0 };
 	}
 	try {
 		marksJob = (opts.fetchSurveyMarks || fetchSurveyMarks)(routeBox(parts, radius + 50), (list) => {
@@ -716,6 +722,7 @@ export class RoutePoiController {
 		this._hasElevation = false;
 		this._terrainKey = null;
 		this._terrainLabel = null;
+		this._waypointSig = null;
 		this._onTerrain = () => this._checkTerrain();
 		this._ledger = null;
 		// Undo, deleting a waypoint or reloading the plan swaps planner markers;
@@ -772,6 +779,7 @@ export class RoutePoiController {
 			this._map.off("layeradd layerremove", this._onMapLayers);
 			if (this._pois.length) this._map.on("layeradd layerremove", this._onMapLayers);
 			this._clearGap();
+			this._waypointSig = this._waypointSignature();
 			this._renderMarkers();
 			this._scrollReset = true;
 			this._setState("active");
@@ -790,11 +798,15 @@ export class RoutePoiController {
 			].filter(Boolean).join(" · ") || "No POIs or course points";
 			const failed = (result.failedTiles
 				? ` · ${result.failedTiles} of ${result.tileCount} map tiles didn't load` : "") +
-				(result.elevationError ? " · no climbs (elevation data didn't load)" : "");
+				(result.elevationError
+					? " · no climbs (elevation data didn't load)"
+					: result.elevationMissing
+						? ` · ${result.elevationMissing} of ${result.elevationTileCount} elevation tiles didn't load`
+						: "");
 			this._summary = {
 				text: `${found} within ${formatOffset(this._prefs.radius, metric)} of the ` +
 					`${formatRouteDistance(result.route.total, metric)} route${failed}`,
-				error: !!(result.failedTiles || result.elevationError),
+				error: !!(result.failedTiles || result.elevationError || result.elevationMissing),
 			};
 			this._setStatus(this._summary.text, this._summary.error);
 		});
@@ -810,7 +822,9 @@ export class RoutePoiController {
 		this._stopWatching();
 		this._hasElevation = false;
 		this._terrainKey = this._terrainLabel = null;
+		this._waypointSig = null;
 		this._clearGap();
+		this._map.getContainer().classList.remove("dw-poi-panel-open");
 		if (this._group) { this._group.remove(); this._group = null; }
 		this._markers.clear();
 		if (this._panel) { this._panel.remove(); this._panel = null; }
@@ -851,11 +865,29 @@ export class RoutePoiController {
 			this.search(true, "Terrain source changed — updating POIs…");
 	}
 
+	_waypointSignature() {
+		const plan = this._plan();
+		const list = plan && Array.isArray(plan.waypoints) ? plan.waypoints : [];
+		return list.map((wp) => {
+			const ll = wp && wp.marker && typeof wp.marker.getLatLng === "function" ? wp.marker.getLatLng() : null;
+			return ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)
+				? `${wp.markerId ?? ""}:${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}` : "";
+		}).join("|");
+	}
+
 	_checkRoute() {
 		if (this._state === "idle") return;
 		if (typeof document !== "undefined" && document.hidden) return;
 		const sig = routeSignature(this._currentPaths());
-		if (sig === this._searchedSig) { this._pendingSig = null; return; }
+		if (sig === this._searchedSig) {
+			const waypoints = this._waypointSignature();
+			if (waypoints !== this._waypointSig) {
+				this._waypointSig = waypoints;
+				this._syncAdded();
+			}
+			this._pendingSig = null;
+			return;
+		}
 		if (sig !== this._pendingSig) { this._pendingSig = sig; return; }
 		this.search(true);
 	}
@@ -883,8 +915,18 @@ export class RoutePoiController {
 			lineCap: "butt", interactive: false,
 		}))).addTo(this._map);
 		const bounds = L.latLngBounds(lines.flat());
-		const panelWidth = this._panel ? this._panel.offsetWidth + 24 : 40;
-		this._map.fitBounds(bounds, { paddingTopLeft: [panelWidth, 50], paddingBottomRight: [40, 70] });
+		const size = this._map.getSize();
+		let collapsed = !this._panel || this._panel.classList.contains("dw-poi-panel--collapsed");
+		if (!collapsed) {
+			const panelWidth = this._panel.offsetWidth + 24;
+			if (size.x < panelWidth + 160) {
+				this._panel.classList.add("dw-poi-panel--collapsed");
+				this._renderPanel();
+				collapsed = true;
+			}
+		}
+		const paddingTopLeft = collapsed ? [40, 120] : [this._panel.offsetWidth + 24, 50];
+		this._map.fitBounds(bounds, { paddingTopLeft, paddingBottomRight: [40, 70] });
 	}
 
 	_gapHtml() {
@@ -1064,11 +1106,21 @@ export class RoutePoiController {
 
 	_focusPoi(poi) {
 		const marker = this._markers.get(poi.id);
+		let panel = this._panel && !this._panel.classList.contains("dw-poi-panel--collapsed") ? this._panel : null;
+		let shift = 0;
+		if (panel) {
+			const size = this._map.getSize(), panelWidth = panel.offsetWidth + 24;
+			if (size.x < panelWidth + 320) {
+				// A phone panel leaves no room for the popup beside it; tuck the
+				// panel away so the popup is visible on the map instead.
+				panel.classList.add("dw-poi-panel--collapsed");
+				this._renderPanel();
+				panel = null;
+			} else shift = panelWidth / 2;
+		}
 		const zoom = Math.max(this._map.getZoom(), 16);
 		// Centre the POI in the map beside the panel. Without animation, so the
 		// popup's auto-pan can't cut the move short and leave it under the panel.
-		const panel = this._panel && !this._panel.classList.contains("dw-poi-panel--collapsed") ? this._panel : null;
-		const shift = panel ? (panel.offsetWidth + 12) / 2 : 0;
 		const centre = this._map.unproject(this._map.project([poi.lat, poi.lng], zoom).subtract([shift, 0]), zoom);
 		this._map.setView(centre, zoom, { animate: false });
 		if (marker) marker.openPopup();
@@ -1167,7 +1219,7 @@ export class RoutePoiController {
 				const d = haversine([rec.lng, rec.lat], [p.lng, p.lat]);
 				if (d < nearest) { poi = p; nearest = d; }
 			}
-			if (!poi || !(rec.mine || looksGenerated(rec.name, poi, opts))) continue;
+			if (!poi || !rec.mine) continue;
 			const name = waypointLabel(poi, { mode: this._prefs.nameMode, ...opts });
 			if (name !== rec.name) stale.push({ rec, poi, name });
 		}
@@ -1392,9 +1444,33 @@ export class RoutePoiController {
 		this._panel = el;
 	}
 
+	_capturePanelFocus(el) {
+		const active = typeof document !== "undefined" ? document.activeElement : null;
+		if (!active || !el.contains(active)) return null;
+		const key = {};
+		for (const name of ["poiAct", "poiCat", "poiAdd", "poiRemove"])
+			if (active.dataset?.[name] != null) key[name] = active.dataset[name];
+		if (active.hasAttribute?.("data-poi-radius")) key.radius = true;
+		if (active.hasAttribute?.("data-poi-names")) key.names = true;
+		return Object.keys(key).length ? key : null;
+	}
+
+	_restorePanelFocus(el, key) {
+		if (!key) return;
+		const next = [...el.querySelectorAll("button,select,[tabindex]")].find((node) => {
+			if (node.disabled) return false;
+			return ["poiAct", "poiCat", "poiAdd", "poiRemove"].some((name) =>
+				key[name] != null && node.dataset?.[name] === key[name]) ||
+				(key.radius && node.hasAttribute("data-poi-radius")) ||
+				(key.names && node.hasAttribute("data-poi-names"));
+		});
+		next?.focus({ preventScroll: true });
+	}
+
 	_renderPanel() {
 		const el = this._panel;
 		if (!el) return;
+		const focus = this._capturePanelFocus(el);
 		const metric = this._metric();
 		const counts = {};
 		for (const poi of this._pois) counts[poi.category] = (counts[poi.category] || 0) + 1;
@@ -1466,6 +1542,9 @@ export class RoutePoiController {
 		// Keep the list where the user left it when adding waypoints or filtering.
 		const list = el.querySelector(".dw-poi-list");
 		if (list && scrollTop) list.scrollTop = scrollTop;
+		this._restorePanelFocus(el, focus);
+		this._map.getContainer().classList.toggle("dw-poi-panel-open",
+			this._state !== "idle" && !collapsed);
 	}
 
 	_poiById(id) {

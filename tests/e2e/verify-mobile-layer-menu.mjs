@@ -93,6 +93,10 @@ try {
 	assert.equal(manager.label, "Manage layers");
 	assert.match(manager.hint, /Map Type/);
 	assert.equal(manager.badge, "Active");
+	assert.ok(await page.evaluate(() => {
+		const panel = document.querySelector(".dw-manager-panel");
+		return panel?.contains(document.activeElement) && !document.activeElement.disabled;
+	}), "focus moves into Manage Layers");
 	assert.equal(manager.scrollTop, 0, "manager opens at the top");
 	assert.equal(manager.background, "none", "no bottom shadow strip");
 	assert.equal(manager.overflowX, "hidden");

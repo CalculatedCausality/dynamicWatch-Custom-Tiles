@@ -36,6 +36,11 @@ test("creek crossings merge tile duplicates and wandering creeks, and share repe
 	assert.equal(both[0].passes.length, 2);
 	near(both[0].passes[1], 3000, 5, "return pass");
 	assert.deepEqual(creekCrossings(r, [{ name: "Far Creek", line: [at(1, 500), at(1, 900)] }]), []);
+	const twoCreeks = creekCrossings(r, [
+		{ name: "Creek A", cls: "stream", line: [at(1.0, -200), at(1.0, 200)] },
+		{ name: "Creek B", cls: "stream", line: [at(1.05, -200), at(1.05, 200)] },
+	]);
+	assert.deepEqual(twoCreeks.map((c) => c.name), ["Creek A", "Creek B"], "different creeks stay separate");
 });
 
 test("track sections start where the route moves onto a differently named way", () => {
@@ -57,6 +62,16 @@ test("track sections start where the route moves onto a differently named way", 
 	[200, 1000, 2000].forEach((m, i) => near(back[i].along, m, 60, back[i].name + " start"));
 	assert.deepEqual(trackSections(samples, [road("Short Way", 1, 1.2)]), [], "under 300 m");
 	assert.deepEqual(trackSections(samples, []), []);
+	const far = trackSections(samples, [road("Beta Track", 0.2, 1), road("Beta Track", 1.8, 2.8)]);
+	assert.deepEqual(far.map((s) => [s.name, Math.round(s.along), Math.round(s.to)]),
+		[["Beta Track", 200, 1000], ["Beta Track", 1800, 2800]], "a gap over gapM keeps two sections");
+	const twoParts = measureRoute(routeParts([[north(0), north(1)], [[east(1000), 0], [east(1000), north(1)[1]]]]));
+	const roads = [
+		{ name: "Loop Track", cls: "track", line: [north(0), north(1)] },
+		{ name: "Loop Track", cls: "track", line: [[east(1000), 0], [east(1000), north(1)[1]]] },
+	];
+	assert.equal(trackSections(resampleRoute(twoParts), roads, { skipStartM: 0 }).length, 2,
+		"separate parts do not merge track sections");
 });
 
 const profile = (samples, fn) => Float64Array.from(samples, (s) => fn(s.along));
@@ -91,6 +106,9 @@ test("climbs follow ClimbPro-style rules: enough gain, steep enough, small dips 
 	assert.deepEqual(findClimbs(samples, holed), [], "a missing tile splits it into halves too small to count");
 	const pinhole = seventy.map((v, i) => (samples[i].along === 2000 ? NaN : v));
 	assert.equal(findClimbs(samples, pinhole).length, 1, "smoothing bridges a single missing sample");
+	const longClimb = profile(samples, (m) => 100 + Math.max(0, Math.min(m - 500, 5000)) * 0.05);
+	const doubleHole = longClimb.map((v, i) => (samples[i].along === 3000 || samples[i].along === 3050 ? NaN : v));
+	assert.equal(findClimbs(samples, doubleHole).length, 2, "a two-sample gap splits the climb");
 	const split = samples.map((s) => ({ ...s, partStart: s.along === 2000 }));
 	assert.deepEqual(findClimbs(split, seventy), [], "a gap between route parts splits it too");
 	assert.deepEqual(findClimbs(samples, null), []);
@@ -174,6 +192,14 @@ test("a search returns POIs, creek crossings and climbs in route order, and surv
 	assert.equal(result.elevations.length, result.samples.length);
 	assert.equal(result.elevationError, null);
 
+	const partial = await search((samples, cb) => {
+		cb(null, Float64Array.from(samples, (s) => 50 + Math.max(0, Math.min(s.along - 1000, 1500)) * 0.06), { failed: 1, total: 3 });
+		return { cancel() {} };
+	});
+	assert.equal(partial.err, null);
+	assert.equal(partial.result.elevationError, null);
+	assert.equal(partial.result.elevationMissing, 1);
+	assert.equal(partial.result.elevationTileCount, 3);
 	const failed = await search((samples, cb) => { cb(new Error("offline")); return { cancel() {} }; });
 	assert.deepEqual(failed.result.pois.map((p) => p.type), ["creek_crossing"], "no climbs without elevations");
 	assert.match(failed.result.elevationError.message, /offline/);

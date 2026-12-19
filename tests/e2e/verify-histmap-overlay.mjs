@@ -88,7 +88,10 @@ const warped = await page.waitForFunction(() => {
 		return tf && tf !== "none";
 	});
 	return drawn && document.querySelectorAll(".dw-histmap-handle").length === 9 &&
-		!!document.querySelector(".dw-histmap-ctl");
+		!!document.querySelector(".dw-histmap-ctl") &&
+		document.querySelector(".dw-histmap-ctl").getAttribute("role") === "region" &&
+		document.querySelector(".dw-histmap-msg").getAttribute("role") === "status" &&
+		map.getContainer().classList.contains("dw-histmap-open");
 }, undefined, { timeout: 30_000 }).then(() => true).catch(() => false);
 
 // Signature of all triangle transforms — changes when the mesh re-warps.

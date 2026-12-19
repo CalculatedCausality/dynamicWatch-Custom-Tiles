@@ -47,7 +47,7 @@ test("route elevations fetch each tile once, cache it and tolerate a few failure
 	const fetchTile = (url, cb) => { fetched.push(url); setTimeout(() => cb(null, url), 0); return { abort() {} }; };
 	const decode = async () => new Float32Array(256 * 256).fill(42);
 	const run = (samples, opts) => new Promise((resolve) => fetchRouteElevations(samples, opts,
-		(err, values) => resolve({ err, values })));
+		(err, values, info) => resolve({ err, values, info })));
 	// About 9 km per tile at this latitude: a 20 km line spans three tiles.
 	const samples = resampleRoute(measureRoute(routeParts([[[150, -30], [150, -30 + 20 / 111.195]]])), 500);
 	const first = await run(samples, { fetchTile, decode });
@@ -66,6 +66,7 @@ test("route elevations fetch each tile once, cache it and tolerate a few failure
 	const partial = await run(elsewhere, { fetchTile: flaky, decode });
 	assert.equal(partial.err, null);
 	assert.ok(partial.values.some(Number.isNaN) && partial.values.some((v) => v === 42));
+	assert.ok(partial.info.failed >= 1 && partial.info.total >= 2, "partial tile failures are reported");
 	const broken = await run(resampleRoute(route(500, 520), 500), { fetchTile: (u, cb) => { cb(new Error("down")); return {}; }, decode });
 	assert.match(broken.err.message, /unavailable/);
 	const far = resampleRoute(measureRoute(routeParts([[[100, 0], [110, 0]]])), 5000);

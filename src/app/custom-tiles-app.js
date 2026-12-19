@@ -706,9 +706,12 @@ export class CustomTilesApp {
 			// click-to-copy so "lat,lng" lands on the clipboard instantly.
 			titleEl.classList.add("dw-popup-coords");
 			titleEl.title = "Click to copy coordinates";
+			titleEl.tabIndex = 0;
+			titleEl.setAttribute("role", "button");
+			titleEl.setAttribute("aria-label", "Copy coordinates");
 			if (!titleEl.dataset.dwCopyHooked) {
 				titleEl.dataset.dwCopyHooked = "1";
-				titleEl.addEventListener("click", () => {
+				const copyCoords = () => {
 					const curLat = Number(pod.dataset.dwLat);
 					const curLng = Number(pod.dataset.dwLng);
 					if (!isFinite(curLat) || !isFinite(curLng)) return;
@@ -717,6 +720,13 @@ export class CustomTilesApp {
 						titleEl.classList.add("dw-popup-coords--copied");
 						setTimeout(() => titleEl.classList.remove("dw-popup-coords--copied"), 1400);
 					}).catch(() => {});
+				};
+				titleEl.addEventListener("click", copyCoords);
+				titleEl.addEventListener("keydown", (event) => {
+					if (event.key !== "Enter" && event.key !== " ") return;
+					event.preventDefault();
+					event.stopPropagation();
+					copyCoords();
 				});
 			}
 
@@ -1012,25 +1022,28 @@ export class CustomTilesApp {
 		const bar = document.createElement("div");
 		bar.className = "dw-history-bar";
 
-		const prev = document.createElement("a");
+		const prev = document.createElement("button");
+		prev.type = "button";
 		prev.className = "dw-vxh-btn";
-		prev.href = "#";
 		prev.title = "Older";
+		prev.setAttribute("aria-label", "Older imagery");
 		prev.innerHTML = "&#9664;";
 		bar.appendChild(prev);
 
 		const slider = document.createElement("input");
 		slider.type = "range";
 		slider.className = "dw-history-slider";
+		slider.setAttribute("aria-label", "Imagery date");
 		slider.min = "0";
 		slider.max = "0";
 		slider.value = "0";
 		bar.appendChild(slider);
 
-		const next = document.createElement("a");
+		const next = document.createElement("button");
+		next.type = "button";
 		next.className = "dw-vxh-btn";
-		next.href = "#";
 		next.title = "Newer";
+		next.setAttribute("aria-label", "Newer imagery");
 		next.innerHTML = "&#9654;";
 		bar.appendChild(next);
 
@@ -1062,8 +1075,10 @@ export class CustomTilesApp {
 			slider.value = String(Math.max(0, count - 1 - idx));
 			slider.disabled = count <= 1;
 			label.textContent = formatLabel(adapter.getLabel(idx), idx, count);
-			prev.classList.toggle("dw-vxh-disabled", idx >= count - 1);
-			next.classList.toggle("dw-vxh-disabled", idx <= 0);
+			prev.disabled = idx >= count - 1;
+			next.disabled = idx <= 0;
+			prev.classList.toggle("dw-vxh-disabled", prev.disabled);
+			next.classList.toggle("dw-vxh-disabled", next.disabled);
 		};
 
 		let debounce = null;
@@ -1084,10 +1099,12 @@ export class CustomTilesApp {
 
 		L.DomEvent.on(prev, "click", (e) => {
 			L.DomEvent.preventDefault(e);
+			if (adapter.getIdx() >= adapter.getCount() - 1) return;
 			applyIdx(adapter.getIdx() + 1, true);
 		});
 		L.DomEvent.on(next, "click", (e) => {
 			L.DomEvent.preventDefault(e);
+			if (adapter.getIdx() <= 0) return;
 			applyIdx(adapter.getIdx() - 1, true);
 		});
 		slider.addEventListener("input", () => {
@@ -1122,6 +1139,8 @@ export class CustomTilesApp {
 			},
 			remove() {
 				if (!attachedMap) return;
+				clearTimeout(debounce);
+				debounce = null;
 				adapter.layer.off(adapter.event, onChange);
 				detach();
 				attachedMap = null;
@@ -1134,6 +1153,8 @@ export class CustomTilesApp {
 	_injectStyles() {
 		if (document.getElementById("dw-custom-tiles-styles")) return;
 		const css = [
+			// Reserve room above the planner toolbar for bars and panels.
+			".leaflet-container { --dw-toolbar-space: 50px; }",
 			// Keep the focusable close link inside the list so focus cannot
 			// scroll the radios off the left edge.
 			"#leaflet-container .dw-layer-menu .dw-layer-menu-header a.close-x { right:0; }",
@@ -1146,7 +1167,7 @@ export class CustomTilesApp {
 				}
 				@media (max-width: 360px) {
 					/* The bottom toolbar wraps to two rows. */
-					.leaflet-top.leaflet-left { --dw-toolbar-space:92px; }
+					.leaflet-container { --dw-toolbar-space:92px; }
 				}
 				.leaflet-top.leaflet-left > .dw-layer-menu.leaflet-control-layers-expanded {
 					display:flex; flex-direction:column; min-height:0; max-width:calc(100vw - 20px);
@@ -1191,7 +1212,7 @@ export class CustomTilesApp {
 			".dw-history-slider { flex: 1; min-width: 0; margin: 0; accent-color: #4a8; cursor: pointer; }",
 			".dw-history-slider:disabled { cursor: not-allowed; opacity: 0.4; }",
 			".dw-history-bar-label { width:min(130px,45%);overflow:hidden;text-overflow:ellipsis;text-align:right;color:#333;font-variant-numeric:tabular-nums; }",
-			".dw-vxh-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: #fff; border: 1px solid #bbb; border-radius: 3px; font-size: 11px; color: #444; text-decoration: none; cursor: pointer; flex-shrink: 0; }",
+			".dw-vxh-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; background: #fff; border: 1px solid #bbb; border-radius: 3px; font: inherit; font-size: 11px; line-height: 1; color: #444; text-decoration: none; cursor: pointer; flex-shrink: 0; }",
 			".dw-vxh-btn:hover:not(.dw-vxh-disabled) { background: #e8f0fb; color: #000; border-color: #888; }",
 			".dw-vxh-disabled { opacity: 0.3; cursor: default; pointer-events: none; }",
 			".dw-layer-group { margin: 1px 0; }",
@@ -1260,12 +1281,13 @@ export class CustomTilesApp {
 			".dw-histmap-locked .dw-histmap-handle { display: none; }",
 			".dw-histmap-ctl .dw-histmap-msg.dw-histmap-msg--ok { color: #15803d; }",
 			".dw-lidar-sheet .dw-histmap-warp { visibility:hidden; }",
-			".dw-lidar-open .dw-histmap-ctl { left:12px;right:auto; }",
 			".dw-3d-active.dw-lidar-open .dw-histmap-ctl { display:none; }",
+			".dw-histmap-open .dw-vex-ctl { display:none; }",
 			// On phones a map bar, the POI panel, or the historical-sheet
 			// controls cannot share the same strip; an open LiDAR bar wins.
 			"@media (max-width: 1023px) {",
-			"  .dw-lidar-panel-open .dw-poi-panel, .dw-lidar-panel-open .dw-histmap-ctl { display:none; }",
+			"  .dw-lidar-panel-open .dw-poi-panel, .dw-lidar-panel-open .dw-histmap-ctl, .dw-lidar-panel-open .dw-vex-ctl { display:none; }",
+			"  .dw-poi-panel-open .dw-histmap-ctl, .dw-poi-panel-open .dw-vex-ctl, .dw-histmap-open .dw-poi-panel { display:none; }",
 			"}",
 			".dw-popup-ident-mining .dw-mine-hd { font-weight: 700; margin-bottom: 3px; }",
 			".dw-popup-ident-mining .dw-mine-row { margin: 4px 0; padding-top: 4px; border-top: 1px solid rgba(0,0,0,.12); }",
@@ -1302,7 +1324,7 @@ export class CustomTilesApp {
 			".dw-poi-pop-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }",
 			".dw-poi-add-btn { padding: 2px 8px; border: 1px solid #1565c0; border-radius: 4px; background: #1e88e5; color: #fff; cursor: pointer; font-size: 11px; }",
 			".dw-poi-add-btn:disabled { background: #e3f2fd; color: #1565c0; cursor: default; }",
-			".dw-poi-panel { position: absolute; left: 12px; top: 90px; z-index: 1150; width: min(300px, calc(100% - 24px)); max-height: min(calc(100% - 110px), 760px); display: flex; flex-direction: column; background: rgba(255,255,255,.97); border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.35); font: 12px/1.4 sans-serif; color: #222; }",
+			".dw-poi-panel { position: absolute; left: 12px; top: 90px; z-index: 1150; width: min(300px, calc(100% - 24px)); max-height: min(calc(100% - 98px - var(--dw-toolbar-space, 50px)), 760px); display: flex; flex-direction: column; background: rgba(255,255,255,.97); border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.35); font: 12px/1.4 sans-serif; color: #222; }",
 			".dw-poi-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 4px 4px 10px; border-bottom: 1px solid #e5e5e5; }",
 			".dw-poi-hd > b { min-width: 0; font-weight: 700; line-height: 1.35; }",
 			".dw-poi-hd-btns { display: flex; flex: 0 0 auto; gap: 2px; }",

@@ -48,11 +48,11 @@ function segmentGrid(segments, cell) {
 
 function routeSegments(route) {
 	const segments = [];
-	for (const { points, cum } of route.parts) {
+	(route.parts || []).forEach(({ points, cum }, part) => {
 		for (let i = 1; i < points.length; i++) {
-			segments.push({ a: points[i - 1], b: points[i], from: cum[i - 1], to: cum[i] });
+			segments.push({ a: points[i - 1], b: points[i], from: cum[i - 1], to: cum[i], part });
 		}
-	}
+	});
 	return segments;
 }
 
@@ -88,7 +88,7 @@ export function creekCrossings(route, waterways, { mergeM = 150 } = {}) {
 				const t = crossAt(s.a, s.b, p, q);
 				if (t == null) continue;
 				hits.push({
-					along: s.from + (s.to - s.from) * t, name: w.name || "", cls: w.cls || "",
+					along: s.from + (s.to - s.from) * t, name: w.name || "", cls: w.cls || "", part: s.part,
 					lng: s.a[0] + (s.b[0] - s.a[0]) * t, lat: s.a[1] + (s.b[1] - s.a[1]) * t,
 				});
 			}
@@ -98,7 +98,8 @@ export function creekCrossings(route, waterways, { mergeM = 150 } = {}) {
 	const merged = [];
 	for (const hit of hits) {
 		const last = merged[merged.length - 1];
-		if (last && hit.along - last.along <= mergeM) {
+		const sameName = !last || !hit.name || !last.name || last.name === hit.name;
+		if (last && hit.part === last.part && hit.along - last.along <= mergeM && sameName) {
 			if (!last.name && hit.name) Object.assign(last, { name: hit.name, cls: hit.cls });
 			continue;
 		}
@@ -106,9 +107,10 @@ export function creekCrossings(route, waterways, { mergeM = 150 } = {}) {
 	}
 	const features = [];
 	for (const hit of merged) {
-		const same = features.find((f) => metresBetween([f.lng, f.lat], [hit.lng, hit.lat]) < 30);
-		if (same) { same.passes.push(hit.along); if (!same.name) same.name = hit.name; continue; }
-		features.push({ lng: hit.lng, lat: hit.lat, name: hit.name, cls: hit.cls, passes: [hit.along] });
+		const same = features.find((f) => f.part === hit.part && (!f.name || !hit.name || f.name === hit.name) &&
+			metresBetween([f.lng, f.lat], [hit.lng, hit.lat]) < 30);
+		if (same) { same.passes.push(hit.along); if (!same.name) { same.name = hit.name; same.cls = hit.cls; } continue; }
+		features.push({ lng: hit.lng, lat: hit.lat, name: hit.name, cls: hit.cls, passes: [hit.along], part: hit.part });
 	}
 	return features;
 }
@@ -140,33 +142,39 @@ export function trackSections(samples, roads, { snapM = 15, minM = 300, gapM = 1
 		return best;
 	};
 	const runs = [];
-	let run = null;
+	let run = null, part = 0, gapExceeded = false;
 	for (const s of samples) {
-		if (s.partStart && run) { runs.push(run); run = null; }
+		if (s.partStart) {
+			if (run) { runs.push(run); run = null; }
+			part++;
+			gapExceeded = false;
+		}
 		const road = nearest(s);
 		if (!road) {
-			if (run && s.along - run.to > gapM) { runs.push(run); run = null; }
+			if (run && s.along - run.to > gapM) { runs.push(run); run = null; gapExceeded = true; }
 			continue;
 		}
-		if (run && run.name === road.name) { run.to = s.along; continue; }
+		if (run && run.part === part && run.name === road.name && !gapExceeded) {
+			run.to = s.along;
+			continue;
+		}
 		if (run) runs.push(run);
-		run = { name: road.name, cls: road.cls, from: s.along, to: s.along, lng: s.lng, lat: s.lat };
+		run = { part, name: road.name, cls: road.cls, from: s.along, to: s.along, lng: s.lng, lat: s.lat,
+			afterGap: gapExceeded };
+		gapExceeded = false;
 	}
 	if (run) runs.push(run);
 	const merged = [];
 	for (const r of runs) {
 		if (r.to - r.from < briefM) continue;
 		const last = merged[merged.length - 1];
-		if (last && last.name === r.name) last.to = r.to;
+		if (last && last.part === r.part && last.name === r.name && !r.afterGap) last.to = r.to;
 		else merged.push({ ...r });
 	}
 	const sections = [];
-	let lastName = null;
-	for (const r of merged) {
-		if (r.to - r.from < minM) continue;
-		if (r.name !== lastName && r.from >= skipStartM) sections.push({ along: r.from, to: r.to, name: r.name, cls: r.cls, lng: r.lng, lat: r.lat });
-		lastName = r.name;
-	}
+	for (const r of merged)
+		if (r.to - r.from >= minM && r.from >= skipStartM)
+			sections.push({ along: r.from, to: r.to, name: r.name, cls: r.cls, lng: r.lng, lat: r.lat });
 	return sections;
 }
 
@@ -225,6 +233,28 @@ function climbPieces(samples, ele, ia, ib, flatM, flatGrade) {
 	return pieces;
 }
 
+// Smooth each continuous part independently and bridge at most a single
+// missing sample; larger holes still end a climb.
+function smoothProfile(elevations, samples) {
+	const out = new Float64Array(samples.length);
+	let start = 0;
+	const finish = (end) => {
+		const values = elevations.slice(start, end);
+		const part = smoothElevations(values, 5);
+		for (let i = 0; i < values.length;) {
+			if (Number.isFinite(values[i])) { i++; continue; }
+			let j = i + 1;
+			while (j < values.length && !Number.isFinite(values[j])) j++;
+			if (j - i > 1) for (let k = i; k < j; k++) part[k] = NaN;
+			i = j;
+		}
+		out.set(part, start);
+	};
+	for (let i = 1; i <= samples.length; i++)
+		if (i === samples.length || samples[i].partStart) { finish(i); start = i; }
+	return out;
+}
+
 // Climbs gaining at least `minGain` metres at `minGrade` or steeper on
 // average, with the steepest stretch of about `steepM` metres. Elevations are
 // smoothed first; descents over `hysteresis` metres, level stretches, unknown
@@ -233,7 +263,7 @@ export function findClimbs(samples, elevations, {
 	minGain = 40, minGrade = 0.03, hysteresis = 12, steepM = 200, flatM = 400, flatGrade = 0.01,
 } = {}) {
 	if (!elevations || elevations.length !== samples.length) return [];
-	const ele = smoothElevations(elevations, 5);
+	const ele = smoothProfile(elevations, samples);
 	const climbs = [];
 	let start = 0;
 	for (let i = 1; i <= samples.length; i++) {

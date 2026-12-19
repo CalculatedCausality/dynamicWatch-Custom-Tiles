@@ -94,7 +94,7 @@ export function fetchRouteElevations(samples, opts, cb) {
 		if (cancelled || done < keys.length) return;
 		cancelled = true;
 		if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
-		else cb(null, values);
+		else cb(null, values, { failed, total: keys.length });
 	};
 	const pump = () => {
 		while (!cancelled && inflight.size < 4 && next < keys.length) {

@@ -103,6 +103,7 @@ export class LayerManagerUI {
 		const base = container.querySelector(".leaflet-control-layers-base");
 		const titleBar = container.querySelector(".title-bar");
 		if (!base) return;
+		this._managerReturnFocus = base.querySelector(".dw-manage-link");
 
 		const list = container.querySelector(".leaflet-control-layers-list");
 		this._managerScroll = list ? list.scrollTop : null;
@@ -178,6 +179,7 @@ export class LayerManagerUI {
 			e.stopPropagation();
 			this.closePanel();
 		});
+		panel.querySelector("input:not(:disabled), .dw-back-link")?.focus();
 	}
 
 	closePanel() {
@@ -197,6 +199,8 @@ export class LayerManagerUI {
 		const list = container.querySelector(".leaflet-control-layers-list");
 		if (list && this._managerScroll != null) list.scrollTop = this._managerScroll;
 		this._managerScroll = null;
+		if (this._managerReturnFocus?.isConnected) this._managerReturnFocus.focus();
+		this._managerReturnFocus = null;
 	}
 
 	_setupMenuHeader() {

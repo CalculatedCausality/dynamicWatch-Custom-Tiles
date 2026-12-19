@@ -141,16 +141,12 @@ export function createTerrainSource() {
 		// size: the map's Leaflet getSize() in CSS pixels.
 		set3dComparison(survey, reference, size) {
 			limit = reference ? comparisonLimit(size) : CACHE_MAX;
-			if (cache.size <= limit) return;
-			// While comparing, keep the most recently used tiles of both
-			// surveys. When the comparison ends, keep the ground still on
-			// screen ahead of the reference tiles, which usually arrived last.
-			if (!reference) {
-				for (const [key, entry] of cache) {
+			// When the comparison ends, drop every reference tile even if the
+			// cache is already under budget: its newer entries must not evict
+			// the ground still on screen later.
+			if (!reference)
+				for (const [key, entry] of cache)
 					if (entry.survey !== survey) cache.delete(key);
-					if (cache.size <= limit) return;
-				}
-			}
 			trim();
 		},
 		async load({ x, y, z }, survey = "latest", signal) {

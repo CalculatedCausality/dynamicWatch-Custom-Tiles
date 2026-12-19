@@ -176,3 +176,26 @@ test("shrinking a 3D comparison keeps both surveys for the remaining view", asyn
 	await pair(20);
 	assert.equal(downloads, 304, "the smaller map should release the extra ground");
 });
+
+test("ending a 3D comparison removes reference tiles even while under budget", async () => {
+	const source = createTerrainSource();
+	let downloads = 0;
+	globalThis.GM_xmlhttpRequest = req => {
+		const q = new URL(req.url).searchParams;
+		if (q.has("returnIdsOnly")) {
+			req.onload({ status: 200, responseText: JSON.stringify({ objectIds: [q.get("where").includes("2014") ? 41 : 42] }) });
+		} else {
+			downloads++;
+			req.onload({ status: 200, response: terrainTiff(req.url) });
+		}
+	};
+	source.set3dComparison("Forest_2022", "Forest_2014", { x: 1040, y: 760 });
+	for (let i = 0; i < 3; i++)
+		await Promise.all(["Forest_2022", "Forest_2014"].map((survey) => source.load({ ...tile, x: tile.x + i }, survey)));
+	assert.equal(downloads, 6);
+	source.set3dComparison("Forest_2022", null, { x: 1040, y: 760 });
+	await source.load(tile, "Forest_2022");
+	assert.equal(downloads, 6, "ground tile stays cached");
+	await source.load(tile, "Forest_2014");
+	assert.equal(downloads, 7, "reference tile was discarded when comparison ended");
+});

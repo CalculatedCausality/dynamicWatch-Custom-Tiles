@@ -27,8 +27,12 @@ export function routeParts(paths, joinMeters = 30) {
 		if (!continues) {
 			current = [];
 			parts.push(current);
+		} else {
+			const last = current[current.length - 1], first = points[0];
+			// Keep the next segment's first vertex when a small tolerance joined it.
+			if (last[0] !== first[0] || last[1] !== first[1]) current.push([first[0], first[1]]);
 		}
-		for (const p of continues ? points.slice(1) : points) {
+		for (const p of points.slice(continues ? 1 : 0)) {
 			const last = current[current.length - 1];
 			if (!last || last[0] !== p[0] || last[1] !== p[1]) current.push([p[0], p[1]]);
 		}
@@ -67,10 +71,13 @@ export function createRouteIndex(route, radius) {
 	};
 	for (const { points, cum } of route.parts) {
 		for (let i = 1; i < points.length; i++) {
+			const dx = points[i][0] - points[i - 1][0], dy = points[i][1] - points[i - 1][1];
+			const len = Math.hypot(dx * kx, dy * ky);
 			const seg = {
 				ax: points[i - 1][0] * kx, ay: points[i - 1][1] * ky,
 				bx: points[i][0] * kx, by: points[i][1] * ky,
 				along: cum[i - 1], len: cum[i] - cum[i - 1],
+				nx: len ? dx * kx / len : 0, ny: len ? dy * ky / len : 0,
 			};
 			const x0 = Math.floor((Math.min(seg.ax, seg.bx) - radius) / cell);
 			const x1 = Math.floor((Math.max(seg.ax, seg.bx) + radius) / cell);
@@ -97,15 +104,17 @@ export function routePasses(index, lng, lat) {
 		const len2 = dx * dx + dy * dy;
 		const t = len2 ? Math.max(0, Math.min(1, ((px - s.ax) * dx + (py - s.ay) * dy) / len2)) : 0;
 		const offset = Math.hypot(px - (s.ax + t * dx), py - (s.ay + t * dy));
-		if (offset <= index.radius) hits.push({ along: s.along + t * s.len, offset });
+		if (offset <= index.radius) hits.push({ along: s.along + t * s.len, offset, nx: s.nx, ny: s.ny });
 	}
 	hits.sort((a, b) => a.along - b.along);
 	const gap = Math.max(index.radius * 4, 400);
 	const passes = [];
 	let group = null;
 	for (const hit of hits) {
-		if (!group || hit.along - group.last > gap) {
-			group = { best: hit, last: hit.along };
+		const samePass = group && hit.along - group.last <= gap &&
+			hit.nx * group.nx + hit.ny * group.ny > 0;
+		if (!samePass) {
+			group = { best: hit, last: hit.along, nx: hit.nx, ny: hit.ny };
 			passes.push(group);
 		} else {
 			group.last = hit.along;
@@ -149,15 +158,21 @@ export function longestGap(alongs, total) {
 // The [lng, lat] polylines covering metres `from`..`to` along a measured
 // route; a stretch spanning separate parts yields one polyline per part.
 export function sliceRoute(route, from, to) {
+	if (!(to > from)) return [];
 	const out = [];
 	const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 	for (const { points, cum } of route.parts) {
 		const piece = [];
+		const add = (point) => {
+			const last = piece[piece.length - 1];
+			if (!last || last[0] !== point[0] || last[1] !== point[1]) piece.push(point);
+		};
 		for (let i = 1; i < points.length; i++) {
 			const a = cum[i - 1], b = cum[i];
-			if (b < from || a > to || b === a) continue;
-			if (!piece.length) piece.push(a >= from ? points[i - 1] : lerp(points[i - 1], points[i], (from - a) / (b - a)));
-			piece.push(b <= to ? points[i] : lerp(points[i - 1], points[i], (to - a) / (b - a)));
+			if (b <= from || a >= to || b <= a) continue;
+			if (!piece.length)
+				add(a >= from ? points[i - 1] : lerp(points[i - 1], points[i], (from - a) / (b - a)));
+			add(b <= to ? points[i] : lerp(points[i - 1], points[i], (to - a) / (b - a)));
 		}
 		if (piece.length > 1) out.push(piece);
 	}
