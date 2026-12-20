@@ -74,6 +74,20 @@ test("track sections start where the route moves onto a differently named way", 
 		"separate parts do not merge track sections");
 });
 
+test("a side road at the far end of a gap doesn't join the track either side of it", () => {
+	const samples = resampleRoute(route(0, 3));
+	const line = (name, a, b) => ({ name, cls: "track", line: [a, b] });
+	const cross = (km) => line("Cross Road", at(km, -80), at(km, 80));
+	const sections = (from, resume, ...more) => trackSections(samples,
+		[line("Alpha Track", at(from, 5), at(1, 5)), line("Alpha Track", at(resume, 5), at(3, 5)), ...more])
+		.map((s) => [Math.round(s.along), Math.round(s.to)]);
+	assert.deepEqual(sections(0.2, 1.8, cross(1.8)), [[200, 1000], [1850, 3000]]);
+	assert.deepEqual(sections(0, 1.8, cross(1.8)), [[1850, 3000]], "the later section survives one at the start");
+	assert.deepEqual(sections(0.2, 1.8, cross(1.7), cross(1.8)), [[200, 1000], [1850, 3000]], "several side roads");
+	assert.deepEqual(sections(0.2, 1, cross(1.8)), [[200, 3000]], "a side road without a gap still doesn't split it");
+	assert.deepEqual(sections(0.2, 1.06, cross(1.05)), [[200, 3000]], "nor does one in a short unmapped link");
+});
+
 const profile = (samples, fn) => Float64Array.from(samples, (s) => fn(s.along));
 
 test("climbs follow ClimbPro-style rules: enough gain, steep enough, small dips ignored", () => {
@@ -113,6 +127,26 @@ test("climbs follow ClimbPro-style rules: enough gain, steep enough, small dips 
 	assert.deepEqual(findClimbs(split, seventy), [], "a gap between route parts splits it too");
 	assert.deepEqual(findClimbs(samples, null), []);
 	assert.deepEqual(findClimbs(samples, seventy.slice(1)), [], "length mismatch");
+});
+
+test("a gentle rise between two climbs neither duplicates nor hides them", () => {
+	for (const flat of [800, 2000]) for (const grade of [0.005, 0]) for (const noise of [0, 0.3]) {
+		const label = `${flat} m at ${grade}, noise ${noise}`;
+		const samples = resampleRoute(route(0, (2000 + flat) / 1000));
+		const climbs = findClimbs(samples, profile(samples, (m) => 100 + Math.min(m, 1000) * 0.05 +
+			Math.max(0, Math.min(m - 1000, flat)) * grade + Math.max(0, m - 1000 - flat) * 0.05 +
+			noise * Math.sin(m * 1.7)));
+		assert.equal(climbs.length, 2, label);
+		for (const c of climbs) near(c.gain, 49, 3, label + " gain");
+		near(climbs[0].to, 1000, 150, label + " first top");
+		near(climbs[1].from, 1000 + flat, 150, label + " second base");
+	}
+	// Steps under 1% inside a climb, too short to be level ground, don't split it.
+	const samples = resampleRoute(route(0, 3));
+	const steps = findClimbs(samples, profile(samples, (m) =>
+		100 + Math.floor(m / 500) * 25 + Math.min(m % 500, 300) / 12));
+	assert.equal(steps.length, 1, "a stepped climb stays whole");
+	near(steps[0].gain, 150, 6, "stepped gain");
 });
 
 test("climb names fit the watch, shortening rather than truncating", () => {

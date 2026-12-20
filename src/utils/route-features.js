@@ -165,11 +165,16 @@ export function trackSections(samples, roads, { snapM = 15, minM = 300, gapM = 1
 	}
 	if (run) runs.push(run);
 	const merged = [];
+	let afterGap = false;
 	for (const r of runs) {
+		// A brief run is dropped, but not the gap before it: a side road at
+		// the far end of a gap doesn't join the stretches either side.
+		afterGap ||= r.afterGap;
 		if (r.to - r.from < briefM) continue;
 		const last = merged[merged.length - 1];
-		if (last && last.part === r.part && last.name === r.name && !r.afterGap) last.to = r.to;
+		if (last && last.part === r.part && last.name === r.name && !afterGap) last.to = r.to;
 		else merged.push({ ...r });
+		afterGap = false;
 	}
 	const sections = [];
 	for (const r of merged)
@@ -212,14 +217,30 @@ function climbPieces(samples, ele, ia, ib, flatM, flatGrade) {
 		const run = samples[k].along - samples[j].along;
 		if (run >= flatM && ele[k] - ele[j] < flatGrade * run) flat.fill(1, j - ia, k - ia + 1);
 	}
+	// Grow a piece from `m` (`by` = ±1) while it keeps rising. If that carries
+	// it right across level ground into the next climb, stop instead at the
+	// first step below `flatGrade`; every level stretch has one.
+	const grow = (m, by) => {
+		const end = by > 0 ? ib : ia;
+		const reach = (minGrade) => {
+			let at = m;
+			while (at !== end) {
+				const rise = (ele[at + by] - ele[at]) * by;
+				if (!(rise > 0 && rise >= minGrade * Math.abs(samples[at + by].along - samples[at].along))) break;
+				at += by;
+			}
+			return at;
+		};
+		const at = reach(0);
+		for (let k = m + by; k !== at + by; k += by) if (!flat[k - ia]) return reach(flatGrade);
+		return at;
+	};
 	const pieces = [];
 	for (let j = ia; j <= ib; j++) {
 		if (flat[j - ia]) continue;
 		let end = j;
 		while (end < ib && !flat[end + 1 - ia]) end++;
-		let s = j, e = end;
-		while (s > ia && ele[s - 1] < ele[s]) s--;
-		while (e < ib && ele[e + 1] > ele[e]) e++;
+		const s = grow(j, -1), e = grow(end, 1);
 		let low = s, high = s;
 		for (let m = s; m <= e; m++) if (ele[m] > ele[high]) high = m;
 		for (let m = s; m <= high; m++) if (ele[m] <= ele[low]) low = m;

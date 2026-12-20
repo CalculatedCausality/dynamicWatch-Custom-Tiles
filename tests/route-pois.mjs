@@ -55,6 +55,42 @@ test("out-and-back routes report one pass per direction; distant points none", (
 	assert.ok(turn[0].along < 5000 && turn[1].along > 5000);
 });
 
+// Metres east and north of the origin.
+const spot = (x, y) => [east(x), y / 111195];
+const passesOf = (paths, radius, x, y) => {
+	const route = measureRoute(routeParts(paths.map((path) => path.map((p) => spot(...p)))));
+	return { total: route.total, passes: routePasses(createRouteIndex(route, radius), ...spot(x, y)) };
+};
+
+test("every lap past a tap counts, so laps don't look like one long dry stretch", () => {
+	const laps = (lap, count) => [...Array(count).fill(lap).flat(), lap[0]];
+	const scaled = (k) => [[-90, 0], [-60, 0], [0, 0], [60, 0], [90, 0], [90, 50], [-90, 50]].map(([x, y]) => [x * k, y * k]);
+	for (const [radius, k] of [[50, 0.5], [100, 1], [250, 2.5], [500, 5]]) {
+		for (const lap of [scaled(k), scaled(k).reverse()]) {
+			const { total, passes } = passesOf([laps(lap, 20)], radius, 0, -60 * k);
+			assert.equal(passes.length, 20, `radius ${radius}`);
+			const gap = supplyGap([{ category: "water", passes }], total, SUPPLY_GAPS.water);
+			assert.ok(Math.abs(gap.length - 460 * k) < 1, `radius ${radius}: ${gap.length}`);
+		}
+	}
+	// Starting beside the tap: the start, each return, and the finish.
+	const lap = scaled(1);
+	assert.equal(passesOf([laps([...lap.slice(2), ...lap.slice(0, 2)], 5)], 100, 0, -60).passes.length, 6);
+	// A single straight edge past the tap, on a lap shorter than the corridor's gap.
+	assert.equal(passesOf([laps([[-90, 0], [90, 0], [90, 50], [-90, 50]], 5)], 110, 0, -65).passes.length, 5);
+});
+
+test("one pass that strays outside the corridor stays one; separate lines don't merge", () => {
+	const wavy = Array.from({ length: 41 }, (_, i) => [i * 10 - 200, 95 + 8 * Math.sin(i * 0.9)]);
+	assert.equal(passesOf([wavy], 100, 0, 0).passes.length, 1, "wavy edge");
+	const around = passesOf([[[-300, 80], [-50, 80], [-20, 140], [20, 140], [50, 80], [300, 80]]], 100, 0, 0);
+	assert.equal(around.passes.length, 1, "a short detour ahead");
+	const back = passesOf([[[0, -300], [0, 150], [0, -300]]], 100, 20, 0).passes;
+	assert.deepEqual(back.map((p) => Math.round(p.along)), [300, 600], "turnaround just outside the corridor");
+	const lines = passesOf([[[-150, 0], [20, 0]], [[-20, 60], [150, 60]]], 100, 0, 30).passes;
+	assert.equal(lines.length, 2, "each unconnected line passes separately");
+});
+
 test("corridor tiles include points a full radius from the route", () => {
 	const route = measureRoute(routeParts([[[153.0, -26.7], [153.03, -26.7]]]));
 	const tiles = routeTiles(route, 250, 14);

@@ -69,11 +69,12 @@ export function createRouteIndex(route, radius) {
 		if (list) list.push(seg);
 		else grid.set(key, [seg]);
 	};
-	for (const { points, cum } of route.parts) {
+	for (const [part, { points, cum }] of route.parts.entries()) {
 		for (let i = 1; i < points.length; i++) {
 			const dx = points[i][0] - points[i - 1][0], dy = points[i][1] - points[i - 1][1];
 			const len = Math.hypot(dx * kx, dy * ky);
 			const seg = {
+				part,
 				ax: points[i - 1][0] * kx, ay: points[i - 1][1] * ky,
 				bx: points[i][0] * kx, by: points[i][1] * ky,
 				along: cum[i - 1], len: cum[i] - cum[i - 1],
@@ -92,8 +93,9 @@ export function createRouteIndex(route, radius) {
 }
 
 // Every distinct pass of the route within `radius` of a point, earliest
-// first: an out-and-back route returns one entry per direction. Each entry
-// is the closest approach on that pass ({ along, offset } in metres).
+// first: an out-and-back route returns one entry per direction, a lapped one
+// an entry per lap. Each entry is the closest approach on that pass
+// ({ along, offset } in metres).
 export function routePasses(index, lng, lat) {
 	const px = lng * index.kx, py = lat * index.ky;
 	const segs = index.grid.get(Math.floor(px / index.cell) + "," + Math.floor(py / index.cell));
@@ -102,26 +104,44 @@ export function routePasses(index, lng, lat) {
 	for (const s of segs) {
 		const dx = s.bx - s.ax, dy = s.by - s.ay;
 		const len2 = dx * dx + dy * dy;
-		const t = len2 ? Math.max(0, Math.min(1, ((px - s.ax) * dx + (py - s.ay) * dy) / len2)) : 0;
+		const clamp = (v) => Math.max(0, Math.min(1, v));
+		const mid = len2 ? ((px - s.ax) * dx + (py - s.ay) * dy) / len2 : 0;
+		const t = clamp(mid);
 		const offset = Math.hypot(px - (s.ax + t * dx), py - (s.ay + t * dy));
-		if (offset <= index.radius) hits.push({ along: s.along + t * s.len, offset, nx: s.nx, ny: s.ny });
+		if (offset > index.radius) continue;
+		// Where this segment enters and leaves the corridor around the point.
+		const away2 = (px - (s.ax + mid * dx)) ** 2 + (py - (s.ay + mid * dy)) ** 2;
+		const half = len2 ? Math.sqrt(Math.max(0, index.radius ** 2 - away2) / len2) : 0;
+		const edge = (f) => ({ along: s.along + f * s.len, x: s.ax + f * dx, y: s.ay + f * dy });
+		hits.push({
+			along: s.along + t * s.len, offset, nx: s.nx, ny: s.ny, part: s.part,
+			enter: edge(clamp(mid - half)), exit: edge(clamp(mid + half)),
+		});
 	}
 	hits.sort((a, b) => a.along - b.along);
 	const gap = Math.max(index.radius * 4, 400);
+	const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+	// A route that left the corridor and came back nearer to where this pass
+	// began than to where it ended has lapped, however short the lap. One that
+	// merely strays outside re-enters further on and stays the same pass.
+	const lapped = (group, hit) => hit.enter.along - group.exit.along > 1 &&
+		distance(hit.enter, group.enter) < distance(hit.enter, group.exit);
 	const passes = [];
 	let group = null;
 	for (const hit of hits) {
-		const samePass = group && hit.along - group.last <= gap &&
-			hit.nx * group.nx + hit.ny * group.ny > 0;
+		const samePass = group && hit.part === group.part && hit.along - group.last <= gap &&
+			hit.nx * group.nx + hit.ny * group.ny > 0 && !lapped(group, hit);
 		if (!samePass) {
-			group = { best: hit, last: hit.along, nx: hit.nx, ny: hit.ny };
+			group = { best: hit, last: hit.along, nx: hit.nx, ny: hit.ny, part: hit.part,
+				enter: hit.enter, exit: hit.exit };
 			passes.push(group);
 		} else {
 			group.last = hit.along;
+			group.exit = hit.exit;
 			if (hit.offset < group.best.offset) group.best = hit;
 		}
 	}
-	return passes.map((g) => g.best);
+	return passes.map(({ best }) => ({ along: best.along, offset: best.offset }));
 }
 
 // Cheap fingerprint of the planner's paths (order, segmenting and ~0.1 m
