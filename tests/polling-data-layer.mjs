@@ -28,6 +28,8 @@ class TestMarker {
 	bindTooltip(tip) { this.tip = tip; return this; }
 	setTooltipContent(tip) { this.tip = tip; return this; }
 	setLatLng(latlng) { this.latlng = latlng; return this; }
+	setLatLngs(points) { this.latlng = points; return this; }
+	setStyle(style) { Object.assign(this.options, style); return this; }
 	setIcon(icon) { this.icon = icon; return this; }
 	setOpacity(opacity) { this.options.opacity = opacity; return this; }
 	addTo(group) { group.addLayer(this); return this; }
@@ -378,6 +380,110 @@ test("Waze refreshes a changed alert and driver, including their 3D details", as
 		assert.match((alert.icon || alert.options.icon).html, /⛔/);
 		assert.equal(alert._dwData.name, "Road Closed — B");
 		assert.equal(driver._dwData.name, "Active Waze driver");
+	} finally { remove(layer, map); }
+});
+
+function traffic(x = 1) {
+	const location = { x, y: 2 };
+	return {
+		alerts: [{ id: 1, type: "HAZARD", street: "<road>", location, pubMillis: Date.now() }],
+		jams: [{ id: 1, level: 4, speed: 5, line: [location, { x, y: 3 }] }],
+		users: [{ id: 1, location, userName: "guest", speed: 10 }],
+	};
+}
+
+test("Waze marks a failed refresh once, then restores the same markers and traffic line", async t => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new WazeLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		await Promise.resolve();
+		reply(requests.shift(), traffic());
+		const [alert, jam, driver] = group.layers;
+		const received = new Date().toLocaleTimeString();
+		timers.tick(30000);
+		await Promise.resolve();
+		fail(requests.shift(), 503);
+		const faded = names(group);
+		assert.equal(faded.length, 3);
+		for (const tip of faded) {
+			assert.ok(tip.includes(`Not updated since ${received}`), tip);
+			assert.doesNotMatch(tip, /Active Waze|km\/h|ago|<road>/);
+		}
+		for (const m of [alert, driver]) {
+			assert.ok(m.options.opacity < 1);
+			assert.match(m._dwData.name, /Not updated since/);
+			assert.equal(m._dwData.color, "#9E9E9E");
+		}
+		assert.ok(jam.options.opacity < 0.8);
+		assert.equal(jam.options.color, "#9E9E9E");
+		timers.tick(30000);
+		await Promise.resolve();
+		reply(requests.shift(), { error: "failed" });
+		assert.deepEqual(names(group), faded);
+		layer._fetchGuarded();
+		await Promise.resolve();
+		reply(requests.shift(), traffic(0));
+		assert.deepEqual([...group.layers], [alert, jam, driver]);
+		for (const m of [alert, driver]) {
+			assert.deepEqual(m.latlng, [2, 0]);
+			assert.equal(m.options.opacity, 1);
+		}
+		assert.equal(alert._dwData.color, "#F0A500");
+		assert.equal(driver._dwData.color, "#33ccff");
+		assert.equal(driver._dwData.name, "Active Waze driver");
+		assert.equal(jam.options.opacity, 0.8);
+		assert.equal(jam.options.color, "#D9534F");
+		assert.deepEqual(jam.latlng, [[2, 0], [3, 0]]);
+		assert.doesNotMatch(names(group).join(), /Not updated/);
+		timers.tick(30001);
+		assert.equal(group.layers.size, 3, "previous expiry cancelled");
+	} finally { remove(layer, map); }
+});
+
+test("Waze expires the last good view even if refreshes fail or never return", async t => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new WazeLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		await Promise.resolve();
+		reply(requests.shift(), traffic());
+		timers.tick(30000);
+		await Promise.resolve();
+		requests.shift().ontimeout();
+		timers.tick(59999);
+		assert.equal(group.layers.size, 3);
+		timers.tick(1);
+		assert.equal(group.layers.size, 0);
+	} finally { remove(layer, map); }
+});
+
+test("Waze distinguishes bad replies from an empty view and ignores late failures", async t => {
+	useTimers(t);
+	requests.length = 0;
+	const layer = new WazeLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	const poll = async () => {
+		layer._fetchGuarded();
+		await Promise.resolve();
+		return requests.shift();
+	};
+	try {
+		await Promise.resolve();
+		const old = requests.shift();
+		reply(await poll(), traffic());
+		fail(old);
+		assert.doesNotMatch(names(group).join(), /Not updated/);
+		for (const bad of [{}, { error: "failed", alerts: [] }, { alerts: {} }, { users: [null] }, { jams: [{ id: 2, line: [] }] }]) {
+			reply(await poll(), bad);
+			assert.equal(group.layers.size, 3);
+			assert.match(names(group)[0], /Not updated/);
+			reply(await poll(), traffic());
+		}
+		reply(await poll(), { alerts: [], users: [], jams: [] });
+		assert.equal(group.layers.size, 0);
 	} finally { remove(layer, map); }
 });
 

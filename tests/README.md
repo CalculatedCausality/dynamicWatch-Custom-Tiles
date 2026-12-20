@@ -76,7 +76,10 @@ pure code paths the script relies on every frame:
 ### Source-level regressions (no network)
 
 `polling-data-layer.mjs` tests mocked live-data responses across panning,
-zooming, slow polls, failed vessel updates and layer removal. `overlay-toggles.mjs`
+zooming, slow polls, failed vessel updates and layer removal. Waze checks
+distinguish an empty view from a failed update, then verify recovery and
+expiry. `tests/e2e/verify-live-shapes.mjs` checks the traffic line and
+stationary 3D hover through these changes. `overlay-toggles.mjs`
 checks Old Railways, Geocaching and INTVL during quick view changes, plus hover and click order
 for overlapping 3D pins. `hover-stack.mjs` checks exact polygon queries and stale replies
 after pointer moves. `viewport-layers.mjs` checks ArcGIS retries, Public Toilets pagination

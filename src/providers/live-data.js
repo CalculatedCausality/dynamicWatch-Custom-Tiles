@@ -132,6 +132,7 @@ export class FlightsLayerProvider extends LayerProvider {
 export class WazeLayerProvider extends LayerProvider {
 	create() {
 		const GEORSS = "https://www.waze.com/live-map/api/georss";
+		const POLL_MS = 30000;
 
 		// Waze shards the world across three server environments; the
 		// wrong env returns an empty result set rather than an error.
@@ -227,7 +228,31 @@ export class WazeLayerProvider extends LayerProvider {
 			return t.length > n ? t.slice(0, n - 1) + "…" : t;
 		};
 
+		const markStale = group => {
+			if (!group._dwWaze?.size || group._dwStale) return;
+			group._dwStale = true;
+			const note = "Not updated since " + new Date(group._dwReceived).toLocaleTimeString();
+			for (const [key, lyr] of group._dwWaze) {
+				if (!group.hasLayer(lyr)) continue;
+				// Don't keep showing a previous speed or a frozen "0s ago".
+				const title = key.startsWith("u:") ? "Waze driver" : lyr._dwData?.name || "Traffic";
+				lyr.setTooltipContent(esc`<b>${title}</b><br><i>${note}</i>`);
+				if (key.startsWith("j:")) {
+					lyr.setStyle({ color: STALE_COLOR_3D, opacity: 0.4 });
+				} else {
+					lyr.setOpacity(STALE_OPACITY);
+					lyr._dwData = { color: STALE_COLOR_3D, name: `${title}: ${note}` };
+				}
+			}
+			group._map.fire("dw:shapeschange");
+		};
+
 		const render = (group, data) => {
+			// A type can be absent, but an error body isn't an empty road.
+			const lists = [data?.alerts, data?.jams, data?.users];
+			if (data?.error || !lists.some(Array.isArray) || lists.some(v => v != null && !Array.isArray(v))) {
+				return markStale(group);
+			}
 			// Delta update keyed by stable id, same pattern as flights:
 			// alerts are static and jams only mutate speed/level, so
 			// 30s polls mostly reuse existing DOM.
@@ -239,6 +264,7 @@ export class WazeLayerProvider extends LayerProvider {
 				let lyr = prev.get(key);
 				if (lyr && group.hasLayer(lyr)) {
 					update(lyr);
+					if (group._dwStale && !key.startsWith("j:")) lyr.setOpacity(1);
 					prev.delete(key);
 				} else {
 					lyr = make();
@@ -332,7 +358,7 @@ export class WazeLayerProvider extends LayerProvider {
 					}).bindTooltip(tip, { className: "dw-waze-tip", sticky: true }),
 				(pl) => {
 					pl.setLatLngs(pts);
-					pl.setStyle({ color });
+					pl.setStyle({ color, opacity: 0.8 });
 					pl.setTooltipContent(tip);
 				});
 			}
@@ -365,22 +391,40 @@ export class WazeLayerProvider extends LayerProvider {
 					return m;
 				}, (m) => {
 					m.setLatLng([loc.y, loc.x]);
-					m._dwData.name = title;
+					m._dwData = { color: "#33ccff", name: title };
 					if (m._dwEmoji !== emoji) { m.setIcon(wazerIcon(emoji)); m._dwEmoji = emoji; }
 					m.setTooltipContent(tip);
 				});
 			}
 
+			if (!next.size && lists.some(list => list?.length)) return markStale(group);
 			for (const lyr of prev.values()) {
 				if (group.hasLayer(lyr)) group.removeLayer(lyr);
 			}
+			if (!group._dwWaze) group.once("remove", () => {
+				clearTimeout(group._dwFade);
+				clearTimeout(group._dwExpiry);
+			});
 			group._dwWaze = next;
+			group._dwStale = false;
+			group._dwReceived = Date.now();
+			// Bound the lifetime even if a reply never arrives. Count from
+			// the last valid view, not from the most recent failure.
+			clearTimeout(group._dwFade);
+			clearTimeout(group._dwExpiry);
+			if (next.size) {
+				group._dwFade = setTimeout(() => markStale(group), 2 * POLL_MS);
+				group._dwExpiry = setTimeout(() => {
+					group.clearLayers();
+					next.clear();
+				}, 3 * POLL_MS);
+			}
 			group._map.fire("dw:shapeschange");
 		};
 
 		const WazeLayer = pollingDataLayer({
 			pane: "dwWazePane", paneZIndex: 445,
-			minZoom: 9, pollMs: 30000,
+			minZoom: 9, pollMs: POLL_MS,
 			attribution: 'Traffic © <a href="https://www.waze.com/live-map" target="_blank" rel="noreferrer">Waze</a>',
 			fetch: (map, group, _layer, isCurrent, done) => {
 				const b = map.getBounds();
@@ -392,21 +436,24 @@ export class WazeLayerProvider extends LayerProvider {
 					"&right=" + b.getEast().toFixed(6) +
 					"&env=" + wazeEnv(c.lat, c.lng) +
 					"&types=alerts,traffic,users";
-				// Waze answers 403 without a valid reCAPTCHA token, so
-				// mint one first and bail quietly if unavailable.
+				const failed = () => {
+					done();
+					if (isCurrent()) markStale(group);
+				};
 				getWazeToken().then((token) => {
-					if (!token || !isCurrent()) { done(); return; }
+					if (!isCurrent()) return done();
+					if (!token) return failed();
 					gmJsonGet(url, {
 						headers: {
 							Referer: "https://www.waze.com/live-map",
 							"X-Recaptcha-Token": token,
 						},
 					}, (err, data) => {
+						if (err) return failed();
 						done();
-						if (err || !data || !isCurrent()) return;
-						render(group, data);
+						if (isCurrent()) render(group, data);
 					});
-				});
+				}, failed);
 			},
 		});
 		return new WazeLayer();

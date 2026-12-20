@@ -106,7 +106,7 @@ try {
 		};
 		window.addWaze = () => {
 			requests.length = 0;
-			// A manual token skips the broker frame and reCAPTCHA.
+			// Offline fixture: the traffic response and settings are both mocked.
 			window.GM_getValue = (key, fallback) =>
 				key === "dw_waze_token_manual" ? "test-token" : fallback;
 			new probe.WazeLayerProvider().create().addTo(map);
@@ -190,7 +190,7 @@ try {
 	assert.equal(old.dots.length, 2, "a failed refresh keeps the Waze dots");
 	for (const [i, dot] of old.dots.entries()) {
 		assert.ok(isGrey(dot.color), `stale Waze dot is ${dot.color}`);
-		assert.ok(dot.name.startsWith(fresh.dots[i].name), dot.name);
+		assert.ok(dot.name.startsWith(i ? "Waze driver:" : "Hazard — Test Road:"), dot.name);
 		assert.match(dot.name, /Not updated since/);
 	}
 	assert.equal(old.lines.length, 1, "a failed refresh keeps the traffic line");
@@ -205,6 +205,7 @@ try {
 	await page.clock.runFor(88900);
 	const kept = await page.evaluate(() => wazeView());
 	assert.deepEqual([kept.dots.length, kept.lines.length], [2, 1], "Waze data is kept for 89 s");
+	assert.match(kept.tip, /Not updated since/, "an unanswered refresh also fades after a minute");
 	await page.clock.runFor(1200);
 	assert.ok((await page.evaluate(() => pendingWaze())).length, "expiry must not depend on a reply");
 	assert.deepEqual(await page.evaluate(() => wazeView()), { dots: [], lines: [], flat: null, tip: null },

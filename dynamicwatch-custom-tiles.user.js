@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.13
+// @version      7.42.14
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -11634,6 +11634,7 @@
   var WazeLayerProvider = class extends LayerProvider {
     create() {
       const GEORSS = "https://www.waze.com/live-map/api/georss";
+      const POLL_MS = 3e4;
       function wazeEnv(lat, lon) {
         if (lat >= 29 && lat <= 34 && lon >= 34 && lon <= 36) return "il";
         if (lat >= 12 && lat <= 76 && lon >= -170 && lon <= -48) return "na";
@@ -11766,7 +11767,28 @@
         const t = String(s || "").trim().replace(/\s+/g, " ");
         return t.length > n ? t.slice(0, n - 1) + "…" : t;
       };
+      const markStale = (group) => {
+        if (!group._dwWaze?.size || group._dwStale) return;
+        group._dwStale = true;
+        const note = "Not updated since " + new Date(group._dwReceived).toLocaleTimeString();
+        for (const [key, lyr] of group._dwWaze) {
+          if (!group.hasLayer(lyr)) continue;
+          const title = key.startsWith("u:") ? "Waze driver" : lyr._dwData?.name || "Traffic";
+          lyr.setTooltipContent(esc`<b>${title}</b><br><i>${note}</i>`);
+          if (key.startsWith("j:")) {
+            lyr.setStyle({ color: STALE_COLOR_3D, opacity: 0.4 });
+          } else {
+            lyr.setOpacity(STALE_OPACITY);
+            lyr._dwData = { color: STALE_COLOR_3D, name: `${title}: ${note}` };
+          }
+        }
+        group._map.fire("dw:shapeschange");
+      };
       const render2 = (group, data) => {
+        const lists = [data?.alerts, data?.jams, data?.users];
+        if (data?.error || !lists.some(Array.isArray) || lists.some((v2) => v2 != null && !Array.isArray(v2))) {
+          return markStale(group);
+        }
         const prev = group._dwWaze instanceof Map ? group._dwWaze : /* @__PURE__ */ new Map();
         const next = /* @__PURE__ */ new Map();
         const keep = (key, make, update) => {
@@ -11774,6 +11796,7 @@
           let lyr = prev.get(key);
           if (lyr && group.hasLayer(lyr)) {
             update(lyr);
+            if (group._dwStale && !key.startsWith("j:")) lyr.setOpacity(1);
             prev.delete(key);
           } else {
             lyr = make();
@@ -11848,7 +11871,7 @@
             }).bindTooltip(tip, { className: "dw-waze-tip", sticky: true }),
             (pl) => {
               pl.setLatLngs(pts);
-              pl.setStyle({ color });
+              pl.setStyle({ color, opacity: 0.8 });
               pl.setTooltipContent(tip);
             }
           );
@@ -11875,7 +11898,7 @@
             return m;
           }, (m) => {
             m.setLatLng([loc.y, loc.x]);
-            m._dwData.name = title;
+            m._dwData = { color: "#33ccff", name: title };
             if (m._dwEmoji !== emoji) {
               m.setIcon(wazerIcon(emoji));
               m._dwEmoji = emoji;
@@ -11883,38 +11906,56 @@
             m.setTooltipContent(tip);
           });
         }
+        if (!next.size && lists.some((list) => list?.length)) return markStale(group);
         for (const lyr of prev.values()) {
           if (group.hasLayer(lyr)) group.removeLayer(lyr);
         }
+        if (!group._dwWaze) group.once("remove", () => {
+          clearTimeout(group._dwFade);
+          clearTimeout(group._dwExpiry);
+        });
         group._dwWaze = next;
+        group._dwStale = false;
+        group._dwReceived = Date.now();
+        clearTimeout(group._dwFade);
+        clearTimeout(group._dwExpiry);
+        if (next.size) {
+          group._dwFade = setTimeout(() => markStale(group), 2 * POLL_MS);
+          group._dwExpiry = setTimeout(() => {
+            group.clearLayers();
+            next.clear();
+          }, 3 * POLL_MS);
+        }
         group._map.fire("dw:shapeschange");
       };
       const WazeLayer = pollingDataLayer({
         pane: "dwWazePane",
         paneZIndex: 445,
         minZoom: 9,
-        pollMs: 3e4,
+        pollMs: POLL_MS,
         attribution: 'Traffic © <a href="https://www.waze.com/live-map" target="_blank" rel="noreferrer">Waze</a>',
         fetch: (map, group, _layer, isCurrent, done) => {
           const b = map.getBounds();
           const c = map.getCenter();
           const url = GEORSS + "?top=" + b.getNorth().toFixed(6) + "&bottom=" + b.getSouth().toFixed(6) + "&left=" + b.getWest().toFixed(6) + "&right=" + b.getEast().toFixed(6) + "&env=" + wazeEnv(c.lat, c.lng) + "&types=alerts,traffic,users";
+          const failed = () => {
+            done();
+            if (isCurrent()) markStale(group);
+          };
           getWazeToken().then((token) => {
-            if (!token || !isCurrent()) {
-              done();
-              return;
-            }
+            if (!isCurrent()) return done();
+            if (!token) return failed();
             gmJsonGet(url, {
               headers: {
                 Referer: "https://www.waze.com/live-map",
                 "X-Recaptcha-Token": token
               }
             }, (err, data) => {
+              if (err) return failed();
               done();
-              if (err || !data || !isCurrent()) return;
-              render2(group, data);
+              if (isCurrent()) render2(group, data);
             });
-          });
+          }, failed);
         }
       });
       return new WazeLayer();

@@ -90,7 +90,7 @@ Overlays toggle on top of whichever base layer is active. They're grouped by wha
 |---|---|
 | **Live Flights** | Checks OpenSky Network every 10 seconds, waiting for slow replies. A failed update fades the aircraft until the next successful check. Positions disappear after a minute without an update. |
 | **Marine Vessels** | Checks MarineTraffic every 20 seconds, waiting for slow replies. Faded ships show the last position received when an update failed. Hover for the time of the last successful update. |
-| **Waze Traffic** | Waze live-map reports — police, crashes, hazards, closures — plus jams coloured by severity and active wazers, refreshed every 30s |
+| **Waze Traffic** | Police, crashes, hazards, closures, traffic jams and drivers. Checks every 30 seconds. Faded markers and grey traffic lines mean the last update failed or is overdue. |
 | **INTVL Global Map** | The INTVL run-territory game's public global map. Hover (or long-press on a phone) a territory to see **who holds it**, their level and city, its size, the run that claimed it (distance, time, pace) and when. Everyone else's territory dims while you hover, so that runner's holdings stand out, with a count and total for the part of the map on screen. Runners who chose to be anonymous show as "Anonymous runner". A **leaderboard panel** (top right) ranks the runners holding the most territory on screen; click a runner to **pin** their territory lit (it stays pinned between visits), click again to unpin |
 | **Geocaches** | Geocaches from geocaching.com via the public tile API (no login required); shows Groundspeak's real per-type icons (traditional/mystery/earthcache/…), clickable through to each cache's page; click also fetches difficulty/terrain/owner/favourites |
 
@@ -386,6 +386,10 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.42.14
+
+- **Waze Traffic** fades old reports, drivers and traffic lines when an update fails or a minute passes without fresh data. Hover over a marker to see when the map last updated. After 90 seconds without an update, the old traffic disappears.
 
 ### Release notes — 7.42.13
 
