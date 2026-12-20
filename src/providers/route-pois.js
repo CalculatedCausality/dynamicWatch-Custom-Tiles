@@ -287,21 +287,46 @@ export function looksGenerated(name, poi, { metric = true, maxLength = 16 } = {}
 	return text === fitName(poi, max, metric).trim();
 }
 
+// Climb names carry figures that change with the route and the units, so the
+// script's own climb waypoints are recognised by the shape of their name.
+const CLIMB_NAMES = {
+	climb: /^(Climb \d+(m|ft)( [\d.]+(k|mi))?|\+\d+(m|ft))$/,
+	climb_top: /^Top( \d+(m|ft)( climb)?)?$/,
+};
+
+function nameSuits(name, poi, opts) {
+	if (looksGenerated(name, poi, opts)) return true;
+	const shape = poi.climb && CLIMB_NAMES[poi.type];
+	return !!shape && shape.test(String(name || "").trim().replace(DISTANCE_PREFIX, "$2"));
+}
+
+// The POI a waypoint stands for: the nearest within 15 m. Course features can
+// share one spot (a climb starting where a track does), so for the script's
+// own waypoints a POI that suits the name comes first.
+function poiForWaypoint(wp, pois, opts) {
+	let best = null, nearest = 15, suited = false;
+	for (const poi of pois || []) {
+		const d = haversine([wp.lng, wp.lat], [poi.lng, poi.lat]);
+		if (d >= 15) continue;
+		const suits = !!wp.mine && nameSuits(wp.name, poi, opts);
+		if (suits === suited ? d < nearest : suits) { best = poi; nearest = d; suited = suits; }
+	}
+	return best;
+}
+
 // What "Build Up Ahead" should do. `pois` are the ones shown; `waypoints` are
 // the planner's, as { id, lat, lng, name, mine } where `mine` means the script
 // added it. Waypoints that aren't the script's are never removed, and the
 // stretch around each is left alone. The script's own are rebuilt from
-// scratch: kept where still wanted, removed where not.
-export function planUpAhead(pois, waypoints) {
+// scratch: kept where still wanted, removed where not. `all` includes hidden
+// POIs, so a hidden climb's waypoint isn't taken for the track beside it.
+export function planUpAhead(pois, waypoints, { all = pois, ...opts } = {}) {
 	const on = new Map();
 	const placed = new Set();
+	const shown = new Set(pois || []);
 	for (const wp of waypoints || []) {
-		let best = null, nearest = 15;
-		for (const poi of pois || []) {
-			const d = haversine([wp.lng, wp.lat], [poi.lng, poi.lat]);
-			if (d < nearest) { best = poi; nearest = d; }
-		}
-		if (!best) continue;
+		const best = poiForWaypoint(wp, wp.mine ? all : pois, opts);
+		if (!best || !shown.has(best)) continue;
 		const current = on.get(best.id);
 		// Someone else's waypoint on a POI takes precedence over the script's.
 		if (!current || (current.mine && !wp.mine)) on.set(best.id, wp);
@@ -690,6 +715,14 @@ function saveAddedLedger(all) {
 	try { GM_setValue(CFG.ROUTE_POI_ADDED_KEY, JSON.stringify(trimmed)); } catch (_) {}
 }
 
+// Whether two sets of route paths are the same to about a metre. The planner's
+// Undo rounds the points it restores, which is no reason to refuse a click.
+function sameRoute(a, b) {
+	const close = (p, q) => Math.abs(p[0] - q[0]) <= 1.1e-5 && Math.abs(p[1] - q[1]) <= 1.1e-5;
+	return !!a && !!b && a.length === b.length && a.every((path, i) =>
+		path.length === b[i].length && path.every((point, j) => close(point, b[i][j])));
+}
+
 const LIST_LIMIT = 300;
 const CONFIRM_ADD_ALL_OVER = 20;
 // While POIs are shown, poll the route this often; an edit must hold for two
@@ -717,6 +750,7 @@ export class RoutePoiController {
 		this._gapLayer = null;
 		this._watchTimer = null;
 		this._searchedSig = null;
+		this._searchedPaths = null;
 		this._pendingSig = null;
 		this._scrollReset = false;
 		this._hasElevation = false;
@@ -726,6 +760,8 @@ export class RoutePoiController {
 		this._metricShown = null;
 		this._onTerrain = () => this._checkTerrain();
 		this._ledger = null;
+		// Names this session's renames replaced or wrote: { key, lat, lng, name }.
+		this._renames = [];
 		// Undo, deleting a waypoint or reloading the plan swaps planner markers;
 		// re-derive which POIs are waypoints after any marker change.
 		this._onMapLayers = () => {
@@ -764,6 +800,7 @@ export class RoutePoiController {
 		this._terrainKey = terrain ? terrain.survey : null;
 		this._terrainLabel = terrain?.label || null;
 		this._searchedSig = routeSignature(paths);
+		this._searchedPaths = paths;
 		this._pendingSig = null;
 		this._startWatching();
 		this._handle = findRoutePois(paths, this._prefs.radius, {
@@ -859,7 +896,17 @@ export class RoutePoiController {
 		clearInterval(this._watchTimer);
 		this._watchTimer = null;
 		this._map.off("dw:lidar-elevation", this._onTerrain);
-		this._searchedSig = this._pendingSig = null;
+		this._searchedSig = this._pendingSig = this._searchedPaths = null;
+	}
+
+	// Whether the POIs shown belong to the route as it is now. Every click that
+	// changes waypoints asks first: the route watcher waits for an edit to
+	// settle, and until then the list is the old route's.
+	_routeIsCurrent() {
+		if (this._state !== "active") return false;
+		if (sameRoute(this._currentPaths(), this._searchedPaths)) return true;
+		this.search(true);
+		return false;
 	}
 
 	_checkTerrain() {
@@ -1006,6 +1053,7 @@ export class RoutePoiController {
 	_setState(state) {
 		this._state = state;
 		this._syncButton();
+		this._refreshPopups();
 	}
 
 	_syncButton() {
@@ -1116,7 +1164,8 @@ export class RoutePoiController {
 			esc`<div>At ${this._passesText(poi)}${onRoute ? "" : ` · ${formatOffset(poi.offset, metric)} off route`}</div>` +
 			`<div class="dw-poi-pop-actions">` +
 			esc`<button type="button" class="dw-poi-add-btn" data-poi-id="${poi.id}"` +
-			(added ? " disabled>Waypoint added" : ">Add as waypoint") + `</button>` +
+			(added ? " disabled>Waypoint added" : this._state === "loading"
+				? ` aria-disabled="true">Updating POIs…` : ">Add as waypoint") + `</button>` +
 			esc`<a href="${maps}" target="_blank" rel="noreferrer">Google Maps ↗</a>` +
 			`</div></div>`;
 	}
@@ -1134,6 +1183,7 @@ export class RoutePoiController {
 			const btn = ev.target && ev.target.closest ? ev.target.closest(".dw-poi-add-btn") : null;
 			if (!btn) return;
 			L.DomEvent.stop(ev);
+			if (!this._routeIsCurrent()) return;
 			const target = this._poiById(btn.dataset.poiId) || poi;
 			if (this._addWaypoint(target) || this._added.has(target.id)) {
 				btn.disabled = true;
@@ -1187,6 +1237,7 @@ export class RoutePoiController {
 				all[key] = list;
 				delete all.new;
 				saveAddedLedger(all);
+				for (const r of this._renames) if (r.key === "new") r.key = key;
 			}
 		}
 		this._ledger = { key, list: list.filter((e) => Array.isArray(e) && e.length === 3) };
@@ -1212,23 +1263,25 @@ export class RoutePoiController {
 		this._saveMine();
 	}
 
+	_rememberName(lat, lng, name) {
+		if (!this._wroteName({ lat, lng, name })) this._renames.push({ key: this._routeKey(), lat, lng, name });
+	}
+
+	// Whether a rename this session replaced or wrote exactly this name here.
+	_wroteName(rec) {
+		const key = this._routeKey();
+		return this._renames.some((r) => r.key === key && r.name === rec.name &&
+			haversine([r.lng, r.lat], [rec.lng, rec.lat]) < 3);
+	}
+
 	_forgetMine(lat, lng) {
+		const key = this._routeKey();
+		this._renames = this._renames.filter((r) => r.key !== key || haversine([r.lng, r.lat], [lng, lat]) >= 3);
 		const list = this._mine();
 		const kept = list.filter((e) => haversine([e[1], e[0]], [lng, lat]) >= 3);
 		if (kept.length === list.length) return;
 		this._ledger.list = kept;
 		this._saveMine();
-	}
-
-	// The planner's waypoints as plain records; `mine` when the script added
-	// it and it hasn't been renamed or moved since.
-	_nearestPoiTo(rec, limit = 15) {
-		let poi = null, nearest = limit;
-		for (const p of this._pois) {
-			const d = haversine([rec.lng, rec.lat], [p.lng, p.lat]);
-			if (d < nearest) { poi = p; nearest = d; }
-		}
-		return poi;
 	}
 
 	_waypointList() {
@@ -1242,17 +1295,19 @@ export class RoutePoiController {
 		return out;
 	}
 
+	// The planner's waypoints as plain records; `mine` when the script added
+	// it and it hasn't been renamed or moved since.
 	_waypointRecords() {
-		const mine = this._mine(), opts = this._nameOptions();
+		const mine = this._mine(), here = this._waypointList();
 		let dirty = false;
-		const records = this._waypointList().map((rec) => {
+		const records = here.map((rec) => {
 			let entry = mine.find((e) => this._sameWaypoint(e, rec));
-			if (!entry) {
-				// Planner Undo can restore an older generated name; the waypoint is
-				// still ours, and its name can be offered for updating again.
-				const poi = this._nearestPoiTo(rec);
-				if (poi) entry = mine.find((e) => haversine([e[1], e[0]], [rec.lng, rec.lat]) < 3 &&
-					looksGenerated(e[2], poi, opts) && looksGenerated(rec.name, poi, opts));
+			if (!entry && this._wroteName(rec)) {
+				// Planner Undo of "Update names" restores the name it replaced; the
+				// waypoint is still ours. A name the script didn't write there is
+				// yours, however much it looks like one of the script's.
+				entry = mine.find((e) => haversine([e[1], e[0]], [rec.lng, rec.lat]) < 3 &&
+					!here.some((other) => this._sameWaypoint(e, other)));
 				if (entry) { entry[2] = rec.name; dirty = true; }
 			}
 			return { ...rec, mine: !!entry };
@@ -1275,8 +1330,8 @@ export class RoutePoiController {
 		const opts = this._nameOptions();
 		const stale = [];
 		for (const rec of this._waypointRecords()) {
-			const poi = this._nearestPoiTo(rec);
-			if (!poi || !rec.mine) continue;
+			const poi = rec.mine ? poiForWaypoint(rec, this._pois, opts) : null;
+			if (!poi) continue;
 			const name = waypointLabel(poi, { mode: this._prefs.nameMode, ...opts });
 			if (name !== rec.name) stale.push({ rec, poi, name });
 		}
@@ -1294,7 +1349,11 @@ export class RoutePoiController {
 			console.warn("[CustomTiles] Route POIs: rename failed", e);
 			return false;
 		}
-		if (rec.mine) this._recordMine(rec.lat, rec.lng, name);
+		if (rec.mine) {
+			this._rememberName(rec.lat, rec.lng, rec.name);
+			this._rememberName(rec.lat, rec.lng, name);
+			this._recordMine(rec.lat, rec.lng, name);
+		}
 		return true;
 	}
 
@@ -1386,6 +1445,7 @@ export class RoutePoiController {
 			return false;
 		}
 		const name = String(wp.name || "").trim() || poi.name || poiTypeLabel(poi);
+		const spot = wp.marker.getLatLng();
 		try { plan.removeWaypoint(wp.markerId); } catch (e) {
 			console.warn("[CustomTiles] Route POIs: removeWaypoint failed", e);
 		}
@@ -1393,7 +1453,8 @@ export class RoutePoiController {
 			this._note("dynamic.watch didn't remove the waypoint.", true);
 			return false;
 		}
-		this._forgetMine(poi.lat, poi.lng);
+		// The waypoint may stand on a neighbouring POI up to 15 m away.
+		this._forgetMine(spot.lat, spot.lng);
 		this._syncAdded();
 		this._note(`Removed “${name}” — Undo brings it back.`);
 		return true;
@@ -1427,9 +1488,12 @@ export class RoutePoiController {
 			const el = popup && (typeof popup.getElement === "function" ? popup.getElement() : popup._container);
 			const btn = el && typeof el.querySelector === "function" ? el.querySelector(".dw-poi-add-btn") : null;
 			if (!btn) continue;
-			const added = this._added.has(id);
+			const added = this._added.has(id), loading = this._state === "loading";
 			btn.disabled = added;
-			btn.textContent = added ? "Waypoint added" : "Add as waypoint";
+			// aria-disabled, so a focused button keeps keyboard focus meanwhile.
+			if (loading && !added) btn.setAttribute?.("aria-disabled", "true");
+			else btn.removeAttribute?.("aria-disabled");
+			btn.textContent = added ? "Waypoint added" : loading ? "Updating POIs…" : "Add as waypoint";
 		}
 	}
 
@@ -1451,7 +1515,8 @@ export class RoutePoiController {
 			return;
 		}
 		this._refreshAdded();
-		const build = planUpAhead(this._visiblePois(), this._waypointRecords());
+		const build = planUpAhead(this._visiblePois(), this._waypointRecords(),
+			{ all: this._pois, ...this._nameOptions() });
 		// Only waypoints this page can identify and remove.
 		const remove = this._canRemoveWaypoints()
 			? build.remove.filter((rec) => rec.id != null && plan.waypoints.some((w) => w && w.markerId === rec.id)) : [];
@@ -1654,8 +1719,8 @@ export class RoutePoiController {
 			const action = act.dataset.poiAct;
 			if (action === "close") this.clear();
 			else if (action === "refresh") this.search();
-			else if (action === "build") this._buildUpAhead();
-			else if (action === "update-names") this._updateNames();
+			else if (action === "build") { if (this._routeIsCurrent()) this._buildUpAhead(); }
+			else if (action === "update-names") { if (this._routeIsCurrent()) this._updateNames(); }
 			else if (action === "collapse") {
 				const collapsed = this._panel.classList.toggle("dw-poi-panel--collapsed");
 				this._renderPanel();
@@ -1682,14 +1747,14 @@ export class RoutePoiController {
 		}
 		const remove = target.closest("[data-poi-remove]");
 		if (remove) {
-			if (this._state === "loading") return;
+			if (!this._routeIsCurrent()) return;
 			const poi = this._poiById(remove.dataset.poiRemove);
 			if (poi) this._removeWaypoint(poi);
 			return;
 		}
 		const add = target.closest("[data-poi-add]");
 		if (add) {
-			if (this._state === "loading") return;
+			if (!this._routeIsCurrent()) return;
 			const poi = this._poiById(add.dataset.poiAdd);
 			if (poi) this._addWaypoint(poi);
 			return;

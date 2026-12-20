@@ -401,6 +401,99 @@ test("names follow the route, and a rebuilt Up Ahead is one Undo step", () => {
 	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
 });
 
+// Run `fn(ctl, plan, store)` with a fake planner and an in-memory GM store.
+function withPlanner(routeId, fn) {
+	const store = {};
+	globalThis.GM_getValue = (key, fallback) => (key in store ? store[key] : fallback);
+	globalThis.GM_setValue = (key, value) => { store[key] = value; };
+	const plan = fakePlanner(routeId);
+	globalThis.window = { leafletPlan: plan, confirm: () => true };
+	try {
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		ctl._prefs.hidden = [];
+		fn(ctl, plan, store);
+	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
+}
+
+test("a name you typed is yours even when it looks like one of the script's", () => {
+	for (const typed of ["Tap", "5.0k Tap"]) withPlanner("typed", (ctl, plan, store) => {
+		ctl._prefs.nameMode = "km";
+		const tap = { ...item("tap", "water", "drinking_water", 4200), name: "Tap" };
+		ctl._pois = [tap, item("wc", "toilets", "toilets", 9000)];
+		assert.equal(ctl._addWaypoint(tap), true);
+		const ledger = store.dw_route_poi_added;
+		plan.waypoints[0].name = typed;
+		assert.equal(ctl._waypointRecords()[0].mine, false, typed);
+		assert.equal(store.dw_route_poi_added, ledger, "the ledger doesn't adopt it");
+		assert.deepEqual(ctl._staleNames(), [], "no offer to rename it");
+		ctl._prefs.hidden = ["water"];
+		ctl._buildUpAhead();
+		assert.deepEqual(plan.waypoints.map((w) => w.name), [typed, "9.0k Toilets"], "not removed with its kind hidden");
+	});
+});
+
+test("after Update names, only the exact names it replaced or wrote stay the script's", () => {
+	withPlanner("undo-names", (first, plan) => {
+		const tap = { ...item("tap", "water", "drinking_water", 4200), name: "Tap" };
+		first._pois = [tap];
+		first._addWaypoint(tap);
+		// A later visit renames a waypoint known only from the saved ledger.
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		ctl._prefs.nameMode = "km";
+		ctl._pois = [tap];
+		ctl._updateNames();
+		const mineAs = (name) => { plan.waypoints[0].name = name; return ctl._waypointRecords()[0].mine; };
+		assert.equal(mineAs("4.2k Tap"), true);
+		assert.equal(mineAs("9.9k Tap"), false, "typed, never written");
+		assert.equal(mineAs("Tap"), true, "Undo");
+		assert.equal(mineAs("4.2k Tap"), true, "renamed again");
+		// Your own second waypoint there isn't adopted while the script's remains.
+		plan.addWaypoint([tap.lat, tap.lng], "Tap");
+		assert.deepEqual(ctl._waypointRecords().map((r) => r.mine), [true, false]);
+	});
+});
+
+test("removing through a neighbouring POI forgets the waypoint that went", () => {
+	withPlanner("neighbour", (ctl, plan) => {
+		const wc = item("wc", "toilets", "toilets", 1000), park = item("park", "parking", "parking", 1010);
+		ctl._pois = [wc, park];
+		ctl._addWaypoint(wc);
+		assert.equal(ctl._removeWaypoint(park), true);
+		plan.addWaypoint([wc.lat, wc.lng], "Toilets");
+		assert.equal(ctl._waypointRecords()[0].mine, false, "a new one there is yours");
+	});
+});
+
+test("a climb and a track starting at one spot keep their own waypoint names", () => {
+	withPlanner("shared-spot", (ctl, plan) => {
+		const climb = (gain, length) => ({ gain, length });
+		const track = { ...item("track", "track", "track_section", 1000), name: "Turpentine Track" };
+		const hill = { ...item("climb", "climb", "climb", 1000), name: "Climb 171m 3.7k", climb: climb(171, 3700) };
+		ctl._pois = [track, hill];
+		ctl._buildUpAhead();
+		const names = () => plan.waypoints.map((w) => w.name);
+		assert.deepEqual(names(), ["Climb 171m 3.7k"]);
+		assert.deepEqual(ctl._staleNames(), [], "no offer to call the climb after the track");
+		ctl._buildUpAhead();
+		assert.equal(ctl._status.text, "Up Ahead already matches what's shown.");
+
+		// New figures, then other units: still the climb's.
+		ctl._pois = [track, { ...hill, climb: climb(169, 3600) }];
+		assert.deepEqual(ctl._staleNames().map((s) => s.name), ["Climb 169m 3.6k"]);
+		plan.unitsMetric = false;
+		assert.deepEqual(ctl._staleNames().map((s) => s.poi.id), ["climb"]);
+		plan.unitsMetric = true;
+
+		// Hiding climbs swaps the climb's waypoint for the track's.
+		ctl._prefs.hidden = ["climb"];
+		ctl._buildUpAhead();
+		assert.deepEqual(names(), ["Turpentine Track"]);
+		assert.deepEqual(ctl._staleNames(), []);
+	});
+});
+
 test("planner Undo of a renamed waypoint keeps script ownership and the refresh prompt", () => {
 	const store = {};
 	globalThis.GM_getValue = (key, fallback) => (key in store ? store[key] : fallback);

@@ -620,6 +620,103 @@ test("open POI popup buttons follow waypoint add and remove state", () => {
 	}
 });
 
+// A controller on a searched route with one added and one free POI, plus every
+// click that changes waypoints.
+function clickHarness(fn) {
+	const oldL = Object.getOwnPropertyDescriptor(globalThis, "L");
+	const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+	let popupClick = null;
+	Object.defineProperty(globalThis, "L", { configurable: true, value: {
+		divIcon: (opts) => opts,
+		DomEvent: { on: (_el, _type, handler) => { popupClick = handler; }, stop() {} },
+	} });
+	const calls = [];
+	const marker = (lat) => ({ getLatLng: () => ({ lat, lng: 0 }) });
+	const plan = {
+		waypoints: [{ markerId: "a", name: "Old", marker: marker(north(1)[1]) }], unitsMetric: true,
+		addWaypoint(latLng, name) {
+			calls.push("add");
+			const wp = { markerId: "n", name, marker: marker(latLng[0]) };
+			this.waypoints.push(wp);
+			return wp;
+		},
+		removeWaypoint(id) { calls.push("remove"); this.waypoints = this.waypoints.filter((w) => w.markerId !== id); },
+		setUndoPoint() { calls.push("undo point"); },
+	};
+	Object.defineProperty(globalThis, "window", { configurable: true, value: { leafletPlan: plan, confirm: () => true } });
+	try {
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		const poi = (id, km) => ({ id, category: "water", type: "drinking_water", name: "Tap",
+			lat: north(km)[1], lng: 0, passes: [{ along: km * 1000, offset: 0 }], along: km * 1000, offset: 0 });
+		ctl._pois = [poi("one", 1), poi("two", 2)];
+		ctl._ledger = { key: "new", list: [[north(1)[1], 0, "Old"]] };
+		const route = { paths: [[north(0), north(3)]] };
+		ctl._currentPaths = () => route.paths.map((path) => path.map((p) => [...p]));
+		ctl._searchedPaths = ctl._currentPaths();
+		ctl._state = "active";
+		const searches = [];
+		ctl.search = (auto) => searches.push(auto);
+		ctl._onPopupOpen(ctl._pois[1], { popup: { getElement: () => ({}) } });
+		const panel = (selector, dataset) => () => ctl._onPanelClick({
+			target: { closest: (s) => (s === selector ? { dataset } : null) } });
+		const popupBtn = { dataset: { poiId: "two" }, disabled: false, textContent: "Add as waypoint" };
+		const clicks = {
+			add: panel("[data-poi-add]", { poiAdd: "two" }),
+			remove: panel("[data-poi-remove]", { poiRemove: "one" }),
+			build: panel("[data-poi-act]", { poiAct: "build" }),
+			names: panel("[data-poi-act]", { poiAct: "update-names" }),
+			popup: () => popupClick({ target: { closest: () => popupBtn } }),
+		};
+		fn({ ctl, plan, route, searches, calls, clicks, popupBtn });
+	} finally {
+		if (oldL) Object.defineProperty(globalThis, "L", oldL); else delete globalThis.L;
+		if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow); else delete globalThis.window;
+	}
+}
+
+const CLICKS = ["add", "remove", "build", "names", "popup"];
+
+test("no click changes waypoints for a route that has changed or is loading", () => {
+	for (const name of CLICKS) clickHarness(({ ctl, plan, route, searches, calls, clicks, popupBtn }) => {
+		route.paths = [[north(0), north(3.01)]];
+		clicks[name]();
+		assert.deepEqual(calls, [], `${name}: planner untouched`);
+		assert.deepEqual(plan.waypoints.map((w) => w.name), ["Old"], name);
+		assert.deepEqual(searches, [true], `${name}: refreshes the list instead`);
+		assert.equal(popupBtn.textContent, "Add as waypoint");
+		ctl._state = "loading";
+		clicks[name]();
+		assert.deepEqual(calls, [], `${name}: nothing while loading`);
+		assert.deepEqual(searches, [true], `${name}: the running search isn't restarted`);
+	});
+});
+
+test("waypoint clicks work on an unchanged route, including points rounded by Undo", () => {
+	const after = { add: ["Old", "Tap"], remove: [], build: ["Tap", "Tap"], names: ["Tap"], popup: ["Old", "Tap"] };
+	for (const name of CLICKS) clickHarness(({ plan, route, searches, clicks }) => {
+		route.paths = route.paths.map((path) => path.map((p) => p.map((v) => Number(v.toFixed(5)))));
+		clicks[name]();
+		assert.deepEqual(plan.waypoints.map((w) => w.name), after[name], name);
+		assert.deepEqual(searches, [], name);
+	});
+});
+
+test("an open popup shows that POIs are updating without dropping focus", () => {
+	clickHarness(({ ctl }) => {
+		const attrs = {};
+		const btn = { disabled: false, textContent: "Add as waypoint",
+			setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; } };
+		ctl._markers = new Map([["two", { isPopupOpen: () => true,
+			getPopup: () => ({ getElement: () => ({ querySelector: () => btn }) }) }]]);
+		ctl._setState("loading");
+		assert.deepEqual([btn.disabled, btn.textContent, attrs["aria-disabled"]], [false, "Updating POIs…", "true"]);
+		assert.match(ctl._popupHtml(ctl._pois[1]), /aria-disabled="true">Updating POIs…/, "and when opened meanwhile");
+		ctl._setState("active");
+		assert.deepEqual([btn.disabled, btn.textContent, "aria-disabled" in attrs], [false, "Add as waypoint", false]);
+	});
+});
+
 test("loading search disables waypoint mutations and keeps control focus", () => {
 	const focusCalls = [];
 	const make = (dataset, attrs = {}, disabled = false) => ({
