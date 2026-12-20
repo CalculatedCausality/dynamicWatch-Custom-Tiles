@@ -1103,10 +1103,13 @@ export class Mode3DController {
 			if (!events || !events.length) return;
 			if (this._reloadHooks.has(lyr)) return;
 			this._reloadHooks.add(lyr);
-			const handler = () => {
+			const handler = (event) => {
 				if (!this._mbMap) return;
 				// Terrain and tint have independent, versioned tile keys.
 				if (lyr._dwMbTerrain) return this._syncOverlays(map, this._mbMap);
+				// Imagery dates and bands already change the source URL.
+				if (["dw:tileschange", "histchange", "capturechange"].includes(event.type))
+					return this._fullResync(map, this._mbMap);
 				// The layer's tiles changed, possibly behind the same
 				// URL: rebuild its source instead of keeping it.
 				this._fullResync(map, this._mbMap, true);
@@ -1157,7 +1160,8 @@ export class Mode3DController {
 		if (typeof lyr._dwMb3DGetUrl === "function") {
 			const url = lyr._dwMb3DGetUrl();
 			if (url) return { ...base, url };
-			this._hadPendingGetter = true;
+			// Historical imagery signals completion itself, including no coverage.
+			if (!lyr.getCaptureState) this._hadPendingGetter = true;
 			return null;
 		}
 		// Static Mapbox-native URL template (`{z}/{x}/{y}` or
@@ -1221,12 +1225,12 @@ export class Mode3DController {
 	_dwWarmTile(key, z, x, y, cacheKey) {
 		if (_dwTileInflight.has(cacheKey) || _dwTileBlobs.has(cacheKey)) return;
 		const fetcher = _dwMbLayers.get(key);
-		if (!fetcher) { _dwTileFailed.set(cacheKey, Date.now()); return; }
+		if (!fetcher) return;
 		_dwTileInflight.add(cacheKey);
 		Promise.resolve()
 			.then(() => fetcher(z, x, y))
 			.then((ab) => {
-				_dwTileInflight.delete(cacheKey);
+				if (!_dwTileInflight.delete(cacheKey)) return; // retired layer
 				if (!ab) { _dwTileFailed.set(cacheKey, Date.now()); return; }
 				_dwTileFailed.delete(cacheKey);
 				cacheTileBlob(cacheKey, ab);
@@ -1234,7 +1238,7 @@ export class Mode3DController {
 				this._scheduleTileReload();
 			})
 			.catch(() => {
-				_dwTileInflight.delete(cacheKey);
+				if (!_dwTileInflight.delete(cacheKey)) return;
 				_dwTileFailed.set(cacheKey, Date.now());
 				// A completed fetch (even a failure) may be the last one
 				// blocking a deferred reload — re-evaluate.

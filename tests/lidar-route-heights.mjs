@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sampleProfileHeights, sampleRouteHeights } from "../src/lidar/route-heights.js";
+import { sampleClimbProfile, sampleProfileHeights, sampleRouteHeights } from "../src/lidar/route-heights.js";
 
 const X = 121195, Y = 75600;
 function point(x, y) {
@@ -85,6 +85,44 @@ test("outside bounds needs no tiles; oversized routes fail before loading", asyn
 });
 
 const route = [[0, 256, 512, 768].map(x => point(x, 0))];
+
+test("climbs keep measured heights and distinguish coverage gaps from failed downloads", async () => {
+	const samples = route[0].map(([lng, lat]) => ({ lng, lat }));
+	samples.push({ lng: 137.7, lat: -26 });
+	const source = { async load({ x }, survey) {
+		assert.equal(survey, "locked");
+		if (x === X + 1) throw new Error("503");
+		return terrain(x === X + 2 ? NaN : x - X);
+	} };
+	const updates = [];
+	const profile = await sampleClimbProfile(samples, source, "locked", undefined,
+		(...args) => updates.push(args));
+	assert.deepEqual([...profile.values], [0, NaN, NaN, 3, NaN]);
+	assert.equal(profile.failed, 1);
+	assert.equal(profile.total, 4);
+	assert.equal(profile.uncovered, 2);
+	assert.deepEqual(updates, [[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]]);
+	await assert.rejects(sampleProfileHeights(samples, source, "locked"), /503/,
+		"coverage must still distinguish a failed download from a gap");
+});
+
+test("climbs stop on cancellation or sustained failure rather than requesting the whole route", async () => {
+	const samples = Array.from({ length: 30 }, (_, i) => {
+		const [lng, lat] = point(256 * i, 0);
+		return { lng, lat };
+	});
+	let calls = 0;
+	await assert.rejects(sampleClimbProfile(samples, { async load() {
+		calls++;
+		throw new Error("offline");
+	} }), /offline/);
+	assert.ok(calls < 10);
+	const ctrl = new AbortController();
+	await assert.rejects(sampleClimbProfile(samples, { async load() {
+		ctrl.abort();
+		throw new Error("transport stopped");
+	} }, "locked", ctrl.signal), { name: "AbortError" });
+});
 
 test("a download failure stops the other worker from refilling the queue", async () => {
 	const requests = [];

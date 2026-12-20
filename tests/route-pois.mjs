@@ -222,6 +222,13 @@ test("route profile uses the active LiDAR survey and falls back when switched of
 	assert.ok(Math.abs(result.elevations[0] - 100) < 1.2);
 	assert.ok(result.elevations.at(-1) > 160);
 	assert.ok(result.pois.some((p) => p.type === "climb"), "climb from surveyed heights");
+	const damaged = await search({ survey: "Forest_2022", source: { async load(coords, ...args) {
+		if (coords.y === Y) throw new Error("503");
+		return source.load(coords, ...args);
+	} } });
+	assert.equal(damaged.result.elevationMissing, 1);
+	assert.ok(damaged.result.elevations.some(Number.isNaN));
+	assert.ok(damaged.result.pois.some(p => p.type === "climb"), "a failed tile doesn't erase a measured climb elsewhere");
 	const loads = queried.length;
 	const previous = globalThis.GM_xmlhttpRequest;
 	let awsUrl = "";
@@ -245,6 +252,48 @@ test("route profile uses the active LiDAR survey and falls back when switched of
 	running.cancel();
 	await new Promise((resolve) => setTimeout(resolve, 10));
 	assert.ok(aborted, "cancelling the search aborts its LiDAR height loads");
+});
+
+test("climb search shows height progress, warns about survey gaps and gives a specific length limit", async t => {
+	globalThis.GM_getValue = (key, fallback) => key === "dw_cache_openfreemap_tiles_v1"
+		? JSON.stringify({ e: 0, v: "https://tiles.openfreemap.org/gaps/{z}/{x}/{y}.pbf" }) : fallback;
+	globalThis.GM_xmlhttpRequest = req => {
+		queueMicrotask(() => req.onload({ status: 200, response: new ArrayBuffer(0), responseText: '{"features":[]}' }));
+		return { abort() {} };
+	};
+	t.after(() => { delete globalThis.GM_getValue; delete globalThis.GM_xmlhttpRequest; });
+	const run = async (end, missing) => {
+		const updates = [];
+		let calls = 0;
+		const source = { async load() {
+			const value = ++calls <= missing ? NaN : 10;
+			await new Promise(resolve => setImmediate(resolve));
+			return { width: 288, heights: new Float32Array(288 * 288).fill(value) };
+		} };
+		const ctl = new RoutePoiController({ off() {}, on() {}, fire() {} }, () => ({ source, survey: "locked" }));
+		const finished = Promise.withResolvers();
+		ctl._currentPaths = () => [[[153, -26.7], [153, end]]];
+		ctl._panel = { classList: { contains: () => false } };
+		ctl._ensurePanel = ctl._renderMarkers = ctl._startWatching = () => {};
+		ctl._renderPanel = () => {
+			updates.push(ctl._status.text);
+			if (ctl._state === "active") finished.resolve();
+		};
+		ctl.search();
+		await finished.promise;
+		assert.ok(ctl._status.error);
+		return { text: ctl._status.text, credited: ctl._hasElevation, updates, calls };
+	};
+	const empty = await run(-26.68, Infinity);
+	assert.match(empty.text, /no heights on the route/);
+	assert.equal(empty.credited, false);
+	assert.ok(empty.updates.some(text => /Reading LiDAR heights… 0\/\d+ tiles/.test(text)));
+	const partial = await run(-26.68, 1);
+	assert.match(partial.text, /survey has gaps/);
+	assert.equal(partial.credited, true);
+	const long = await run(-24, 0);
+	assert.match(long.text, /too long for LiDAR climbs/);
+	assert.equal(long.calls, 0);
 });
 
 test("switching the LiDAR source refreshes active route results", () => {
@@ -657,7 +706,7 @@ function clickHarness(fn) {
 		ctl._state = "active";
 		const searches = [];
 		ctl.search = (auto) => searches.push(auto);
-		ctl._onPopupOpen(ctl._pois[1], { popup: { getElement: () => ({}) } });
+		ctl._onPopupOpen({ popup: { getElement: () => ({}) } });
 		const panel = (selector, dataset) => () => ctl._onPanelClick({
 			target: { closest: (s) => (s === selector ? { dataset } : null) } });
 		const popupBtn = { dataset: { poiId: "two" }, disabled: false, textContent: "Add as waypoint" };
@@ -714,6 +763,14 @@ test("an open popup shows that POIs are updating without dropping focus", () => 
 		assert.match(ctl._popupHtml(ctl._pois[1]), /aria-disabled="true">Updating POIs…/, "and when opened meanwhile");
 		ctl._setState("active");
 		assert.deepEqual([btn.disabled, btn.textContent, "aria-disabled" in attrs], [false, "Add as waypoint", false]);
+	});
+});
+
+test("a detached popup cannot add a POI missing from the refreshed results", () => {
+	clickHarness(({ ctl, clicks, calls }) => {
+		ctl._pois = [];
+		clicks.popup();
+		assert.deepEqual(calls, []);
 	});
 });
 

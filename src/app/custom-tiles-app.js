@@ -300,6 +300,9 @@ export class CustomTilesApp {
 			addBase(CFG.LAYER_QLD, new QldGlobeLayerProvider(this.qldToken));
 			const qldLyr = addBase(CFG.LAYER_HIST,
 				new QldHistoricalLayerProvider(this.qldPhotosToken));
+			this.qldPhotosToken.onRefresh = () => {
+				if (qldLyr._map) qldLyr.fire("capturechange");
+			};
 			this.histCompass = this._makeHistoryBar({
 				layer: qldLyr, event: "capturechange",
 				getCount: () => qldLyr.getCaptureCount(),
@@ -1328,7 +1331,7 @@ export class CustomTilesApp {
 			".dw-poi-pop-sub { color: #6b7280; }",
 			".dw-poi-pop-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }",
 			".dw-poi-add-btn { padding: 2px 8px; border: 1px solid #1565c0; border-radius: 4px; background: #1e88e5; color: #fff; cursor: pointer; font-size: 11px; }",
-			".dw-poi-add-btn:disabled { background: #e3f2fd; color: #1565c0; cursor: default; }",
+			".dw-poi-add-btn:disabled, .dw-poi-add-btn[aria-disabled=true] { background: #e3f2fd; color: #1565c0; cursor: default; }",
 			".dw-poi-panel { position: absolute; left: 12px; top: 90px; z-index: 1150; width: min(300px, calc(100% - 24px)); max-height: min(calc(100% - 98px - var(--dw-toolbar-space, 50px)), 760px); display: flex; flex-direction: column; background: rgba(255,255,255,.97); border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.35); font: 12px/1.4 sans-serif; color: #222; }",
 			".dw-poi-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 4px 4px 10px; border-bottom: 1px solid #e5e5e5; }",
 			".dw-poi-hd > b { min-width: 0; font-weight: 700; line-height: 1.35; }",

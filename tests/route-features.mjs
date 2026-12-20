@@ -466,6 +466,18 @@ test("removing through a neighbouring POI forgets the waypoint that went", () =>
 	});
 });
 
+test("one ledger entry cannot identify two identical waypoints for bulk removal", () => {
+	withPlanner("ambiguous", (ctl, plan) => {
+		const tap = { ...item("tap", "water", "drinking_water", 4200), name: "Tap" };
+		ctl._pois = [tap];
+		ctl._addWaypoint(tap);
+		plan.addWaypoint([tap.lat, tap.lng], plan.waypoints[0].name);
+		ctl._prefs.hidden = ["water"];
+		ctl._buildUpAhead();
+		assert.equal(plan.waypoints.length, 2);
+	});
+});
+
 test("a climb and a track starting at one spot keep their own waypoint names", () => {
 	withPlanner("shared-spot", (ctl, plan) => {
 		const climb = (gain, length) => ({ gain, length });

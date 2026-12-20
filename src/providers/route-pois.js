@@ -20,7 +20,7 @@ import {
 } from "../utils/route-features.js";
 import { resampleRoute } from "../utils/route-profile.js";
 import { fetchRouteElevations } from "./route-elevation.js";
-import { sampleProfileHeights } from "../lidar/route-heights.js";
+import { sampleClimbProfile } from "../lidar/route-heights.js";
 
 /* -- POIs along the planned route ---------------------------------------
  * The planner-toolbar button reads dynamic.watch's route, loads the z14
@@ -575,11 +575,11 @@ function poiError(code, message) {
 
 // Same callback contract as fetchRouteElevations, using one survey's
 // real ground instead of the coarser AWS profile.
-function fetchLidarElevations({ source, survey }) {
+function fetchLidarElevations({ source, survey }, progress) {
 	return (samples, done) => {
 		const controller = new AbortController();
-		sampleProfileHeights(samples, source, survey, controller.signal).then(
-			(values) => { if (!controller.signal.aborted) done(null, values); },
+		sampleClimbProfile(samples, source, survey, controller.signal, progress).then(
+			(profile) => { if (!controller.signal.aborted) done(null, profile.values, profile); },
 			(error) => { if (!controller.signal.aborted) done(error); });
 		return { cancel: () => controller.abort() };
 	};
@@ -623,15 +623,23 @@ export function findRoutePois(paths, radius, opts, cb) {
 		cb(null, {
 			pois, route, samples, elevations: elevation.values, elevationError: elevation.err || null,
 			elevationMissing: elevation.failed, elevationTileCount: elevation.total,
+			uncoveredSamples: elevation.uncovered || 0,
 			tileCount: tiles.length, failedTiles: tileResult.failed,
 		});
 	};
+	let terrainDone = 0, terrainTotal = 0;
+	const terrainProgress = (done, total) => {
+		terrainDone = done;
+		terrainTotal = total;
+		if (!cancelled && tileResult && !elevation && done < total) opts.onTerrainProgress?.(done, total);
+	};
 	const fetchElevations = opts.fetchElevations || (opts.lidarTerrain
-		? fetchLidarElevations(opts.lidarTerrain)
+		? fetchLidarElevations(opts.lidarTerrain, terrainProgress)
 		: ((points, done) => fetchRouteElevations(points, {}, done)));
 	try {
 		elevationJob = fetchElevations(samples, (err, values, info) => {
-			elevation = { err: err || null, values: err ? null : values, failed: info?.failed || 0, total: info?.total || 0 };
+			elevation = { err: err || null, values: err ? null : values, failed: info?.failed || 0,
+				total: info?.total || 0, uncovered: info?.uncovered || 0 };
 			finish();
 		});
 	} catch (e) {
@@ -660,6 +668,7 @@ export function findRoutePois(paths, radius, opts, cb) {
 				return;
 			}
 			tileResult = result;
+			terrainProgress(terrainDone, terrainTotal);
 			finish();
 		});
 	});
@@ -667,6 +676,19 @@ export function findRoutePois(paths, radius, opts, cb) {
 }
 
 /* -- Map UI -------------------------------------------------------------- */
+
+function climbWarning(result, lidar) {
+	if (result.elevationError) {
+		if (lidar && result.elevationError instanceof RangeError)
+			return " · route too long for LiDAR climbs — split the route";
+		return " · no climbs (elevation data didn't load)";
+	}
+	if (result.uncoveredSamples && result.uncoveredSamples === result.samples.length)
+		return " · no climbs — this survey has no heights on the route";
+	const failed = result.elevationMissing
+		? ` · ${result.elevationMissing} of ${result.elevationTileCount} elevation tiles didn't load` : "";
+	return failed + (result.uncoveredSamples ? " · some climbs may be missing where the survey has gaps" : "");
+}
 
 function pageWindow() {
 	return typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
@@ -809,6 +831,9 @@ export class RoutePoiController {
 			onProgress: (done, total) => {
 				if (gen === this._gen) this._setStatus(`Reading map data… ${done}/${total} tiles`);
 			},
+			onTerrainProgress: (done, total) => {
+				if (gen === this._gen) this._setStatus(`Reading LiDAR heights… ${done}/${total} tiles`);
+			},
 		}, (err, result) => {
 			if (gen !== this._gen) return;
 			this._handle = null;
@@ -821,7 +846,7 @@ export class RoutePoiController {
 			this._renderMarkers();
 			this._scrollReset = true;
 			this._setState("active");
-			this._hasElevation = !err && !!result.elevations;
+			this._hasElevation = !err && !!result.elevations?.some(Number.isFinite);
 			if (err) {
 				this._summary = { text: err.message, error: true };
 				this._setStatus(err.message, true);
@@ -838,14 +863,10 @@ export class RoutePoiController {
 			].filter(Boolean).join(" · ") || "No POIs or course points";
 			const failed = (result.failedTiles
 				? ` · ${result.failedTiles} of ${result.tileCount} map tiles didn't load` : "") +
-				(result.elevationError
-					? " · no climbs (elevation data didn't load)"
-					: result.elevationMissing
-						? ` · ${result.elevationMissing} of ${result.elevationTileCount} elevation tiles didn't load`
-						: "");
+				climbWarning(result, terrain);
 			this._summary = {
 				found, radius: this._prefs.radius, total: result.route.total, failed,
-				error: !!(result.failedTiles || result.elevationError || result.elevationMissing),
+				error: !!failed,
 			};
 			this._summary.text = this._summaryText(metric);
 			this._setStatus(this._summary.text, this._summary.error);
@@ -1109,7 +1130,7 @@ export class RoutePoiController {
 			});
 			marker.bindTooltip(() => this._tooltipHtml(poi), { direction: "top", className: "dw-poi-tip" });
 			marker.bindPopup(() => this._popupHtml(poi), { className: "dw-poi-popup", maxWidth: 260 });
-			marker.on("popupopen", (e) => this._onPopupOpen(poi, e));
+			marker.on("popupopen", (e) => this._onPopupOpen(e));
 			marker.on("popupclose", () => {
 				const plan = this._plan();
 				if (plan && typeof plan.ignoreMapClicks === "function") plan.ignoreMapClicks(false);
@@ -1170,7 +1191,7 @@ export class RoutePoiController {
 			`</div></div>`;
 	}
 
-	_onPopupOpen(poi, e) {
+	_onPopupOpen(e) {
 		const plan = this._plan();
 		if (plan && typeof plan.ignoreMapClicks === "function") plan.ignoreMapClicks(true);
 		// Leaflet re-renders function content when an open popup is reopened
@@ -1184,7 +1205,8 @@ export class RoutePoiController {
 			if (!btn) return;
 			L.DomEvent.stop(ev);
 			if (!this._routeIsCurrent()) return;
-			const target = this._poiById(btn.dataset.poiId) || poi;
+			const target = this._poiById(btn.dataset.poiId);
+			if (!target) return;
 			if (this._addWaypoint(target) || this._added.has(target.id)) {
 				btn.disabled = true;
 				btn.textContent = "Waypoint added";
@@ -1300,20 +1322,20 @@ export class RoutePoiController {
 	_waypointRecords() {
 		const mine = this._mine(), here = this._waypointList();
 		let dirty = false;
-		const records = here.map((rec) => {
-			let entry = mine.find((e) => this._sameWaypoint(e, rec));
-			if (!entry && this._wroteName(rec)) {
-				// Planner Undo of "Update names" restores the name it replaced; the
-				// waypoint is still ours. A name the script didn't write there is
-				// yours, however much it looks like one of the script's.
-				entry = mine.find((e) => haversine([e[1], e[0]], [rec.lng, rec.lat]) < 3 &&
-					!here.some((other) => this._sameWaypoint(e, other)));
-				if (entry) { entry[2] = rec.name; dirty = true; }
+		const renamed = this._renames.length ? here.filter(rec => this._wroteName(rec)) : [];
+		for (const rec of here) rec.mine = false;
+		for (const entry of mine) {
+			let matches = here.filter(rec => this._sameWaypoint(entry, rec));
+			// Undo may restore an exact name previously written at this spot.
+			// Never guess which of two identical waypoints is ours.
+			if (!matches.length) {
+				matches = renamed.filter(rec => haversine([entry[1], entry[0]], [rec.lng, rec.lat]) < 3);
+				if (matches.length === 1) { entry[2] = matches[0].name; dirty = true; }
 			}
-			return { ...rec, mine: !!entry };
-		});
+			if (matches.length === 1) matches[0].mine = true;
+		}
 		if (dirty) this._saveMine();
-		return records;
+		return here;
 	}
 
 	_nameOptions() {
@@ -1321,7 +1343,7 @@ export class RoutePoiController {
 		return { metric: this._metric(), maxLength: Number(plan && plan.waypointNameLength) || 16 };
 	}
 
-	// Waypoints on a POI whose name the script wrote (or would have written)
+	// Waypoints on a POI whose name the script wrote
 	// and that no longer match: the route changed before them, or the name
 	// setting did. Each as { rec, poi, name } with the name it should have.
 	_staleNames() {

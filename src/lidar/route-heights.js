@@ -22,7 +22,7 @@ function sample({ heights, width }, x, y) {
 
 // Planner profile samples → the same length with metres, NaN where missing.
 // Each part starts at `partStart`, matching the route seen by climb detection.
-export async function sampleProfileHeights(samples, source, survey, signal, progress) {
+export async function sampleProfileHeights(samples, source, survey, signal, progress, onTileFailure) {
 	const parts = [];
 	for (const sample of samples) {
 		if (sample.partStart || !parts.length) parts.push([]);
@@ -30,14 +30,29 @@ export async function sampleProfileHeights(samples, source, survey, signal, prog
 	}
 	const values = new Float64Array(samples.length).fill(NaN);
 	if (!samples.length) return values;
-	const grouped = await sampleRouteHeights(parts, source, survey, signal, progress);
+	const grouped = await sampleRouteHeights(parts, source, survey, signal, progress, onTileFailure);
 	let i = 0;
 	for (const part of grouped)
 		for (const point of part) values[i++] = point[2] ?? NaN;
 	return values;
 }
 
-export async function sampleRouteHeights(parts, source, survey, signal, progress) {
+// Only climb detection can use a partial download. Coverage and GPX must
+// never mistake a network failure for a hole in the survey.
+export async function sampleClimbProfile(samples, source, survey, signal, progress) {
+	let failed = 0, failedSamples = 0, total = 0;
+	const values = await sampleProfileHeights(samples, source, survey, signal, (done, count) => {
+		total = count;
+		progress?.(done, count);
+	}, count => {
+		failed++;
+		failedSamples += count;
+	});
+	const missing = values.reduce((n, h) => n + Number(!Number.isFinite(h)), 0);
+	return { values, failed, total, uncovered: missing - failedSamples };
+}
+
+export async function sampleRouteHeights(parts, source, survey, signal, progress, onTileFailure) {
 	signal?.throwIfAborted();
 	const [west, south, east, north] = TERRAIN_BOUNDS;
 	const jobs = new Map();
@@ -56,14 +71,26 @@ export async function sampleRouteHeights(parts, source, survey, signal, progress
 	}));
 
 	const pending = jobs.values();
-	let done = 0, failed = false;
+	let done = 0, failed = false, consecutiveFailures = 0;
 	progress?.(0, jobs.size);
 	async function worker() {
 		try {
 			for (const { tile, samples } of pending) {
 				if (failed) return;
 				signal?.throwIfAborted();
-				const data = await source.load(tile, survey, signal);
+				let data;
+				try {
+					data = await source.load(tile, survey, signal);
+					consecutiveFailures = 0;
+				} catch (error) {
+					signal?.throwIfAborted();
+					if (failed) return;
+					// Stop promptly during an outage, even for a partial profile.
+					if (!onTileFailure || error?.name === "AbortError" || ++consecutiveFailures >= 4) throw error;
+					onTileFailure(samples.length);
+					progress?.(++done, jobs.size);
+					continue;
+				}
 				if (failed) return;
 				signal?.throwIfAborted();
 				for (const [point, x, y] of samples) point[2] = sample(data, x, y);

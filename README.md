@@ -385,6 +385,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.4
+
+- **Route POIs** checks the route again before changing waypoints. If you edit the route and immediately click a button in the list or a popup, the list refreshes first. **Build Up Ahead** no longer claims a waypoint just because your new name looks automatic. It leaves indistinguishable duplicates alone and keeps a climb’s name when a track starts in the same spot.
+- **LiDAR climbs** shows progress while reading heights and warns about gaps in the selected survey. An isolated tile failure no longer discards climbs on other measured sections. If the route exceeds the LiDAR limit, the panel suggests splitting it.
+- **Historical imagery** follows the selected Wayback date and Vexcel date or infrared setting in 3D. Queensland imagery ignores late replies from an earlier location, refreshes when you switch back after moving, and repaints blank tiles when a lookup succeeds. Empty results no longer trigger repeated 3D lookups.
+- **Garmin heatmaps** retry temporary failures when you revisit an area instead of treating them as permanent gaps.
+
 ### Release notes — 7.42.3
 
 - Route POI improvements: **Build Up Ahead** spaces bulk waypoints against the items actually kept and user waypoints, and a partially failed build keeps its error message instead of showing a stale summary. Open POI popup buttons update after waypoint add, remove or Undo, and planner Undo of a name refresh keeps script ownership. While a search is loading, waypoint controls are disabled; keyboard focus stays on **Search again** (via `aria-disabled`) and returns to a stable control after actions that remove their own button. Added-waypoint controls show a red remove cross on touch and keyboard focus.

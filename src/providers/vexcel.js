@@ -1,4 +1,4 @@
-import { dwMbGmFetchAB, dwRegisterMbLayer } from "../bridge/mapbox-tile-bridge.js";
+import { dwMbGmFetchAB, dwRegisterMbLayer, dwUnregisterMbLayer } from "../bridge/mapbox-tile-bridge.js";
 import { BLANK_TILE, CFG } from "../config.js";
 import { LayerProvider } from "../layers/provider-factories.js";
 import { gmCancel, gmGet, gmJsonGet, wireTileAbort } from "../utils/http.js";
@@ -1043,13 +1043,21 @@ export class VexcelLayerProvider extends LayerProvider {
 		// capture date. Setters redraw only on a real change.
 		layer._dwVexColl = "";
 		layer._dwVexBand = "rgb";
+		layer._dwMb3DReloadOn = ["dw:tileschange"];
+		const redrawImagery = () => {
+			// The 3D cache is keyed by layer and XYZ, not by date or band.
+			dwUnregisterMbLayer(layer);
+			dwRegisterMbLayer(layer, fetch3d);
+			layer.fire("dw:tileschange");
+			layer.redraw();
+		};
 		layer._dwSetCollection = (c) => {
 			if ((c || "") === layer._dwVexColl) return;
 			layer._dwVexColl = c || "";
-			layer.redraw();
+			redrawImagery();
 		};
 		layer._dwSetBand = (b) => {
-			if (b !== layer._dwVexBand) { layer._dwVexBand = b; layer.redraw(); }
+			if (b !== layer._dwVexBand) { layer._dwVexBand = b; redrawImagery(); }
 		};
 		_vexLayer = layer; // so the control can drive date/band
 
@@ -1148,7 +1156,7 @@ export class VexcelLayerProvider extends LayerProvider {
 		// register the same GM-fetch bridge (dw:// / transformRequest) 2D
 		// uses. NO _dwMb3DGetUrl — that path would emit a plain raster URL
 		// with no Origin header and 401.
-		dwRegisterMbLayer(layer, (z, x, y) => new Promise((resolve, reject) => {
+		const fetch3d = (z, x, y) => new Promise((resolve, reject) => {
 			// Self-heal: mint the session here too (cached), so 3D works even
 			// if it activates before the 2D `add` minted it.
 			const tok = _getStoredToken();
@@ -1158,7 +1166,8 @@ export class VexcelLayerProvider extends LayerProvider {
 				if (!url) { reject(new Error("Vexcel: no session")); return; }
 				dwMbGmFetchAB(url, { headers: tileHeaders }).then(resolve, reject);
 			});
-		}));
+		});
+		dwRegisterMbLayer(layer, fetch3d);
 		return layer;
 	}
 }

@@ -26,6 +26,9 @@ export function dwUnregisterMbLayer(lyr) {
 		lyr._dwMbKey = null;
 		// Dead tiles must not push useful ones out of the shared cache.
 		for (const id of _dwTileBlobs.keys()) if (id.startsWith(prefix)) _dwTileRetire(id);
+		// Old downloads must not hold up a replacement layer's first paint.
+		for (const id of _dwTileInflight) if (id.startsWith(prefix)) _dwTileInflight.delete(id);
+		for (const id of _dwTileFailed.keys()) if (id.startsWith(prefix)) _dwTileFailed.delete(id);
 	}
 }
 

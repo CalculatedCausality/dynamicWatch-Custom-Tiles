@@ -107,6 +107,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		if (this._fetching) return;
 		this._fetching = true;
 		const queryId = ++this._queryId;
+		if (this._queryDone) this._gridLayerRef?.fire("capturechange");
 
 		const c = map.getCenter();
 		this._lastCenter = c;
@@ -329,7 +330,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 			return provider._captures.length;
 		};
 		gridLayer.getCaptureState = function () {
-			return !provider._queryDone ? "loading" :
+			return provider._fetching || !provider._queryDone ? "loading" :
 				(provider._captures.length ? "ready" : "empty");
 		};
 		gridLayer.getCaptureIdx = function () {
@@ -362,7 +363,9 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		gridLayer._dwMb3DGetUrl = () => {
 			if (provider._currentOid == null) {
 				const map = gridLayer._map;
-				if (map && !provider._fetching) {
+				// An empty reply fires capturechange too. Only a new tile or
+				// location should retry it, never the resulting 3D resync.
+				if (map && !provider._fetching && !provider._queryDone) {
 					provider._queryCatalog(map, () => {});
 				}
 				return null;

@@ -20,6 +20,8 @@ export class TokenManagerBase {
 
 	get(cb) {
 		if (this.isValid()) {
+			// A saved value may be the first use of an on-demand layer.
+			this.scheduleRefresh();
 			cb(null, ...this._cached());
 			return;
 		}

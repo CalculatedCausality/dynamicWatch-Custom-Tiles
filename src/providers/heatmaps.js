@@ -62,14 +62,15 @@ export class GarminHeatmapLayerProvider extends LayerProvider {
 				for (const activity of ACTIVITIES) {
 					const missKey =
 						garminMissKey(activity, coords.z, coords.x, coords.y);
-					if (garminMiss.has(missKey)) { failed++; finish(); continue; }
+					// Leaflet registers the tile only after createTile returns.
+					if (garminMiss.has(missKey)) { failed++; queueMicrotask(finish); continue; }
 					const url =
 						"https://connecttile.garmin.com/" + activity + "/" +
 						coords.z + "/" + coords.x + "/" + coords.y + ".png";
 					canvas._dwHandles.push(
 						gmGet(url, { responseType: "arraybuffer" }, (err, r) => {
-							if (err || r.status !== 200) {
-								garminNoteMiss(missKey);
+							if (err || r?.status !== 200) {
+								if (r?.status === 404) garminNoteMiss(missKey);
 								failed++; finish(); return;
 							}
 							const blob   = new Blob([r.response], { type: "image/png" });
@@ -83,7 +84,6 @@ export class GarminHeatmapLayerProvider extends LayerProvider {
 							};
 							img.onerror = () => {
 								URL.revokeObjectURL(objUrl);
-								garminNoteMiss(missKey);
 								failed++; finish();
 							};
 							img.src = objUrl;

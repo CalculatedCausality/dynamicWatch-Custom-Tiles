@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WaybackLayerProvider } from "../src/providers/wayback.js";
 import { QldHistoricalLayerProvider } from "../src/providers/qld-imagery.js";
+import { TokenManagerBase } from "../src/tokens.js";
 
 function events() {
 	const map = {};
@@ -287,6 +288,36 @@ test("Queensland repaints its blank tiles once when a later lookup succeeds", (t
 		assert.equal(layer.redraws, 1);
 		assert.equal(take().length, 0);
 	});
+});
+
+test("an empty 3D catalog settles until a new tile needs a lookup", t => {
+	qldHarness(t, ({ layer, map, reply, take }) => {
+		map.add(layer);
+		layer.on("capturechange", () => layer._dwMb3DGetUrl());
+		reply(take());
+		assert.equal(layer._dwMb3DGetUrl(), null);
+		assert.equal(take().length, 0, "resync must not trigger another empty catalog");
+		layer.addTile();
+		assert.equal(layer.getCaptureState(), "loading");
+		reply(take(), 100);
+		assert.equal(layer.getCaptureState(), "ready");
+		assert.ok(layer._dwMb3DGetUrl());
+	});
+});
+
+test("a saved public imagery access period schedules one renewal on first use", t => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+	const manager = new TokenManagerBase({ refreshMarginMs: 60000 });
+	manager.expires = 360000;
+	manager.isValid = () => true;
+	let renewals = 0;
+	manager._fetch = () => { renewals++; };
+	manager.get(assert.ifError);
+	manager.get(assert.ifError);
+	t.mock.timers.tick(299999);
+	assert.equal(renewals, 0);
+	t.mock.timers.tick(1);
+	assert.equal(renewals, 1);
 });
 
 test("Queensland historical tiles report loading, empty and ready captures", () => {
