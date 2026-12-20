@@ -27,15 +27,25 @@ export function tilePosition(lng, lat, z) {
 	return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
 }
 
-// Bilinear sample of a decoded tile at pixel-space (px, py).
+// No data is stored as all-zero pixels, which decode to -32768 m. Anything
+// deeper than the deepest sea floor (about -11 km) is missing, not terrain.
+const VOID_BELOW_M = -12000;
+
+// Bilinear sample of a decoded tile at pixel-space (px, py), or NaN when a
+// pixel contributing to it has no data.
 export function sampleTile(heights, px, py) {
 	const x = Math.max(0, Math.min(TILE - 1.001, px - 0.5));
 	const y = Math.max(0, Math.min(TILE - 1.001, py - 0.5));
 	const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-	const at = (cx, cy) => heights[cy * TILE + cx];
-	const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
-	const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
-	return top * (1 - fy) + bottom * fy;
+	// A neighbour with no weight cannot spoil the sample, void or not.
+	const at = (cx, cy, weight) => {
+		if (!weight) return 0;
+		const height = heights[cy * TILE + cx];
+		return height > VOID_BELOW_M ? height : NaN;
+	};
+	const row = (cy, weight) =>
+		at(x0, cy, weight * (1 - fx)) * (1 - fx) + at(x0 + 1, cy, weight * fx) * fx;
+	return row(y0, 1 - fy) * (1 - fy) + row(y0 + 1, fy) * fy;
 }
 
 // PNG bytes → RGBA via the browser's image decoder (OffscreenCanvas when
@@ -66,7 +76,8 @@ function cacheTile(key, heights) {
 }
 
 // Elevation (metres) for every sample, or an error when too many tiles fail.
-// Samples in a tile that fails get NaN; the timing model skips those steps.
+// Samples in a tile that fails, or on a void in one, get NaN; the
+// timing model skips those steps.
 export function fetchRouteElevations(samples, opts, cb) {
 	opts = opts || {};
 	const z = opts.zoom || CFG.ROUTE_ELEVATION_ZOOM;

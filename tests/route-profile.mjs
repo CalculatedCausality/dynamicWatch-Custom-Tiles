@@ -7,6 +7,7 @@ import { resampleRoute, smoothElevations } from "../src/utils/route-profile.js";
 import {
 	decodeTerrarium, fetchRouteElevations, sampleTile, tilePosition,
 } from "../src/providers/route-elevation.js";
+import { findClimbs } from "../src/utils/route-features.js";
 import { RoutePoiController, waypointLabel } from "../src/providers/route-pois.js";
 
 const north = (km) => [0, km / 111.195];
@@ -71,6 +72,31 @@ test("route elevations fetch each tile once, cache it and tolerate a few failure
 	assert.match(broken.err.message, /unavailable/);
 	const far = resampleRoute(measureRoute(routeParts([[[100, 0], [110, 0]]])), 5000);
 	assert.match((await run(far, { fetchTile, decode })).err.message, /too many/);
+});
+
+test("terrain tile voids stay gaps instead of becoming 32 km climbs", async () => {
+	// Flat 100 m ground with a block of all-zero (no data) Terrarium pixels.
+	const rgba = new Uint8ClampedArray(256 * 256 * 4);
+	for (let i = 0; i < 256 * 256; i++) {
+		const x = i % 256;
+		if (x < 100 || x >= 120) rgba.set([128, 100, 0, 255], i * 4);
+	}
+	const heights = decodeTerrarium(rgba);
+	assert.equal(sampleTile(heights, 99.5, 50), 100, "a pixel centre beside a void keeps its height");
+	assert.ok(Number.isNaN(sampleTile(heights, 99.75, 50)), "no blending into a void");
+	assert.ok(Number.isNaN(sampleTile(heights, 110, 50)), "inside a void");
+	assert.equal(sampleTile(new Float32Array(256 * 256).fill(-10900), 8, 8), -10900, "deep sea floor is genuine");
+
+	const width = 360 / 4096, tileX = 3700;
+	const line = [[(tileX + 0.1) * width - 180, -0.02], [(tileX + 0.9) * width - 180, -0.02]];
+	const samples = resampleRoute(measureRoute(routeParts([line])));
+	const { err, values } = await new Promise((resolve) => fetchRouteElevations(samples, {
+		fetchTile: (url, cb) => { setTimeout(() => cb(null, url), 0); return { abort() {} }; },
+		decode: async () => heights,
+	}, (err, values) => resolve({ err, values })));
+	assert.equal(err, null);
+	assert.deepEqual(findClimbs(samples, values), [], "flat ground has no climbs");
+	assert.ok(values.some(Number.isNaN) && values.every((v) => Number.isNaN(v) || v === 100));
 });
 
 test("cancelling an elevation fetch aborts requests and never calls back", async () => {
