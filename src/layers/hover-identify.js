@@ -17,7 +17,7 @@ export function arcgisIdentify(map, latlng, opts, cb) {
 		`&layers=${opts.layers}` +
 		// Limits a sublayer to the features an overlay actually draws.
 		(opts.layerDefs ? `&layerDefs=${encodeURIComponent(JSON.stringify(opts.layerDefs))}` : "") +
-		`&tolerance=${opts.tolerance || 3}` +
+		`&tolerance=${opts.tolerance ?? 3}` +
 		`&mapExtent=${mapExtent}` +
 		`&imageDisplay=${imageDisplay}` +
 		// Dates as epoch ms, not text: the text form follows the request's
@@ -62,63 +62,47 @@ export function makeHoverIdentify(opts) {
 	return function install(layer, map) {
 		// A slot in the shared hover box, so overlays don't cover each other.
 		const tooltip = hoverSlot({ className: opts.tipClass, order: opts.hoverOrder });
-		let lastOid = null;
-		let lastAttrs = null;
+		let point = null;
 		let debounce = null;
 		let request = null;
 		let moving = false;
 		let gen = 0;
 
-		const clearTip = () => {
-			if (tooltip._map) tooltip.remove();
-			lastOid = null;
-			lastAttrs = null;
-		};
-
 		const identify = (latlng) => {
-			const myGen = ++gen;
-			gmCancel(request);
+			const myGen = gen;
 			request = arcgisIdentify(map, latlng, opts, (err, feat) => {
 				if (myGen !== gen) return;
 				request = null;
-				if (err) return;
-				if (!feat) { clearTip(); return; }
+				if (err || !feat) { point = null; return; }
 				const attrs = feat.attributes || {};
-				// Object ids repeat between sublayers, so the layer is part of the key.
-				const oid = (feat.layerId ?? "") + ":" +
-					(attrs["Object ID"] || attrs.OBJECTID || JSON.stringify(attrs));
-				if (oid === lastOid && tooltip._map) {
-					tooltip.setLatLng(latlng);
-					return;
-				}
-				lastOid = oid;
-				lastAttrs = attrs;
-				tooltip.setLatLng(latlng).setContent(opts.formatTooltip(attrs, feat));
-				if (!tooltip._map) tooltip.addTo(map);
+				tooltip.setLatLng(latlng).setContent(opts.formatTooltip(attrs, feat)).addTo(map);
 
 				if (opts.afterRender) {
 					opts.afterRender(attrs, {
-						isCurrent: () =>
-							myGen === gen && !!tooltip._map && lastAttrs === attrs,
+						isCurrent: () => myGen === gen && !!tooltip._map,
 						setContent: (html) => tooltip.setContent(html),
 					});
 				}
 			});
 		};
 
-		const onMove = (e) => {
-			if (moving) return;
-			if (map.getZoom() < opts.minZoom) { onLeave(); return; }
-			clearTimeout(debounce);
-			const latlng = e.latlng;
-			debounce = setTimeout(() => identify(latlng), debounceMs);
-		};
 		const onLeave = () => {
 			clearTimeout(debounce);
 			gen++;
 			gmCancel(request);
 			request = null;
-			clearTip();
+			point = null;
+			tooltip.remove();
+		};
+		const onMove = ({ latlng }) => {
+			if (moving) return;
+			if (!latlng || map.getZoom() < opts.minZoom) { onLeave(); return; }
+			if (point && point.lat === latlng.lat && point.lng === latlng.lng) return;
+			// Another layer can move the shared box before we get a reply.
+			// Retire this slot immediately, including any in-flight lookup.
+			onLeave();
+			point = latlng;
+			debounce = setTimeout(() => identify(latlng), debounceMs);
 		};
 		const onMoveStart = () => { moving = true; onLeave(); };
 		const onMoveEnd = () => { moving = false; };

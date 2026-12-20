@@ -67,8 +67,7 @@ test("empty slots add nothing; slot bookkeeping is per map", () => {
 	assert.equal(shown.length - before, 2, "each map has its own box");
 });
 
-test("panning cancels obsolete identifies and waits for the next stationary hover", async (t) => {
-	const { makeHoverIdentify } = await import("../src/layers/hover-identify.js");
+function identifyHarness(t) {
 	const events = new Map(), requests = [], layer = {};
 	const map = {
 		on: (name, fn) => events.set(name, fn),
@@ -76,24 +75,79 @@ test("panning cancels obsolete identifies and waits for the next stationary hove
 		getZoom: () => 16, getSize: () => ({ x: 800, y: 600 }),
 		getBounds: () => ({ getWest: () => 0, getSouth: () => 0, getEast: () => 1, getNorth: () => 1 }),
 	};
-	globalThis.GM_xmlhttpRequest = () => {
-		const req = { abort() { this.aborted = true; } };
+	globalThis.GM_xmlhttpRequest = options => {
+		const req = { ...options, abort() { this.aborted = true; } };
 		requests.push(req);
 		return req;
 	};
 	t.after(() => { delete globalThis.GM_xmlhttpRequest; });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	return { events, requests, layer, map };
+}
+
+test("exact polygon lookups request only the point, while nearby searches keep their radius", async t => {
+	const { arcgisIdentify } = await import("../src/layers/hover-identify.js");
+	const { postcodeIdentifySource } = await import("../src/providers/abs-postcodes.js");
+	const { map, requests } = identifyHarness(t);
+	const source = postcodeIdentifySource();
+	for (const tolerance of [source.tolerance, 6, undefined]) {
+		arcgisIdentify(map, { lat: -27.45248, lng: 153.02525 }, { ...source, tolerance }, () => {});
+	}
+	assert.deepEqual(requests.map(r => new URL(r.url).searchParams.get("tolerance")), ["0", "6", "3"]);
+});
+
+test("a previous location cannot supply details during debounce or after a failed lookup", async t => {
+	const { makeHoverIdentify } = await import("../src/layers/hover-identify.js");
+	const { events, requests, layer, map } = identifyHarness(t);
+	const move = lng => events.get("mousemove")({ latlng: { lat: 0, lng } });
+	const respond = (index, name) => requests[index].onload({
+		status: 200, responseText: JSON.stringify({ results: [{ attributes: { name } }] }),
+	});
+	makeHoverIdentify({ baseUrl: "https://example.invalid", formatTooltip: a => a.name })(layer, map);
+	move(0);
+	t.mock.timers.tick(200);
+	respond(0, "First area");
+	const tip = shown.at(-1);
+	assert.equal(tip._map, map);
+	move(0);
+	t.mock.timers.tick(200);
+	assert.equal(requests.length, 1, "duplicate events at the same point leave the tooltip alone");
+	const other = hoverSlot().setLatLng([0, 0]).setContent("Other layer").addTo(map);
+	move(1);
+	other.setLatLng([0, 1]);
+	assert.match(tip._html, /Other layer/);
+	assert.doesNotMatch(tip._html, /First area/);
+	t.mock.timers.tick(200);
+	requests[1].onerror();
+	other.remove();
+	assert.equal(tip._map, null, "clear the previous area's details if the next lookup fails");
+	move(2);
+	t.mock.timers.tick(200);
+	move(3);
+	respond(2, "Late result");
+	assert.equal(tip._map, null, "discard a late reply before starting the next request");
+	t.mock.timers.tick(200);
+	respond(3, "Current area");
+	assert.match(tip._html, /Current area/);
+	assert.equal(tip._latlng.lng, 3);
+	layer._dwHoverOff();
+});
+
+test("panning cancels obsolete identifies and waits for the next stationary hover", async (t) => {
+	const { makeHoverIdentify } = await import("../src/layers/hover-identify.js");
+	const { events, requests, layer, map } = identifyHarness(t);
 	makeHoverIdentify({ baseUrl: "https://example.invalid", debounceMs: 1 })(layer, map);
-	const hover = async () => {
+	const hover = () => {
 		events.get("mousemove")({ latlng: { lat: 0, lng: 0 } });
-		await new Promise(resolve => setTimeout(resolve, 10));
+		t.mock.timers.tick(1);
 	};
-	await hover();
+	hover();
 	events.get("movestart")?.();
-	await hover();
+	hover();
 	assert.equal(requests.length, 1);
 	assert.ok(requests[0].aborted);
 	events.get("moveend")();
-	await hover();
+	hover();
 	assert.equal(requests.length, 2);
 	layer._dwHoverOff();
 	assert.ok(requests[1].aborted);
