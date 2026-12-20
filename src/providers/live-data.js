@@ -74,7 +74,7 @@ export class FlightsLayerProvider extends LayerProvider {
 			pane: "dwFlightsPane", paneZIndex: 450,
 			minZoom: 6, pollMs: 10000,
 			attribution: 'Flights © <a href="https://opensky-network.org" target="_blank" rel="noreferrer">OpenSky Network</a>',
-			fetch: (map, group, _layer, isCurrent) => {
+			fetch: (map, group, _layer, isCurrent, done) => {
 				const b = map.getBounds();
 				const url = OPENSKY +
 					"?lamin=" + b.getSouth().toFixed(3) +
@@ -82,6 +82,7 @@ export class FlightsLayerProvider extends LayerProvider {
 					"&lamax=" + b.getNorth().toFixed(3) +
 					"&lomax=" + b.getEast().toFixed(3);
 				gmJsonGet(url, (err, data) => {
+					done();
 					if (err || !data || !isCurrent()) return;
 					renderStates(group, data.states || []);
 				});
@@ -339,7 +340,7 @@ export class WazeLayerProvider extends LayerProvider {
 			pane: "dwWazePane", paneZIndex: 445,
 			minZoom: 9, pollMs: 30000,
 			attribution: 'Traffic © <a href="https://www.waze.com/live-map" target="_blank" rel="noreferrer">Waze</a>',
-			fetch: (map, group, _layer, isCurrent) => {
+			fetch: (map, group, _layer, isCurrent, done) => {
 				const b = map.getBounds();
 				const c = map.getCenter();
 				const url = GEORSS +
@@ -352,13 +353,14 @@ export class WazeLayerProvider extends LayerProvider {
 				// Waze answers 403 without a valid reCAPTCHA token, so
 				// mint one first and bail quietly if unavailable.
 				getWazeToken().then((token) => {
-					if (!token || !isCurrent()) return;
+					if (!token || !isCurrent()) { done(); return; }
 					gmJsonGet(url, {
 						headers: {
 							Referer: "https://www.waze.com/live-map",
 							"X-Recaptcha-Token": token,
 						},
 					}, (err, data) => {
+						done();
 						if (err || !data || !isCurrent()) return;
 						render(group, data);
 					});
@@ -372,6 +374,10 @@ export class WazeLayerProvider extends LayerProvider {
 export class MarineTrafficLayerProvider extends LayerProvider {
 	create() {
 		const MAX_TILES = 25;
+		// How long a ship may stay on the map while its tile keeps failing.
+		const MAX_STALE_MS = 10 * 60 * 1000;
+		const STALE_OPACITY = 0.5;
+		const STALE_COLOR_3D = "#9E9E9E"; // 3D dots ignore marker opacity
 		const MT_BASE = "https://www.marinetraffic.com/getData/get_data_json_4";
 
 		function latLonToTile(lat, lon, z) {
@@ -405,6 +411,33 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 			return "#90A4AE";
 		}
 
+		const shipKey = (v) => String(v.MMSI || v.mmsi || v.SHIP_ID ||
+			(v.LAT || v.lat) + "," + (v.LON || v.lon));
+
+		// Rows from a tile reply, or null when it isn't a vessel list. Error
+		// bodies can arrive with HTTP 200, so null must not be read as "no ships".
+		function tileRows(parsed) {
+			const raw = [parsed?.data?.rows, parsed?.data, parsed].find(Array.isArray);
+			if (!raw) return null;
+			if (!Array.isArray(raw[0])) return raw.filter(Boolean);
+			const hdrs = raw[0];
+			return raw.slice(1).map((row) =>
+				Object.fromEntries(hdrs.map((h, i) => [h, row[i]])));
+		}
+
+		// Add the last known ships that lie inside tiles that failed this time.
+		// Everything else is dropped, so the store never outgrows the view.
+		function keepFailedTileShips(vessels, prev, failed, tileZ) {
+			const oldest = Date.now() - MAX_STALE_MS;
+			for (const [key, rec] of prev) {
+				if (vessels.has(key) || rec.at < oldest) continue;
+				const lat = parseFloat(rec.row.LAT ?? rec.row.lat);
+				const lon = parseFloat(rec.row.LON ?? rec.row.lon);
+				const t = latLonToTile(lat, lon, tileZ);
+				if (failed.has(t.x + "/" + t.y)) vessels.set(key, { ...rec, stale: true });
+			}
+		}
+
 		function renderShip(group, v) {
 			const fill = shipColor(v.type);
 			const svg =
@@ -414,11 +447,16 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				`</g></svg>`;
 			const icon = L.divIcon({ className: "dw-marine-icon", html: svg,
 				iconSize: [14, 20], iconAnchor: [7, 10] });
-			L.marker([v.lat, v.lon], { icon, pane: "dwMarinePane", interactive: true })
+			const note = v.stale
+				? "Not updated since " + new Date(v.at).toLocaleTimeString() : "";
+			const stale = note ? esc`<br><i>${note}</i>` : "";
+			const m = L.marker([v.lat, v.lon], { icon, pane: "dwMarinePane", interactive: true,
+				opacity: v.stale ? STALE_OPACITY : 1 })
 				.bindTooltip(
-					esc`<b>${v.name}</b><br>MMSI: ${v.mmsi}<br>Speed: ${v.spdKts} kts Hdg: ${Math.round(v.hdg)}°`,
-					{ className: "dw-marine-tip", sticky: true })
-				.addTo(group);
+					esc`<b>${v.name}</b><br>MMSI: ${v.mmsi}<br>Speed: ${v.spdKts} kts Hdg: ${Math.round(v.hdg)}°` + stale,
+					{ className: "dw-marine-tip", sticky: true });
+			if (note) m._dwData = { color: STALE_COLOR_3D, label: `${v.name}: ${note}` };
+			m.addTo(group);
 		}
 
 		function renderCluster(group, map, lat, lon, vessels) {
@@ -433,9 +471,12 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 			});
 			const sample = vessels.slice(0, 5).map((v) => _escHtml(v.name)).join("<br>");
 			const more = vessels.length > 5 ? `<br><i>+${vessels.length - 5} more</i>` : "";
-			L.marker([lat, lon], { icon, pane: "dwMarinePane", interactive: true })
+			const staleCount = vessels.filter((v) => v.stale).length;
+			const stale = staleCount ? `<br><i>${staleCount} not updated</i>` : "";
+			const m = L.marker([lat, lon], { icon, pane: "dwMarinePane", interactive: true,
+				opacity: staleCount === count ? STALE_OPACITY : 1 })
 				.bindTooltip(
-					`<b>${count} vessels</b><br><span class="dw-cad-sub">${sample}${more}</span>`,
+					`<b>${count} vessels</b><br><span class="dw-cad-sub">${sample}${more}${stale}</span>`,
 					{ className: "dw-marine-tip", sticky: true })
 				.on("click", () => {
 					const zoom = Math.min(map.getZoom() + 2, map.getMaxZoom());
@@ -443,11 +484,15 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 						window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 					if (noMotion) map.setView([lat, lon], zoom, { animate: false });
 					else map.flyTo([lat, lon], zoom, { duration: 0.5 });
-				})
-				.addTo(group);
+				});
+			if (staleCount) {
+				m._dwData = { label: `${count} vessels, ${staleCount} not updated` };
+				if (staleCount === count) m._dwData.color = STALE_COLOR_3D;
+			}
+			m.addTo(group);
 		}
 
-		function renderRows(group, map, rows) {
+		function renderRows(group, map, records) {
 			group.clearLayers();
 			const pick = (obj, ...keys) => {
 				for (const k of keys) {
@@ -457,7 +502,7 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				return "";
 			};
 			const vessels = [];
-			for (const v of rows) {
+			for (const { row: v, at, stale } of records) {
 				const lat = parseFloat(pick(v, "LAT", "lat"));
 				const lon = parseFloat(pick(v, "LON", "lon"));
 				if (!isFinite(lat) || !isFinite(lon)) continue;
@@ -467,7 +512,7 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				const hdg  = parseFloat(pick(v, "HEADING", "heading", "COURSE", "course") || "0") || 0;
 				const rawSpd = parseFloat(pick(v, "SPEED", "speed") || "0") || 0;
 				const spdKts = rawSpd > 102 ? (rawSpd / 10).toFixed(1) : rawSpd.toFixed(1);
-				vessels.push({ lat, lon, name, mmsi, type, hdg, spdKts });
+				vessels.push({ lat, lon, name, mmsi, type, hdg, spdKts, at, stale });
 			}
 			if (!vessels.length) return;
 			const CELL_PX = 50;
@@ -498,7 +543,7 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 			pane: "dwMarinePane", paneZIndex: 440,
 			minZoom: 6, pollMs: 20000,
 			attribution: 'Vessels © <a href="https://www.marinetraffic.com" target="_blank" rel="noreferrer">MarineTraffic</a>',
-			fetch: (map, group, _layer, isCurrent) => {
+			fetch: (map, group, _layer, isCurrent, done) => {
 				const tileZ = Math.max(4, Math.min(map.getZoom(), 8));
 				const apiZ = tileZ + 1;
 				const b = map.getBounds();
@@ -511,14 +556,20 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 						tiles.push({ x, y });
 					}
 				}
-				if (!tiles.length) return;
-				const vessels = new Map();
+				if (!tiles.length) { done(); return; }
+				const vessels = new Map(); // ship key -> { row, at, stale }
+				const failed = new Set();
 				let remaining = tiles.length;
 				const referer = `https://www.marinetraffic.com/en/ais/home/centerx:${center.lng.toFixed(1)}/centery:${center.lat.toFixed(1)}/zoom:${tileZ}`;
-				const done = () => {
-					if (--remaining === 0 && isCurrent()) {
-						renderRows(group, map, [...vessels.values()]);
+				const tileDone = () => {
+					if (--remaining) return;
+					done();
+					if (!isCurrent()) return;
+					if (failed.size && group._dwMarine) {
+						keepFailedTileShips(vessels, group._dwMarine, failed, tileZ);
 					}
+					group._dwMarine = vessels;
+					renderRows(group, map, vessels.values());
 				};
 				for (const { x, y } of tiles) {
 					const url = `${MT_BASE}/z:${apiZ}/X:${x}/Y:${y}/station:0`;
@@ -529,28 +580,14 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 							"Referer": referer,
 						},
 					}, (err, parsed) => {
-						if (!isCurrent()) return;
-						if (err) { done(); return; }
-						const raw =
-							(parsed.data && parsed.data.rows) ||
-							(Array.isArray(parsed.data) ? parsed.data : null) ||
-							(Array.isArray(parsed) ? parsed : null);
-						if (!Array.isArray(raw)) { done(); return; }
-						let rows = raw;
-						if (rows.length && Array.isArray(rows[0])) {
-							const hdrs = rows[0];
-							rows = rows.slice(1).map((row) => {
-								const obj = {};
-								hdrs.forEach((h, i) => { obj[h] = row[i]; });
-								return obj;
-							});
+						const rows = err ? null : tileRows(parsed);
+						if (!rows) failed.add(x + "/" + y);
+						const at = Date.now();
+						for (const row of rows || []) {
+							const key = shipKey(row);
+							if (!vessels.has(key)) vessels.set(key, { row, at, stale: false });
 						}
-						for (const v of rows) {
-							const key = v.MMSI || v.mmsi ||
-								String(v.LAT || v.lat) + "," + String(v.LON || v.lon);
-							if (key && !vessels.has(key)) vessels.set(key, v);
-						}
-						done();
+						tileDone();
 					});
 				}
 			},

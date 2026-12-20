@@ -23,7 +23,7 @@ class TestGroup {
 }
 
 class TestMarker {
-	constructor(latlng) { this.latlng = latlng; }
+	constructor(latlng, options = {}) { this.latlng = latlng; this.options = options; }
 	bindTooltip(tip) { this.tip = tip; return this; }
 	setTooltipContent(tip) { this.tip = tip; return this; }
 	setLatLng(latlng) { this.latlng = latlng; return this; }
@@ -35,7 +35,7 @@ class TestMarker {
 globalThis.L = {
 	Layer: {},
 	layerGroup: () => new TestGroup(),
-	marker: (latlng) => new TestMarker(latlng),
+	marker: (latlng, options) => new TestMarker(latlng, options),
 	divIcon: (opts) => opts,
 	polyline: (latlng) => new TestMarker(latlng),
 };
@@ -269,5 +269,205 @@ test("Marine waits for all tiles and rejects interleaved old batches", () => {
 		assert.match(names(newGroup)[0], /re-added/);
 	} finally {
 		if (layer._group) remove(layer, map);
+	}
+});
+
+function fail(req, status = 429) {
+	req.onload({ status, responseText: "" });
+}
+
+function useTimers(t) {
+	t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_700_000_000_000 });
+	return t.mock.timers;
+}
+
+test("interval polls let a slow Flights request finish, then resume", (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new FlightsLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		timers.tick(20000); // two 10s ticks while the first request is pending
+		assert.equal(requests.length, 1, "ticks do not replace a pending request");
+		reply(requests[0], { states: [flight("slow")] });
+		assert.match(names(group)[0], /slow/);
+		timers.tick(10000);
+		assert.equal(requests.length, 2, "polling resumes after success");
+		requests[1].ontimeout();
+		assert.match(names(group)[0], /slow/, "a failed poll keeps aircraft");
+		timers.tick(10000);
+		assert.equal(requests.length, 3, "polling resumes after failure");
+	} finally {
+		remove(layer, map);
+	}
+});
+
+test("a view change or tab return refreshes at once despite a pending request", (t) => {
+	const timers = useTimers(t);
+	const doc = globalThis.document = new EventTarget();
+	requests.length = 0;
+	const layer = new FlightsLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		layer._onViewChange();
+		timers.tick(400);
+		assert.equal(requests.length, 2, "view change refreshes after its debounce");
+		reply(requests[0], { states: [flight("old-view")] });
+		assert.equal(group.layers.size, 0);
+		timers.tick(10000);
+		assert.equal(requests.length, 2, "old reply does not release the newer request");
+		doc.hidden = true;
+		doc.dispatchEvent(new Event("visibilitychange"));
+		doc.hidden = false;
+		doc.dispatchEvent(new Event("visibilitychange"));
+		assert.equal(requests.length, 3, "tab return refreshes immediately");
+		reply(requests[1], { states: [flight("hidden")] });
+		assert.equal(group.layers.size, 0);
+		reply(requests[2], { states: [flight("latest")] });
+		assert.match(names(group)[0], /latest/);
+	} finally {
+		remove(layer, map);
+		delete globalThis.document;
+	}
+});
+
+test("a request that never settles cannot stop polling for good", (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new FlightsLayerProvider().create(), map = mapAt();
+	add(layer, map);
+	try {
+		timers.tick(50000);
+		assert.equal(requests.length, 1);
+		timers.tick(10000);
+		assert.equal(requests.length, 2, "a lost request is replaced after a minute");
+		timers.tick(50000);
+		assert.equal(requests.length, 2, "the replacement gets its own full wait");
+	} finally {
+		remove(layer, map);
+	}
+});
+
+test("Waze holds its poll through the token and traffic requests", async (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new WazeLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		await Promise.resolve();
+		timers.tick(30000);
+		await Promise.resolve();
+		assert.equal(requests.length, 1);
+		reply(requests[0], { alerts: [{ id: 1, type: "HAZARD", location: { x: 1, y: 2 } }] });
+		assert.equal(group.layers.size, 1);
+		timers.tick(30000);
+		await Promise.resolve();
+		assert.equal(requests.length, 2);
+	} finally {
+		remove(layer, map);
+	}
+});
+
+test("Marine waits for a slow batch across interval ticks", (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new MarineTrafficLayerProvider().create(), map = mapAt(6);
+	map.east = 6.1;
+	const group = add(layer, map);
+	try {
+		reply(requests[0], { data: { rows: [ship("slow", "1")] } });
+		timers.tick(20000);
+		assert.equal(requests.length, 2, "one unanswered tile keeps the batch pending");
+		requests[1].ontimeout();
+		assert.match(names(group)[0], /slow/, "successful tile still renders");
+		timers.tick(20000);
+		assert.equal(requests.length, 4);
+	} finally {
+		remove(layer, map);
+	}
+});
+
+test("Marine keeps and marks ships when every tile fails, but a real empty reply clears them", (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new MarineTrafficLayerProvider().create(), map = mapAt(6);
+	const group = add(layer, map);
+	const next = () => { timers.tick(20000); return requests.at(-1); };
+	try {
+		reply(requests[0], { data: { rows: [ship("Kestrel", "1")] } });
+		assert.doesNotMatch(names(group)[0], /Not updated/);
+		for (const bad of [(q) => fail(q), (q) => q.onerror(), (q) => q.ontimeout(),
+			(q) => reply(q, null), (q) => reply(q, { error: "rate limited" })]) {
+			bad(next());
+			assert.equal(group.layers.size, 1);
+			assert.match(names(group)[0], /Kestrel/);
+			assert.match(names(group)[0], /Not updated since/);
+			assert.ok([...group.layers][0].options.opacity < 1);
+			assert.match([...group.layers][0]._dwData.label, /Kestrel: Not updated since/, "3D label");
+		}
+		map.zoom = 7; // tile grid changes, the ship is still inside the failed tile
+		fail(next());
+		assert.match(names(group)[0], /Kestrel/);
+		reply(next(), { data: { rows: [ship("Kestrel", "1")] } });
+		assert.doesNotMatch(names(group)[0], /Not updated/, "fresh reply clears the mark");
+		assert.equal([...group.layers][0].options.opacity, 1);
+		reply(next(), { data: { rows: [] } });
+		assert.equal(group.layers.size, 0);
+		fail(next());
+		assert.equal(group.layers.size, 0, "a later failure does not bring cleared ships back");
+	} finally {
+		remove(layer, map);
+	}
+});
+
+test("Marine combines fresh tiles with old ships from failed tiles only", (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new MarineTrafficLayerProvider().create(), map = mapAt(6);
+	map.east = 6.1;
+	const group = add(layer, map);
+	const east = (name, id) => ({ LAT: "0.15", LON: "6", SHIPNAME: name, SHIP_ID: id });
+	const tip = (name) => names(group).find((x) => x.includes(name));
+	try {
+		reply(requests[0], { data: { rows: [ship("West", "1")] } });
+		reply(requests[1], { data: { rows: [east("Mover", "2"), { ...east("East", "3"), LON: "6.08" }] } });
+		timers.tick(20000);
+		reply(requests[2], { data: { rows: [{ ...east("Mover", "2"), LON: "5" }] } });
+		fail(requests[3]);
+		assert.equal(tip("West"), undefined, "successful tile drops a departed ship");
+		assert.match(tip("East"), /Not updated/);
+		assert.doesNotMatch(tip("Mover"), /Not updated/);
+		assert.equal(names(group).length, 2, "a ship that changed tile appears once");
+
+		map.west = 20.1; map.east = 20.2; // failed tile elsewhere keeps nothing from here
+		timers.tick(20000);
+		fail(requests[4]);
+		assert.equal(group.layers.size, 0);
+		assert.equal(group._dwMarine.size, 0, "ships outside the view are not retained");
+	} finally {
+		remove(layer, map);
+	}
+});
+
+test("Marine drops unrefreshed ships after ten minutes and labels mixed clusters", (t) => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new MarineTrafficLayerProvider().create(), map = mapAt(6);
+	const group = add(layer, map);
+	try {
+		reply(requests[0], { data: { rows: [ship("A", "1"), ship("B", "2")] } });
+		assert.doesNotMatch(names(group)[0], /not updated/);
+		for (let i = 1; i <= 30; i++) {
+			timers.tick(20000);
+			fail(requests[i]);
+			assert.match(names(group)[0], /2 vessels.*2 not updated/);
+			assert.equal([...group.layers][0]._dwData.label, "2 vessels, 2 not updated");
+		}
+		timers.tick(20000);
+		fail(requests[31]);
+		assert.equal(group.layers.size, 0);
+		assert.equal(group._dwMarine.size, 0);
+	} finally {
+		remove(layer, map);
 	}
 });
