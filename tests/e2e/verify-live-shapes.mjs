@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 const { outputFiles: [bundle] } = await build({
 	stdin: {
 		contents: `export { Mode3DController } from "./runtime/mode-3d.js";
+			export { IntvlGlobalTilesLayerProvider } from "./providers/intvl-global.js";
 			export { FlightsLayerProvider } from "./providers/live-data.js";`,
 		resolveDir: new URL("../../src/", import.meta.url).pathname,
 	},
@@ -76,4 +77,54 @@ try {
 		lines: lines.map(l => l.coordinates.length) },
 		{ first: 1, moved: [153.01], stale: true, removed: 0, lines: [2, 2] });
 	console.log("Leaflet → 3D: one feature per marker, separate paths, same-ID flight move, stale status and removal passed");
+	if (process.env.MAPLIBRE_GL_JS) {
+		// Local MapLibre GL JS and two synthetic territories, no remote style,
+		// terrain or tiles. Inspect the composited colours over a white base.
+		const view = await browser.newPage({ viewport: { width: 540, height: 360 } });
+		await view.route("**/*", r => r.abort());
+		await view.setContent("<style>body{margin:0}#scene{height:360px}</style><div id=scene></div>");
+		await view.addScriptTag({ path: join(process.env.LEAFLET_DIR, "leaflet.js") });
+		await view.addScriptTag({ path: process.env.MAPLIBRE_GL_JS });
+		await view.addScriptTag({ content: bundle.text });
+		await view.evaluate(async () => {
+			const layer = new probe.IntvlGlobalTilesLayerProvider().create();
+			const style = layer._dwMb3DStyle;
+			const features = ["a", "b"].map((userHash, i) => {
+				const x = i ? 0.02 : -0.32;
+				return { type: "Feature", properties: { userHash, colour: "#ff0000" },
+					geometry: { type: "Polygon", coordinates: [[[x,-0.2],[x+0.3,-0.2],[x+0.3,0.2],[x,0.2],[x,-0.2]]] } };
+			});
+			style.sources.src = { type: "geojson", data: { type: "FeatureCollection", features } };
+			delete style.layers[0]["source-layer"];
+			delete style.layers[0].paint["fill-emissive-strength"]; // Mapbox lighting only
+			const mb = new maplibregl.Map({ container: "scene", center: [0, 0], zoom: 9, pitch: 45,
+				canvasContextAttributes: { preserveDrawingBuffer: true }, attributionControl: false, style: { version: 8, sources: {},
+					transition: { duration: 0 }, layers: [{ id: "bg", type: "background", paint: { "background-color": "#fff" } }] } });
+			await mb.once("load");
+			const ctrl = new probe.Mode3DController({});
+			ctrl._mbMap = mb;
+			ctrl._extractOverlayLayers = () => [];
+			ctrl._hideHiddenable = ctrl._syncTerrain = () => {};
+			ctrl._syncOverlays({ eachLayer: fn => fn(layer) }, mb);
+			await mb.once("idle");
+			const source = mb.getSource("dw-cust-0-src");
+			window.changePin = async key => {
+				layer._pin(key);
+				await mb.once("idle");
+				if (source !== mb.getSource("dw-cust-0-src")) throw new Error("Source replaced");
+				const canvas = document.createElement("canvas");
+				canvas.width = 540; canvas.height = 360;
+				const ctx = canvas.getContext("2d");
+				ctx.drawImage(mb.getCanvas(), 0, 0);
+				return [160, 380].map(x => ctx.getImageData(x, 180, 1, 1).data[1]);
+			};
+		});
+		for (const key of ["a", "b", ""]) {
+			const [left, right] = await view.evaluate(k => changePin(k), key);
+			if (process.env.SHOTS) await view.screenshot({ path: join(process.env.SHOTS, `pin-${key || "clear"}.png`) });
+			if (key) assert.ok((key === "a" ? right - left : left - right) > 100, `pin ${key}: ${left},${right}`);
+			else assert.ok(Math.abs(left - right) <= 1 && left > 50 && left < 180, `clear: ${left},${right}`);
+		}
+		console.log("MapLibre GL: both INTVL pins and clearing checked on the tilted map");
+	}
 } finally { await browser.close(); }

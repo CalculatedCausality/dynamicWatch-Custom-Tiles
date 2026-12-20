@@ -124,6 +124,10 @@ test("Wayback retries in place, once at a time, and only while it is on the map"
 		assert.equal(requests.length, 0, "a failed retry waits for the user");
 
 		layer.retryHist();
+		requests.pop().onload({ status: 200, responseText: '{"error":{"code":503}}' });
+		assert.equal(layer.canRetryHist(), true, "an error body is not an empty catalogue");
+
+		layer.retryHist();
 		layer._map = null;
 		layer.fire("remove");
 		layer._map = {};

@@ -88,7 +88,7 @@ Overlays toggle on top of whichever base layer is active. They're grouped by wha
 
 | Layer | Notes |
 |---|---|
-| **Live Flights** | Aircraft positions from OpenSky Network, refreshed every 10s |
+| **Live Flights** | Checks OpenSky Network every 10 seconds, waiting for slow replies. A failed update fades the aircraft until the next successful check. Positions disappear after a minute without an update. |
 | **Marine Vessels** | Checks MarineTraffic every 20 seconds, waiting for slow replies. Faded ships show the last position received when an update failed. Hover for the time of the last successful update. |
 | **Waze Traffic** | Waze live-map reports — police, crashes, hazards, closures — plus jams coloured by severity and active wazers, refreshed every 30s |
 | **INTVL Global Map** | The INTVL run-territory game's public global map. Hover (or long-press on a phone) a territory to see **who holds it**, their level and city, its size, the run that claimed it (distance, time, pace) and when. Everyone else's territory dims while you hover, so that runner's holdings stand out, with a count and total for the part of the map on screen. Runners who chose to be anonymous show as "Anonymous runner". A **leaderboard panel** (top right) ranks the runners holding the most territory on screen; click a runner to **pin** their territory lit (it stays pinned between visits), click again to unpin |
@@ -136,6 +136,8 @@ Overlays toggle on top of whichever base layer is active. They're grouped by wha
 ### Historical & Wayback scrubbers
 
 When **QLD Historical** is active, a horizontal scrubber bar appears at the top of the map with prev/next arrows, a range slider, and the current capture date. Slide or click the arrows to step through every capture available at the current view. Panning to a new area refreshes the catalog automatically. **Esri Wayback** uses the same scrubber to step through every World Imagery release going back to 2014, and **Vexcel Aerial** uses it to step through Vexcel's dated captures.
+
+If dates fail to load, choose **Retry** on the date bar. Vexcel keeps your selected photo while it checks for dates. **No imagery here** means the lookup returned no dates for this location.
 
 ### Vexcel obliques
 
@@ -374,7 +376,7 @@ bash tests/run.sh --ci   # plain text output
 
 [GitHub Actions](.github/workflows/tests.yml) runs the bundle check and the offline suite on every push to `main` and every pull request. The live endpoint checks can be started by hand from the Actions tab (**Run workflow** → tick *live*); browser checks that need a dynamic.watch login skip there.
 
-- **`unit.mjs`** (116 tests, no network) — pure helpers: tile geometry, MVT/protobuf decode, Cadastre formatters, historical-map URLs, OnTheHouse URL builders, INTVL date utilities, layer-provider factories, and layer-group registration. Loaded into a sandboxed `vm.createContext` via [`_loader.mjs`](tests/_loader.mjs) so the production code itself is what gets exercised.
+- **`unit.mjs`** (no network) — pure helpers: tile geometry, MVT/protobuf decode, Cadastre formatters, historical-map URLs, OnTheHouse URL builders, INTVL date utilities, layer-provider factories, and layer-group registration. Loaded into a sandboxed `vm.createContext` via [`_loader.mjs`](tests/_loader.mjs) so the production code itself is what gets exercised.
 - **Source-level regressions** (`polling-data-layer.mjs`, `viewport-layers.mjs`, `route-pois.mjs`, `route-profile.mjs`, `route-features.mjs`, `planner-toolbar.mjs`, `mode-3d-sync.mjs`, `aussie-bushwalking.mjs`, `hover-stack.mjs`, `pmtiles.mjs`, `userscript-menu.mjs`, `release-scripts.mjs`, `vexcel-*.mjs`, `lightpoll-token.mjs`; no network) — async overlay freshness/retries, route-POI geometry and waypoints, course points (creek crossings, track sections and climb detection), the elevation profile (Terrarium decoding and fetching with stubbed requests), the userscript menu and its redaction, the version-bump and release-notes scripts, and the Vexcel capture CLI with mocked services. `check-secrets.mjs` checks shipped source and bundle for embedded credentials.
 - **`smoke.sh`** (34 tests + 7 skips, ~15 s) — HTTP probe every public layer endpoint over Brisbane CBD: HTTP 200 + content-type + minimum body size. Mapbox Terrain-DEM is skipped unless `MAPBOX_TOKEN` is set.
 - **`shape.mjs`** (42 tests + 2 skips, ~15 s) — deep structural validation: PNG/JPEG magic-byte sniff, PBF decoded via the userscript's own `mvtDecode`, JSON field walks asserting every field the script reads. Also runs the full QLD CSRF token bootstrap, Apple DuckDuckGo → bootstrap chain, and the Esri Wayback catalog → release → tile pipeline end-to-end. Mapbox terrain probes are opt-in via `MAPBOX_TOKEN`.
@@ -384,6 +386,14 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.42.6
+
+- **Route POIs** counts a stop beside a sharp bend once when both legs share the same closest point. Passing the stop again on the way back still counts twice.
+- **Live Flights and Waze** now move existing markers in 3D. A failed flight update fades the aircraft and shows when the map last received its position. After a minute without an update, the aircraft disappears.
+- **3D overlays** draw each marker once and leave gaps between separate sections of a path.
+- **INTVL** shows a pinned runner’s actual rank among the runners in view, even below the top ten. Pins now highlight territories in 3D, where the popup also checks the capture date the same way as in 2D.
+- **Vexcel and Esri Wayback** offer Retry when dates fail to load. Vexcel keeps your chosen year through a failed lookup and checks for it again when dates return.
 
 ### Release notes — 7.42.5
 

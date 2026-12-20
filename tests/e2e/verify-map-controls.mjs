@@ -10,6 +10,7 @@ const { outputFiles: [bundle] } = await build({
 			export { CFG, DW_LAYER_GROUPS } from "./config.js";
 			export { LayerManagerUI } from "./ui/layer-manager-ui.js";
 			export { QldHistoricalLayerProvider } from "./providers/qld-imagery.js";
+			export { WaybackLayerProvider } from "./providers/wayback.js";
 			export { IntvlGlobalTilesLayerProvider } from "./providers/intvl-global.js";
 			export { createVexcelControl } from "./providers/vexcel.js";
 			export { makePanel } from "./lidar/panel.js";`,
@@ -76,9 +77,62 @@ try {
 	assert.equal(await label.textContent(), "1999-01-01  4/4");
 	assert.ok(await retry.isHidden());
 	await page.evaluate(() => {
-		panel.remove();
 		bar.remove();
 		hist.remove();
+		requests.length = 0;
+		const way = window.way = new probe.WaybackLayerProvider().create().addTo(m);
+		window.bar = probe.CustomTilesApp.prototype._makeHistoryBar({
+			layer: way, event: "histchange", getCount: way.getHistCount, getIdx: way.getHistIdx,
+			getLabel: way.getHistLabel, setIdx: way.setHistIdx, getState: way.getHistState,
+			canRetry: way.canRetryHist, retry: way.retryHist,
+		});
+		bar.addTo(m);
+		requests.shift().ontimeout();
+	});
+	const checkFailure = async provider => {
+		assert.equal(await label.textContent(), "Dates unavailable");
+		for (const width of [390, 320]) {
+			await resize(width);
+			await shot(`${provider}-${width}`);
+			assert.ok(await label.evaluate(e => e.scrollWidth <= e.clientWidth));
+			if (provider === "vexcel") {
+				const compass = await page.locator(".dw-vex-ctl").boundingBox();
+				const lidar = await page.locator(".dw-lidar-panel").boundingBox();
+				assert.ok(compass.y >= lidar.y + lidar.height, "Vexcel must clear the LiDAR controls");
+			}
+			await retry.tap({ trial: true });
+		}
+	};
+	await checkFailure("wayback");
+	await retry.tap();
+	assert.equal(await label.textContent(), "Loading…");
+	await page.evaluate(() => requests.shift().onload({ status: 200,
+		responseText: '{"2":{"itemTitle":"World Imagery (Wayback 2024-01-01)"}}' }));
+	assert.equal(await label.textContent(), "2024-01-01");
+	await page.evaluate(() => {
+		way.remove();
+		bar.remove();
+		const vex = window.vex = probe.createVexcelControl().addTo(m);
+		window.bar = probe.CustomTilesApp.prototype._makeHistoryBar({
+			layer: vex, event: "capturechange", getCount: vex.getCaptureCount, getIdx: vex.getCaptureIdx,
+			getLabel: vex.getCaptureDate, setIdx: vex.setCapture, getState: vex.getCaptureState,
+			canRetry: vex.canRetryCaptures, retry: vex.retryCaptures,
+			isUnchecked: () => vex.getCaptureState() === "loading",
+		});
+		bar.addTo(m);
+	});
+	await checkFailure("vexcel");
+	await page.evaluate(() => {
+		Object.assign(vex, { queried: false, captureFailed: false, captures: [{ year: "2025" }, { year: "2019" }], capIdx: 1 });
+		vex._fire("capturechange");
+	});
+	assert.equal(await label.textContent(), "Checking 2019…");
+	assert.ok(await label.evaluate(e => e.scrollWidth <= e.clientWidth));
+	await shot("checking-320");
+	await page.evaluate(() => {
+		bar.remove();
+		vex.remove();
+		panel.remove();
 		window.board = new probe.IntvlGlobalTilesLayerProvider().create().addTo(m);
 		window.show = hash => {
 			board._tileFeatures = new Map(hash ? [["fixture", [{ features: [{ props: {
@@ -95,11 +149,18 @@ try {
 		await resize(width);
 		await shot("leader-" + width);
 		for (const msg of ["", "No view from this direction at the current centre."]) {
-			await page.evaluate(text => probe.createVexcelControl().setBaseMsg(text), msg);
-			if (!await row.evaluate(el => {
+			// A tile arrival may replace the row between Playwright calls. Read
+			// the current row and hit-test it in the same browser task.
+			const misses = await page.evaluate(text => {
+				probe.createVexcelControl().setBaseMsg(text);
+				const el = document.querySelector(".dw-intvl-lb-row");
 				const r = el.getBoundingClientRect();
-				return [5, r.width / 2, r.width - 5].every(x => el.contains(document.elementFromPoint(r.left + x, r.top + r.height / 2)));
-			})) covered.push([width, msg]);
+				return [5, r.width / 2, r.width - 5].flatMap(x => {
+					const hit = document.elementFromPoint(r.left + x, r.top + r.height / 2);
+					return el.contains(hit) ? [] : [{ x, hit: hit?.className }];
+				});
+			}, msg);
+			if (misses.length) covered.push([width, msg, misses]);
 		}
 		await page.evaluate(() => probe.createVexcelControl().setBaseMsg(""));
 	}
@@ -110,6 +171,21 @@ try {
 	await page.evaluate(() => show("a"));
 	const retained = await focused();
 	const pressed = await row.getAttribute("aria-pressed");
+	await page.evaluate(() => {
+		const features = Array.from({ length: 125 }, (_, i) => ({ props: {
+			runId: String(i), userHash: i === 124 ? "a" : String(i), currentArea: 5000 - i,
+		} }));
+		board._tileFeatures = new Map([["fixture", [{ features }]]]);
+		board._renderBoard();
+	});
+	const pin = page.locator('.dw-intvl-lb-row[data-key="a"]');
+	await pin.scrollIntoViewIfNeeded();
+	assert.equal(await pin.locator(".dw-intvl-lb-n").textContent(), "125");
+	assert.ok(await pin.evaluate(el => {
+		const num = el.querySelector(".dw-intvl-lb-n"), swatch = el.querySelector(".dw-intvl-lb-sw");
+		return num.scrollWidth <= num.clientWidth && num.getBoundingClientRect().right < swatch.getBoundingClientRect().left;
+	}));
+	await shot("rank-320");
 	await page.evaluate(() => show("b"));
 	const clear = page.getByRole("button", { name: /clear pin/i });
 	const offscreen = await clear.isVisible();
@@ -157,5 +233,5 @@ try {
 	});
 	assert.deepEqual(prefs, { restored: true, stored: '["B"]', visible: true, checked: true, locked: true, hidden: 0 });
 	assert.deepEqual(errors, []);
-	console.log("Queensland date retry, LiDAR bar, INTVL pin, focus and Vexcel hit targets passed at 1440, 390 and 320 px");
+	console.log("QLD, Wayback and Vexcel date bars, LiDAR bar, INTVL rank, pin, focus, preferences and hit targets passed");
 } finally { await browser.close(); }

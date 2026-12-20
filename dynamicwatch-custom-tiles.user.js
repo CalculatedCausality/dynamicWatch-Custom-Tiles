@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.5
+// @version      7.42.6
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -1200,6 +1200,16 @@
     if (!Array.isArray(pairs)) return [];
     return pairs.map((p) => Array.isArray(p) && typeof p[1] === "string" ? p[1].trim() : "").filter(Boolean).slice(0, 5);
   }
+  function captureLine(props) {
+    const day = Number.isFinite(props.startTime) ? new Date((props.startTime + CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS) * 864e5) : null;
+    const recorded = intvlTrustedActivityTime(props.activityId, day);
+    const date = recorded || day;
+    if (!date || isNaN(date)) return "Capture date unknown";
+    const format = { day: "numeric", month: "short", year: "numeric" };
+    const label = recorded ? "Recorded " + date.toLocaleString(void 0, { ...format, hour: "numeric", minute: "2-digit" }) : "Captured " + date.toLocaleDateString(void 0, format);
+    const ago = intvlAgo(date);
+    return ago ? `${label} <span class="dw-cad-sub">(${ago})</span>` : label;
+  }
   function intvlTooltipHtml(props, opts) {
     const p = props || {}, o = opts || {};
     const swatch = `<span style="display:inline-block;width:10px;height:10px;background:${_safeColor(p.colour, "#3b82f6")};border:1px solid #444;vertical-align:middle"></span>`;
@@ -1215,7 +1225,7 @@
     if (shared.length) lines.push(`Shared with ${_escHtml(shared.join(", "))}`);
     const run = intvlRunLine(p);
     if (run) lines.push(_escHtml(run));
-    if (o.when) lines.push(o.when);
+    lines.push(o.when || captureLine(p));
     const st = o.stats;
     if (st && st.count > 1) {
       lines.push(`<span class="dw-cad-sub">Holds ${st.count} territories on this part of the map, ${_escHtml(intvlArea(st.area))} in all</span>`);
@@ -1243,12 +1253,17 @@
       o.area += Number(p.currentArea) || 0;
       if (typeof p.startTime === "number" && p.startTime > o.latest) o.latest = p.startTime;
     }
-    return [...byOwner.values()].sort((a, b2) => b2.area - a.area || b2.count - a.count).slice(0, limit || 10);
+    const rows = [...byOwner.values()].sort((a, b2) => b2.area - a.area || b2.count - a.count || (a.key < b2.key ? -1 : 1));
+    rows.forEach((r, i) => {
+      const above = rows[i - 1];
+      r.rank = above && above.area === r.area && above.count === r.count ? above.rank : i + 1;
+    });
+    return rows.slice(0, limit || 10);
   }
   function intvlLeaderboardHtml(rows, pinned) {
     const clear = pinned && !rows.some((r) => r.key === pinned) ? `<button type="button" class="dw-intvl-lb-row dw-intvl-lb-row--pinned" data-key="${_escHtml(pinned)}">Clear pinned runner</button>` : "";
     if (!rows.length) return clear + `<div class="dw-intvl-lb-empty">No territories loaded here yet.</div>`;
-    return clear + rows.map((r, i) => `<button type="button" class="dw-intvl-lb-row${r.key === pinned ? " dw-intvl-lb-row--pinned" : ""}" aria-pressed="${r.key === pinned}" data-key="${_escHtml(r.key)}" title="${r.key === pinned ? "Unpin" : "Pin this runner's territory"}"><span class="dw-intvl-lb-n">${i + 1}</span><span class="dw-intvl-lb-sw" style="background:${_safeColor(r.colour, "#3b82f6")}"></span><span class="dw-intvl-lb-name">${_escHtml(r.name || "Anonymous runner")}</span><span class="dw-intvl-lb-fig">${_escHtml(intvlArea(r.area))} · ${r.count}</span></button>`).join("");
+    return clear + rows.map((r, i) => `<button type="button" class="dw-intvl-lb-row${r.key === pinned ? " dw-intvl-lb-row--pinned" : ""}" aria-pressed="${r.key === pinned}" data-key="${_escHtml(r.key)}" title="${r.key === pinned ? "Unpin" : "Pin this runner's territory"}"><span class="dw-intvl-lb-n">${r.rank || i + 1}</span><span class="dw-intvl-lb-sw" style="background:${_safeColor(r.colour, "#3b82f6")}"></span><span class="dw-intvl-lb-name">${_escHtml(r.name || "Anonymous runner")}</span><span class="dw-intvl-lb-fig">${_escHtml(intvlArea(r.area))} · ${r.count}</span></button>`).join("");
   }
 
   // src/runtime/mode-3d.js
@@ -1700,10 +1715,8 @@
     // render each group as one or more Mapbox GeoJSON layers. This
     // is how Geocaches, Live Flights, Marine Vessels, National
     // Parks, OIM Power / Telecoms / Water all get into 3D —
-    // they're all Leaflet shapes underneath. Live-data panes
-    // (Flights/Vessels) refresh by replacing their child layers,
-    // which fires layeradd/layerremove → our debounced _fullResync
-    // picks it up within 40 ms.
+    // they're all Leaflet shapes underneath. Providers that move existing
+    // markers without adding/removing layers also fire dw:shapeschange.
     _renderLeafletShapes(map, mbMap) {
       if (!mbMap.isStyleLoaded || !mbMap.isStyleLoaded()) {
         if (!this._shapesRetryPending) {
@@ -1724,7 +1737,10 @@
         }
         return b;
       };
+      const seen = /* @__PURE__ */ new Set();
       const visit = (lyr) => {
+        if (seen.has(lyr)) return;
+        seen.add(lyr);
         if (lyr instanceof L.LayerGroup) {
           lyr.eachLayer(visit);
           return;
@@ -1774,17 +1790,20 @@
         } else if (lyr instanceof L.Polyline) {
           const ll = lyr.getLatLngs();
           if (!ll || !ll.length) return;
-          const flat = (Array.isArray(ll[0]) ? ll.flat(Infinity) : ll).filter((p) => p && typeof p.lat === "number");
-          if (flat.length < 2) return;
-          bucket(pane).lines.push({
-            type: "Feature",
-            geometry: { type: "LineString", coordinates: flat.map((p) => [p.lng, p.lat]) },
-            properties: {
-              color: opts.color || "#888",
-              opacity: opts.opacity != null ? opts.opacity : 1,
-              weight: opts.weight || 2
-            }
-          });
+          const addPart = (part) => {
+            if (Array.isArray(part[0])) return part.forEach(addPart);
+            if (part.length < 2) return;
+            bucket(pane).lines.push({
+              type: "Feature",
+              geometry: { type: "LineString", coordinates: part.map((p) => [p.lng, p.lat]) },
+              properties: {
+                color: opts.color || "#888",
+                opacity: opts.opacity != null ? opts.opacity : 1,
+                weight: opts.weight || 2
+              }
+            });
+          };
+          addPart(ll);
         } else if (lyr instanceof L.CircleMarker || lyr instanceof L.Circle) {
           const p = lyr.getLatLng?.();
           if (!p) return;
@@ -2003,14 +2022,7 @@
           mbMap.getCanvas().style.cursor = "";
         });
       };
-      bind("dw-cust-0-fill", (f) => {
-        const p = f.properties || {};
-        const swatch = p.colour ? `<span style="display:inline-block;width:12px;height:12px;background:${_safeColor(p.colour, "#3b82f6")};border:1px solid #888;vertical-align:middle;margin-right:6px;"></span>` : "";
-        const area = p.currentArea != null ? intvlArea(p.currentArea) : "?";
-        const dt = p.activityId ? intvlActivityTime(p.activityId) : null;
-        const ago = dt ? intvlAgo(dt) : "";
-        return `${swatch}<b>${area}</b>` + (ago ? `<br><span style="font-size:11px;color:#666">${ago}</span>` : "");
-      });
+      bind("dw-cust-0-fill", (f) => intvlTooltipHtml(f.properties));
       bind("dw-shapes-point-dwGeocachingPane", (f) => {
         const p = f.properties || {};
         if (!p.name && !p.code) return "";
@@ -2102,6 +2114,13 @@
         this._reloadHooks.add(lyr);
         const handler = (event) => {
           if (!this._mbMap) return;
+          if (event.type === "dw:paintchange") {
+            const i = this._overlayCustoms?.findIndex((entry) => entry.lyr === lyr);
+            const id = `dw-cust-${i}-${event.id}`;
+            if (i >= 0 && this._mbMap.getLayer(id))
+              this._mbMap.setPaintProperty(id, event.property, event.value);
+            return;
+          }
           if (lyr._dwMbTerrain) return this._syncOverlays(map, this._mbMap);
           if (["dw:tileschange", "histchange", "capturechange"].includes(event.type))
             return this._fullResync(map, this._mbMap);
@@ -2896,7 +2915,7 @@
         clearTimeout(heavyDebounce);
         clearTimeout(lightDebounce);
       };
-      map.on("baselayerchange layeradd layerremove", this._baseTracker);
+      map.on("baselayerchange layeradd layerremove dw:shapeschange", this._baseTracker);
     }
     // Swap the active base + re-mirror all overlays + redraw the
     // route. The base goes via setTiles() if available, otherwise a
@@ -2944,7 +2963,7 @@
     }
     _unwireBasemapTracker(map) {
       if (this._baseTracker) {
-        map.off("baselayerchange layeradd layerremove", this._baseTracker);
+        map.off("baselayerchange layeradd layerremove dw:shapeschange", this._baseTracker);
         this._baseTracker = null;
       }
       if (this._baseTrackerTimers) {
@@ -5167,6 +5186,9 @@
     const gap = Math.max(index.radius * 4, 400);
     const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
     const lapped = (group2, hit) => hit.enter.along - group2.exit.along > 1 && distance(hit.enter, group2.enter) < distance(hit.enter, group2.exit);
+    const same = (a, b) => Math.abs(a - b) < 0.01;
+    const atStart = (hit, g) => same(hit.along, g.enter.along);
+    const atEnd = (hit, g) => same(hit.along, g.exit.along);
     const passes = [];
     let group = null;
     for (const hit of hits) {
@@ -5179,16 +5201,25 @@
           ny: hit.ny,
           part: hit.part,
           enter: hit.enter,
-          exit: hit.exit
+          exit: hit.exit,
+          firstLow: hit,
+          lastLow: hit
         };
         passes.push(group);
       } else {
         group.last = hit.along;
         group.exit = hit.exit;
+        if (atEnd(group.firstLow, group.firstLow) && !atStart(hit, hit)) group.firstLow = hit;
+        if (!atStart(hit, hit)) group.lastLow = hit;
         if (hit.offset < group.best.offset) group.best = hit;
       }
     }
-    return passes.map(({ best }) => ({ along: best.along, offset: best.offset }));
+    const joined = (a, b) => a && b && a.part === b.part && same(a.exit.along, b.enter.along);
+    return passes.filter((g, i) => {
+      const prev = passes[i - 1], next = passes[i + 1];
+      if (joined(prev, g) && atStart(g.best, g) && same(prev.lastLow.along, prev.best.along)) return false;
+      return !(joined(g, next) && atEnd(g.best, g) && !atStart(next.best, next) && same(next.firstLow.along, next.best.along));
+    }).map(({ best }) => ({ along: best.along, offset: best.offset }));
   }
   function routeSignature(paths) {
     let h = 2166136261, n = 0;
@@ -9972,13 +10003,13 @@
           }
           const seen = /* @__PURE__ */ new Set(), caps = [];
           for (const f of data.features) {
-            const c = f.properties && f.properties.collection;
-            if (!c || seen.has(c)) continue;
+            const c = f?.properties?.collection;
+            if (typeof c !== "string" || !c.trim() || seen.has(c)) continue;
             seen.add(c);
             caps.push({ collection: c, year: _vexcelCollectionYear(c) });
           }
           caps.sort((a, b) => String(b.year).localeCompare(String(a.year)));
-          cb(caps.length ? caps : null);
+          cb(data.features.length && !caps.length ? null : caps);
         }
       );
     });
@@ -10011,6 +10042,9 @@
       atKey: "",
       captures: [],
       capIdx: 0,
+      lastChoice: null,
+      // capture chosen before the list was lost
+      captureFailed: false,
       band: "rgb",
       frameBand: "rgb",
       obModel: null,
@@ -10055,13 +10089,14 @@
     const dirBtns = [...el.querySelectorAll(".dw-vex-dir[data-dir]")];
     const irBtn = el.querySelector(".dw-vex-ir");
     const flatBtn = el.querySelector(".dw-vex-flat");
+    const curCapture = () => ctl.captures[ctl.capIdx] || ctl.lastChoice;
     const curCollection = () => {
-      const cap = ctl.captures[ctl.capIdx];
+      const cap = curCapture();
       return cap ? cap.collection : "";
     };
     const obliqueCollection = () => {
       if (!ctl.obModel) return curCollection();
-      const cap = ctl.captures[ctl.capIdx];
+      const cap = curCapture();
       const exact = ctl.obModel.captures.find((c) => c.collection === curCollection());
       if (exact) return exact.collection;
       const sameYear = cap && ctl.obModel.captures.find((c) => c.year === cap.year);
@@ -10342,6 +10377,12 @@
     ctl.getCaptureCount = () => ctl.captures.length;
     ctl.getCaptureIdx = () => ctl.capIdx;
     ctl.getCaptureState = () => !ctl.queried ? "loading" : ctl.captures.length ? "ready" : "empty";
+    ctl.canRetryCaptures = () => ctl.captureFailed;
+    ctl.retryCaptures = () => {
+      if (!ctl._map || !ctl.captureFailed || !ctl.queried) return;
+      ctl.atKey = "";
+      refreshCaptures();
+    };
     ctl.getCaptureDate = (i) => ctl.captures[i] ? ctl.captures[i].year : "";
     const applyCaptureSelection = (reloadOblique) => {
       const cap = ctl.captures[ctl.capIdx];
@@ -10374,6 +10415,17 @@
       if (!ctl.queried) setTimeout(refreshCaptures, 0);
     };
     let refreshTimer = null, frameTimer = null, modelTimer = null;
+    const clearCaptures = (failed) => {
+      const older = !!_vexLayer?._dwVexColl;
+      const cap = curCapture();
+      ctl.captureFailed = failed;
+      ctl.lastChoice = failed || older ? cap : null;
+      ctl.captures = [];
+      ctl.capIdx = 0;
+      ctl.queried = true;
+      ctl._fire("capturechange");
+      markActiveDir();
+    };
     const refreshCaptures = () => {
       if (!ctl._map) return;
       const c = ctl._map.getCenter();
@@ -10397,9 +10449,7 @@
       }
       if (!_vexcelTokenValid(_getStoredToken()) && !_hasCreds()) {
         ctl.atKey = key;
-        ctl.captures = [];
-        ctl.queried = true;
-        ctl._fire("capturechange");
+        clearCaptures(true);
         return;
       }
       ctl.queried = false;
@@ -10411,15 +10461,21 @@
         const current = ctl._map && ctl._map.getCenter();
         const currentKey = current && current.lat.toFixed(4) + "," + current.lng.toFixed(4);
         if (!ctl._map || generation !== ctl.captureGen || currentKey !== key) {
-          if (ctl.capturePendingKey === key) ctl.capturePendingKey = "";
+          if (generation === ctl.captureGen && ctl.capturePendingKey === key) ctl.capturePendingKey = "";
           return;
         }
         ctl.capturePendingKey = "";
         ctl.atKey = key;
-        const previousCaps = ctl.captures, previousIdx = ctl.capIdx;
-        ctl.captures = caps || [];
+        if (!caps || !caps.length) {
+          clearCaptures(!caps);
+          return;
+        }
+        const chosen = curCapture();
+        ctl.captures = caps;
+        ctl.captureFailed = false;
         ctl.queried = true;
-        ctl.capIdx = selectCaptureIndex(previousCaps, previousIdx, ctl.captures);
+        ctl.capIdx = selectCaptureIndex([chosen], 0, caps);
+        ctl.lastChoice = null;
         const changed = curCollection() !== previous;
         applyCaptureSelection(changed);
       });
@@ -10756,7 +10812,7 @@
     _fetchCatalog() {
       if (this._fetching || this._releases) return;
       this._fetching = true;
-      this._failed = false;
+      if (this._failed) this._layerRef?.fire("histchange");
       cachedFetch(
         "wayback_catalog",
         24 * 3600 * 1e3,
@@ -10765,10 +10821,15 @@
             done(err, null);
             return;
           }
-          const releases = Object.entries(data).filter(([, item]) => item.itemTitle).map(([key, item]) => ({
+          const entries = data && typeof data === "object" && !Array.isArray(data) && Object.entries(data);
+          const releases = (entries || []).filter(([key, item]) => /^\d+$/.test(key) && typeof item?.itemTitle === "string" && item.itemTitle.trim()).map(([key, item]) => ({
             releaseNum: parseInt(key, 10),
             label: item.itemTitle.replace(/^World Imagery \(Wayback /, "").replace(/\)$/, "")
           }));
+          if (!entries || entries.length && !releases.length) {
+            done(new Error("Invalid Wayback catalogue"), null);
+            return;
+          }
           releases.sort((a, b) => a.label < b.label ? 1 : a.label > b.label ? -1 : 0);
           done(null, releases);
         }),
@@ -10810,7 +10871,11 @@
       this._layerRef = layer;
       layer._dwMb3DReloadOn = ["histchange"];
       layer.getHistCount = () => provider._releases ? provider._releases.length : 0;
-      layer.getHistState = () => provider._releases ? provider._releases.length ? "ready" : "empty" : provider._failed ? "empty" : "loading";
+      layer.getHistState = () => provider._releases ? provider._releases.length ? "ready" : "empty" : provider._failed && !provider._fetching ? "empty" : "loading";
+      layer.canRetryHist = () => provider._failed;
+      layer.retryHist = () => {
+        if (layer._map && provider._failed) provider._fetchCatalog();
+      };
       layer.getHistIdx = () => provider._idx;
       layer.getHistLabel = (i) => {
         if (!provider._releases) return null;
@@ -11433,19 +11498,33 @@
   }
 
   // src/providers/live-data.js
+  var validPosition = (x, y) => Number.isFinite(x) && Math.abs(x) <= 180 && Number.isFinite(y) && Math.abs(y) <= 90;
+  var STALE_COLOR_3D = "#9E9E9E";
+  var STALE_OPACITY = 0.5;
   var FlightsLayerProvider = class extends LayerProvider {
     create() {
       const OPENSKY = "https://opensky-network.org/api/states/all";
+      const markStale = (group) => {
+        if (!group._dwFlights?.size || group._dwStale) return;
+        group._dwStale = true;
+        const note = "Not updated since " + new Date(group._dwReceived).toLocaleTimeString();
+        for (const m of group._dwFlights.values()) {
+          if (!group.hasLayer(m)) continue;
+          m.setOpacity(STALE_OPACITY);
+          m.setTooltipContent(m._dwTip + esc`<br><i>${note}</i>`);
+          m._dwData = { name: `${m._dwData.name}: ${note}`, color: STALE_COLOR_3D };
+        }
+        group._map.fire("dw:shapeschange");
+      };
       const renderStates = (group, states) => {
         const prev = group._dwFlights instanceof Map ? group._dwFlights : /* @__PURE__ */ new Map();
         const next = /* @__PURE__ */ new Map();
         for (const s of states) {
           const lon = s[5], lat = s[6];
-          if (lon == null || lat == null) continue;
           const id = s[0];
-          if (!id || next.has(id)) continue;
-          const callsign = (s[1] || "").trim() || s[0];
-          const track = s[10] || 0;
+          if (next.has(id)) continue;
+          const callsign = String(s[1] || "").trim() || id;
+          const track = Number.isFinite(s[10]) ? s[10] : 0;
           const onGround = s[8];
           const altM = s[7];
           const speedMs = s[9];
@@ -11465,6 +11544,7 @@
           let m = prev.get(id);
           if (m && group.hasLayer(m)) {
             m.setLatLng([lat, lon]);
+            if (group._dwStale) m.setOpacity(1);
             if (m._dwIconKey !== plane) {
               m.setIcon(icon);
               m._dwIconKey = plane;
@@ -11479,12 +11559,23 @@
             }).bindTooltip(tip, { className: "dw-flight-tip", sticky: true }).addTo(group);
             m._dwIconKey = plane;
           }
+          m._dwTip = tip;
+          m._dwData = { name: callsign };
           next.set(id, m);
         }
         for (const m of prev.values()) {
           if (group.hasLayer(m)) group.removeLayer(m);
         }
+        if (!group._dwFlights) group.once("remove", () => clearTimeout(group._dwExpiry));
         group._dwFlights = next;
+        group._dwStale = false;
+        group._dwReceived = Date.now();
+        clearTimeout(group._dwExpiry);
+        if (next.size) group._dwExpiry = setTimeout(() => {
+          group.clearLayers();
+          next.clear();
+        }, 6e4);
+        group._map.fire("dw:shapeschange");
       };
       const FlightsLayer = pollingDataLayer({
         pane: "dwFlightsPane",
@@ -11497,8 +11588,12 @@
           const url = OPENSKY + "?lamin=" + b.getSouth().toFixed(3) + "&lomin=" + b.getWest().toFixed(3) + "&lamax=" + b.getNorth().toFixed(3) + "&lomax=" + b.getEast().toFixed(3);
           gmJsonGet(url, (err, data) => {
             done();
-            if (err || !data || !isCurrent()) return;
-            renderStates(group, data.states || []);
+            if (!isCurrent()) return;
+            if (err || !(data?.states === null || Array.isArray(data?.states))) return markStale(group);
+            const states = data.states || [];
+            const valid = states.filter((s) => Array.isArray(s) && typeof s[0] === "string" && s[0] && validPosition(s[5], s[6]));
+            if (states.length && !valid.length) return markStale(group);
+            renderStates(group, valid);
           });
         }
       });
@@ -11657,8 +11752,8 @@
           next.set(key, lyr);
         };
         for (const a of data.alerts || []) {
-          const loc = a.location;
-          if (!a.id || !loc || loc.x == null || loc.y == null) continue;
+          const loc = a?.location;
+          if (!a?.id || !loc || !validPosition(loc.x, loc.y)) continue;
           const style = ALERT_STYLE[a.type] || DEFAULT_STYLE;
           const title = alertTitle(a);
           const meta = [placeStr(a), agoStr(a.pubMillis)].filter(Boolean).join(" · ");
@@ -11670,29 +11765,32 @@
           const byStr = by ? esc`<br><span class="dw-cad-sub">via ${by}</span>` : "";
           const metaStr = meta || thumbStr ? esc`<br><span class="dw-cad-sub">${meta}${thumbStr}</span>` : "";
           const tip = esc`<b>${style.glyph} ${title}</b>` + descStr + metaStr + byStr;
+          const details = { color: style.color, name: title + (a.street ? " — " + a.street : "") };
+          const alertIcon = () => L.divIcon({
+            className: "dw-waze-icon",
+            html: `<div style="background:${style.color};width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,.6);">${style.glyph}</div>`,
+            iconSize: [22, 22],
+            iconAnchor: [11, 11]
+          });
           keep("a:" + a.id, () => {
-            const icon = L.divIcon({
-              className: "dw-waze-icon",
-              html: `<div style="background:${style.color};width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,.6);">${style.glyph}</div>`,
-              iconSize: [22, 22],
-              iconAnchor: [11, 11]
-            });
             const m = L.marker([loc.y, loc.x], {
-              icon,
+              icon: alertIcon(),
               pane: "dwWazePane",
               interactive: true
             }).bindTooltip(tip, { className: "dw-waze-tip", sticky: true });
-            m._dwData = {
-              color: style.color,
-              name: title + (a.street ? " — " + a.street : "")
-            };
+            m._dwData = details;
             return m;
-          }, (m) => m.setTooltipContent(tip));
+          }, (m) => {
+            m.setLatLng([loc.y, loc.x]);
+            if (m._dwData.color !== details.color) m.setIcon(alertIcon());
+            m._dwData = details;
+            m.setTooltipContent(tip);
+          });
         }
         for (const j of data.jams || []) {
-          if (j.id == null || !Array.isArray(j.line) || j.line.length < 2)
+          if (j?.id == null || !Array.isArray(j.line) || j.line.length < 2)
             continue;
-          const pts = j.line.filter((p) => p && p.x != null && p.y != null).map((p) => [p.y, p.x]);
+          const pts = j.line.filter((p) => p && validPosition(p.x, p.y)).map((p) => [p.y, p.x]);
           if (pts.length < 2) continue;
           const level = Math.max(0, Math.min(5, j.level || 0));
           const color = JAM_COLORS[level];
@@ -11725,8 +11823,8 @@
           );
         }
         for (const u of data.users || []) {
-          const loc = u.location;
-          if (u.id == null || loc == null || loc.x == null || loc.y == null)
+          const loc = u?.location;
+          if (u?.id == null || !loc || !validPosition(loc.x, loc.y))
             continue;
           const named = u.userName && u.userName !== "guest" ? u.userName : "";
           const title = named || "Active Waze driver";
@@ -11746,6 +11844,7 @@
             return m;
           }, (m) => {
             m.setLatLng([loc.y, loc.x]);
+            m._dwData.name = title;
             if (m._dwEmoji !== emoji) {
               m.setIcon(wazerIcon(emoji));
               m._dwEmoji = emoji;
@@ -11757,6 +11856,7 @@
           if (group.hasLayer(lyr)) group.removeLayer(lyr);
         }
         group._dwWaze = next;
+        group._map.fire("dw:shapeschange");
       };
       const WazeLayer = pollingDataLayer({
         pane: "dwWazePane",
@@ -11793,8 +11893,6 @@
     create() {
       const MAX_TILES2 = 25;
       const MAX_STALE_MS = 10 * 60 * 1e3;
-      const STALE_OPACITY = 0.5;
-      const STALE_COLOR_3D = "#9E9E9E";
       const MT_BASE = "https://www.marinetraffic.com/getData/get_data_json_4";
       function latLonToTile(lat, lon, z) {
         lat = Math.max(-85.0511, Math.min(85.0511, lat));
@@ -13412,6 +13510,7 @@
           }
           this._highlight = "";
           this._setHighlight("");
+          this._syncPin();
           this._lb = L.DomUtil.create("div", "dw-intvl-lb leaflet-control", map.getContainer());
           this._lb.innerHTML = `<button type="button" class="dw-intvl-lb-head" aria-expanded="true">INTVL leaders on screen</button><div class="dw-intvl-lb-rows"></div>`;
           L.DomEvent.disableClickPropagation(this._lb);
@@ -13494,7 +13593,14 @@
           } catch (_) {
           }
           this._setHighlight(this._hoverKey || "");
+          this._syncPin();
           this._renderBoard();
+        },
+        _syncPin() {
+          const fill = this._dwMb3DStyle.layers[0];
+          const value = this._pinned ? ["case", ["==", ["get", "userHash"], this._pinned], LIT_ALPHA, DIM_ALPHA] : FILL_ALPHA;
+          fill.paint = { ...fill.paint, "fill-opacity": value };
+          this.fire("dw:paintchange", { id: fill.id, property: "fill-opacity", value });
         },
         _queueBoard() {
           clearTimeout(this._boardTimer);
@@ -13503,20 +13609,14 @@
         _renderBoard() {
           if (!this._lb || !this._map) return;
           const b = this._map.getBounds();
-          const rows = intvlLeaderboard(
+          const all = intvlLeaderboard(
             this._tileFeatures ? this._tileFeatures.values() : [],
             { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-            10
+            Infinity
           );
-          if (this._pinned && !rows.some((r) => r.key === this._pinned)) {
-            const all = intvlLeaderboard(
-              this._tileFeatures ? this._tileFeatures.values() : [],
-              { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-              1e6
-            );
-            const mine = all.find((r) => r.key === this._pinned);
-            if (mine) rows.push(mine);
-          }
+          const mine = this._pinned && all.find((r, i) => i >= 10 && r.key === this._pinned);
+          const rows = all.slice(0, 10);
+          if (mine) rows.push(mine);
           const list = this._lb.querySelector(".dw-intvl-lb-rows");
           const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
           list.innerHTML = intvlLeaderboardHtml(rows, this._pinned);
@@ -13628,35 +13728,9 @@
                 return;
               }
               this._lastFeatKey = featKey;
-              let dayDate = null;
-              if (typeof f.props.startTime === "number") {
-                const unixDay = f.props.startTime + CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS;
-                dayDate = new Date(unixDay * 86400 * 1e3);
-              }
-              const actDate = intvlTrustedActivityTime(f.props.activityId, dayDate);
-              const fmtDay = (d) => d.toLocaleDateString(
-                void 0,
-                { day: "numeric", month: "short", year: "numeric" }
-              );
-              const fmtDateTime = (d) => d.toLocaleString(void 0, {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-                hour: "numeric",
-                minute: "2-digit"
-              });
-              let whenLine;
-              if (actDate) {
-                whenLine = `Recorded ${fmtDateTime(actDate)} <span class="dw-cad-sub">(${intvlAgo(actDate)})</span>`;
-              } else if (dayDate) {
-                whenLine = `Captured ${fmtDay(dayDate)} <span class="dw-cad-sub">(${intvlAgo(dayDate)})</span>`;
-              } else {
-                whenLine = "Capture date unknown";
-              }
               const owner = intvlOwnerKey(f.props);
               this._setHighlight(owner);
               const html = intvlTooltipHtml({ ...f.props, colour: f.colour }, {
-                when: whenLine,
                 stats: intvlOwnerStats(this._tileFeatures.values(), owner)
               });
               this._tooltip.setLatLng(latlng).setContent(html);
@@ -13678,6 +13752,7 @@
         opacity: 1,
         pane: "dwIntvlGlobalPane"
       });
+      layer._dwMb3DReloadOn = ["dw:paintchange"];
       layer._dwMb3DStyle = {
         sources: {
           src: {
@@ -13704,7 +13779,7 @@
               ["to-color", ["get", "colour"]],
               "#888"
             ],
-            "fill-opacity": 0.55,
+            "fill-opacity": FILL_ALPHA,
             "fill-emissive-strength": 0.85
           }
         }]
@@ -20753,7 +20828,11 @@
           getIdx: () => vexCtl.getCaptureIdx(),
           setIdx: (i) => vexCtl.setCapture(i),
           getLabel: (i) => vexCtl.getCaptureDate(i),
-          getState: () => vexCtl.getCaptureState()
+          getState: () => vexCtl.getCaptureState(),
+          // Until a new place answers, the bar still holds the last one's dates.
+          isUnchecked: () => vexCtl.getCaptureState() === "loading",
+          canRetry: vexCtl.canRetryCaptures,
+          retry: vexCtl.retryCaptures
         });
         const wayLyr = addBase(CFG.LAYER_WAYBACK, new WaybackLayerProvider());
         this.waybackHistControl = this._makeHistoryBar({
@@ -20763,7 +20842,9 @@
           getIdx: () => wayLyr.getHistIdx(),
           setIdx: (i) => wayLyr.setHistIdx(i),
           getLabel: (i) => wayLyr.getHistLabel(i),
-          getState: () => wayLyr.getHistState()
+          getState: () => wayLyr.getHistState(),
+          canRetry: wayLyr.canRetryHist,
+          retry: wayLyr.retryHist
         });
         addBase(CFG.LAYER_QLD, new QldGlobeLayerProvider(this.qldToken));
         const qldLyr = addBase(
@@ -21426,6 +21507,7 @@
         }
         const s = lab ? String(lab) : "?";
         const trimmed = s.length > 10 && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
+        if (adapter.isUnchecked?.()) return `Checking ${trimmed}…`;
         return count > 1 ? `${trimmed}  ${idx + 1}/${count}` : trimmed;
       };
       const update = () => {
@@ -21903,10 +21985,16 @@
         ".dw-intvl-tip b { font-weight: 700; }",
         ".dw-intvl-lb { position: absolute; top: 60px; right: 10px; z-index: 800; width: 230px; background: rgba(255,255,255,.96); border: 1px solid #999; border-radius: 8px; font-size: 12px; box-shadow: 0 1px 6px rgba(0,0,0,.25); overflow: hidden; }",
         ".leaflet-container:has(> .dw-map-bars) .dw-intvl-lb { top: 96px; }",
+        // Leave room for the folded LiDAR bar below the date slider.
+        "@media (max-width: 1150px) {",
+        "  .leaflet-container:has(> .dw-map-bars > :nth-child(2)) { --dw-stack-offset: 24px; }",
+        "  .leaflet-container:has(> .dw-map-bars > :nth-child(2)) .dw-vex-ctl { top:108px; }",
+        "  .leaflet-container:has(> .dw-map-bars > :nth-child(2)) .dw-intvl-lb { top:108px; }",
+        "}",
         ".leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl) .dw-intvl-lb { right: 205px; }",
         "@media (max-width: 460px) {",
-        "  .leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl) .dw-intvl-lb { top: 236px; right: 10px; }",
-        "  .leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl .dw-vex-basemsg:not(:empty)) .dw-intvl-lb { top: 320px; }",
+        "  .leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl) .dw-intvl-lb { top: calc(236px + var(--dw-stack-offset, 0px)); right: 10px; }",
+        "  .leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl .dw-vex-basemsg:not(:empty)) .dw-intvl-lb { top: calc(320px + var(--dw-stack-offset, 0px)); }",
         "  .leaflet-container:has(> .dw-vex-ctl) .dw-intvl-lb-rows { max-height:clamp(32px,calc(100vh - 420px),260px); }",
         "}",
         "@media (max-width: 1023px) {",
@@ -21922,7 +22010,7 @@
         ".dw-intvl-lb button:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }",
         ".dw-intvl-lb-row:hover { background: #eff6ff; }",
         ".dw-intvl-lb-row--pinned { background: #dbeafe; font-weight: 700; }",
-        ".dw-intvl-lb-n { width: 14px; color: #6b7280; text-align: right; }",
+        ".dw-intvl-lb-n { flex: none; min-width: 14px; color: #6b7280; text-align: right; }",
         ".dw-intvl-lb-sw { flex: none; width: 10px; height: 10px; border: 1px solid #444; }",
         ".dw-intvl-lb-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
         ".dw-intvl-lb-fig { color: #374151; white-space: nowrap; }",

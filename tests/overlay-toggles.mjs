@@ -27,7 +27,7 @@ class Events {
 		return this;
 	}
 	fire(name, event = {}) {
-		for (const h of [...(this.handlers[name] || [])]) h.fn.call(h.ctx || this, event);
+		for (const h of [...(this.handlers[name] || [])]) h.fn.call(h.ctx || this, { type: name, ...event });
 	}
 }
 
@@ -318,6 +318,64 @@ test("INTVL highlights the visible tile after a quick off and on", (t) => {
 	map.remove(layer);
 	assert.equal(layer._tileCtx.size, 0);
 	assert.equal(layer._tileFeatures.size, 0);
+});
+
+test("INTVL 3D uses the saved pin and changes the fill without replacing the vector source", async t => {
+	setUp(t);
+	const { Mode3DController } = await import("../src/runtime/mode-3d.js");
+	const map = new TestMap(11, boardView);
+	const layer = new IntvlGlobalTilesLayerProvider().create();
+	const original = globalThis.GM_getValue;
+	globalThis.GM_getValue = () => "r1";
+	t.after(() => { globalThis.GM_getValue = original; });
+	map.add(layer);
+	layer._renderBoard = () => {};
+	map.eachLayer = fn => fn(layer);
+	let opacity, adds = 0;
+	const mb = {
+		getStyle: () => ({}), setTerrain() {}, getLayer: id => id === "dw-cust-0-fill",
+		addSource() { adds++; }, addLayer(spec) { opacity = spec.paint["fill-opacity"]; },
+		setPaintProperty(id, key, value) {
+			assert.equal(id, "dw-cust-0-fill");
+			assert.equal(key, "fill-opacity");
+			opacity = value;
+		},
+	};
+	const ctrl = new Mode3DController({});
+	ctrl._mbMap = mb;
+	ctrl._hideHiddenable = () => {};
+	ctrl._extractOverlayLayers = () => [];
+	ctrl._fullResync = () => assert.fail("pinning should not reload any sources");
+	ctrl._syncOverlays(map, mb);
+	const want = id => ["case", ["==", ["get", "userHash"], id], 0.85, 0.16];
+	assert.deepEqual(opacity, want("r1"));
+	layer._pin("r2");
+	assert.deepEqual(opacity, want("r2"));
+	layer._setHighlight("r3");
+	assert.deepEqual(opacity, want("r2"), "flat-map hover cannot obscure a 3D pin");
+	layer._pin("");
+	assert.equal(opacity, 0.55);
+	ctrl._syncOverlays(map, mb);
+	assert.equal(adds, 1);
+	map.remove(layer);
+});
+
+test("INTVL 3D hover checks an activity ID against the capture day", async () => {
+	const { Mode3DController } = await import("../src/runtime/mode-3d.js");
+	const { CFG } = await import("../src/config.js");
+	const ctrl = new Mode3DController({});
+	let hover, html;
+	ctrl._popup = { setLngLat() { return this; }, setHTML(s) { html = s; return this; }, addTo() {} };
+	ctrl._wireHoverPopups({}, {
+		getLayer: id => id === "dw-cust-0-fill", getCanvas: () => ({ style: {} }),
+		on(type, id, fn) { if (type === "mousemove") hover = fn; },
+	});
+	const properties = { activityId: "c" + Date.UTC(2023, 1, 1).toString(36),
+		startTime: Date.UTC(2025, 3, 20) / 864e5 - CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS,
+		currentArea: 20, username: "a & b" };
+	hover({ features: [{ properties }] });
+	assert.match(html, /Captured .*2025/);
+	assert.match(html, /a &amp; b/);
 });
 
 // Loaded territories: runner n holds (100 - n) m², so runner n is in place n.

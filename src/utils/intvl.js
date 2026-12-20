@@ -1,4 +1,5 @@
 import { _escHtml, _safeColor } from "./html.js";
+import { CFG } from "../config.js";
 
 // Append alpha to a #rrggbb colour -> 'rgba(r,g,b,a)' for canvas fill.
 export function hexAlpha(hex, a) {
@@ -106,8 +107,23 @@ export function intvlSharedNames(value) {
 		.filter(Boolean).slice(0, 5);
 }
 
-// Hover/long-press content for one territory. `when` is ready-made HTML for
-// the date line; everything from the tile is escaped here.
+// The tile's day is relative to INTVL's own epoch. Random activity IDs
+// can decode to plausible but unrelated dates, so check both in 2D and 3D.
+function captureLine(props) {
+	const day = Number.isFinite(props.startTime)
+		? new Date((props.startTime + CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS) * 864e5) : null;
+	const recorded = intvlTrustedActivityTime(props.activityId, day);
+	const date = recorded || day;
+	if (!date || isNaN(date)) return "Capture date unknown";
+	const format = { day: "numeric", month: "short", year: "numeric" };
+	const label = recorded
+		? "Recorded " + date.toLocaleString(undefined, { ...format, hour: "numeric", minute: "2-digit" })
+		: "Captured " + date.toLocaleDateString(undefined, format);
+	const ago = intvlAgo(date);
+	return ago ? `${label} <span class="dw-cad-sub">(${ago})</span>` : label;
+}
+
+// Hover/long-press content for one territory. Tile text is escaped here.
 export function intvlTooltipHtml(props, opts) {
 	const p = props || {}, o = opts || {};
 	const swatch =
@@ -126,7 +142,7 @@ export function intvlTooltipHtml(props, opts) {
 	if (shared.length) lines.push(`Shared with ${_escHtml(shared.join(", "))}`);
 	const run = intvlRunLine(p);
 	if (run) lines.push(_escHtml(run));
-	if (o.when) lines.push(o.when);
+	lines.push(o.when || captureLine(p));
 	const st = o.stats;
 	if (st && st.count > 1) {
 		lines.push(`<span class="dw-cad-sub">Holds ${st.count} territories on this part of the map, ${_escHtml(intvlArea(st.area))} in all</span>`);
@@ -178,7 +194,7 @@ export function intvlLeaderboardHtml(rows, pinned) {
 	if (!rows.length) return clear + `<div class="dw-intvl-lb-empty">No territories loaded here yet.</div>`;
 	return clear + rows.map((r, i) =>
 		`<button type="button" class="dw-intvl-lb-row${r.key === pinned ? " dw-intvl-lb-row--pinned" : ""}" aria-pressed="${r.key === pinned}" data-key="${_escHtml(r.key)}" title="${r.key === pinned ? "Unpin" : "Pin this runner's territory"}">` +
-		`<span class="dw-intvl-lb-n" style="flex:none;width:auto;min-width:14px">${r.rank || i + 1}</span>` +
+		`<span class="dw-intvl-lb-n">${r.rank || i + 1}</span>` +
 		`<span class="dw-intvl-lb-sw" style="background:${_safeColor(r.colour, "#3b82f6")}"></span>` +
 		`<span class="dw-intvl-lb-name">${_escHtml(r.name || "Anonymous runner")}</span>` +
 		`<span class="dw-intvl-lb-fig">${_escHtml(intvlArea(r.area))} · ${r.count}</span>` +

@@ -390,14 +390,14 @@ export function fetchVexcelOrthoDates(lat, lng, cb) {
 				if (err || !data || !Array.isArray(data.features)) { cb(null); return; }
 				const seen = new Set(), caps = [];
 				for (const f of data.features) {
-					const c = f.properties && f.properties.collection;
-					if (!c || seen.has(c)) continue;
+					const c = f?.properties?.collection;
+					if (typeof c !== "string" || !c.trim() || seen.has(c)) continue;
 					seen.add(c);
 					caps.push({ collection: c, year: _vexcelCollectionYear(c) });
 				}
 				// Newest first (year desc); the slider's index 0 = current-best.
 				caps.sort((a, b) => String(b.year).localeCompare(String(a.year)));
-				cb(caps);
+				cb(data.features.length && !caps.length ? null : caps);
 			},
 		);
 	});
@@ -834,7 +834,7 @@ export function createVexcelControl() {
 			const current = ctl._map && ctl._map.getCenter();
 			const currentKey = current && current.lat.toFixed(4) + "," + current.lng.toFixed(4);
 			if (!ctl._map || generation !== ctl.captureGen || currentKey !== key) {
-				if (ctl.capturePendingKey === key) ctl.capturePendingKey = "";
+				if (generation === ctl.captureGen && ctl.capturePendingKey === key) ctl.capturePendingKey = "";
 				return;
 			}
 			ctl.capturePendingKey = "";

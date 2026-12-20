@@ -30,14 +30,19 @@ export class WaybackLayerProvider extends LayerProvider {
 			24 * 3600 * 1000,
 			(done) => gmJsonGet(CFG.WAYBACK_CONFIG_URL, (err, data) => {
 				if (err) { done(err, null); return; }
-				const releases = Object.entries(data)
-					.filter(([, item]) => item.itemTitle)
+				const entries = data && typeof data === "object" && !Array.isArray(data) && Object.entries(data);
+				const releases = (entries || [])
+					.filter(([key, item]) => /^\d+$/.test(key) && typeof item?.itemTitle === "string" && item.itemTitle.trim())
 					.map(([key, item]) => ({
 						releaseNum: parseInt(key, 10),
 						label: item.itemTitle
 							.replace(/^World Imagery \(Wayback /, "")
 							.replace(/\)$/, ""),
 					}));
+				if (!entries || (entries.length && !releases.length)) {
+					done(new Error("Invalid Wayback catalogue"), null);
+					return;
+				}
 				releases.sort((a, b) =>
 					a.label < b.label ? 1 : a.label > b.label ? -1 : 0);
 				done(null, releases);

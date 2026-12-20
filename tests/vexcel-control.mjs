@@ -135,6 +135,9 @@ test("Vexcel date lookups", async t => {
 		features: years.map(year => ({ properties: { collection: `au-x-${year}` } })) }) });
 	reply(requests.pop());
 	assert.deepEqual(await minted, [], "a confirmed empty list is not a failure");
+	const invalid = new Promise(resolve => fetchVexcelOrthoDates(0, 0, resolve));
+	requests.pop().onload({ status: 200, responseText: '{"features":[{}]}' });
+	assert.equal(await invalid, null, "a list of unreadable records is not a confirmed empty place");
 
 	// Take the bar adapters from the app's own wiring.
 	const { CustomTilesApp } = await import("../src/app/custom-tiles-app.js");
@@ -284,6 +287,8 @@ test("Vexcel date lookups", async t => {
 		const current = take();
 		reply(hidden, 2001);
 		assert.equal(adapter.getCount(), 0);
+		map.move(175);
+		assert.equal(requests.length, 0, "the late reply did not clear the new pending lookup");
 		reply(current, 2024, 2019);
 		assert.equal(year(), "2019", "the chosen year survives hiding the layer");
 		assert.equal(layer._dwVexColl, "au-x-2019");

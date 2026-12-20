@@ -15,9 +15,9 @@ import {
 	setDwMbHasProtocol,
 } from "../bridge/mapbox-tile-bridge.js";
 import { hidePlannerButtonLabel, insertPlannerButton, setPlannerButtonLabel } from "../ui/planner-toolbar.js";
-import { _escHtml, esc, _safeColor } from "../utils/html.js";
+import { _escHtml, esc } from "../utils/html.js";
 import { describeMapError, layerMoves, planRasterOverlays, rasterKey } from "./mode-3d-sync.js";
-import { intvlActivityTime, intvlAgo, intvlArea } from "../utils/intvl.js";
+import { intvlTooltipHtml } from "../utils/intvl.js";
 
 const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
 
@@ -978,19 +978,7 @@ export class Mode3DController {
 			});
 		};
 
-		// INTVL territories — currentArea (m²), startTime (day
-		// offset), colour, activityId (cuid → precise time).
-		bind("dw-cust-0-fill", (f) => {
-			const p = f.properties || {};
-			const swatch = p.colour
-				? `<span style="display:inline-block;width:12px;height:12px;background:${_safeColor(p.colour, "#3b82f6")};border:1px solid #888;vertical-align:middle;margin-right:6px;"></span>`
-				: "";
-			const area = p.currentArea != null ? intvlArea(p.currentArea) : "?";
-			const dt   = p.activityId ? intvlActivityTime(p.activityId) : null;
-			const ago  = dt ? intvlAgo(dt) : "";
-			return `${swatch}<b>${area}</b>` +
-				(ago ? `<br><span style="font-size:11px;color:#666">${ago}</span>` : "");
-		});
+		bind("dw-cust-0-fill", f => intvlTooltipHtml(f.properties));
 
 		// Geocaches — name, code, D/T, size, favs, owner.
 		bind("dw-shapes-point-dwGeocachingPane", (f) => {
@@ -1104,6 +1092,15 @@ export class Mode3DController {
 			this._reloadHooks.add(lyr);
 			const handler = (event) => {
 				if (!this._mbMap) return;
+				// A pinned runner changes only the existing vector fill. Avoid
+				// rebuilding the source or touching the basemap and terrain.
+				if (event.type === "dw:paintchange") {
+					const i = this._overlayCustoms?.findIndex(entry => entry.lyr === lyr);
+					const id = `dw-cust-${i}-${event.id}`;
+					if (i >= 0 && this._mbMap.getLayer(id))
+						this._mbMap.setPaintProperty(id, event.property, event.value);
+					return;
+				}
 				// Terrain and tint have independent, versioned tile keys.
 				if (lyr._dwMbTerrain) return this._syncOverlays(map, this._mbMap);
 				// Imagery dates and bands already change the source URL.

@@ -2,7 +2,7 @@ import { CFG } from "../config.js";
 import { LayerProvider } from "../layers/provider-factories.js";
 import { gmCancel, gmGet } from "../utils/http.js";
 import { hoverSlot } from "../ui/hover-stack.js";
-import { hexAlpha, pointInRing, intvlAgo, intvlTrustedActivityTime, intvlOwnerKey, intvlOwnerStats, intvlTooltipHtml, intvlLeaderboard, intvlLeaderboardHtml } from "../utils/intvl.js";
+import { hexAlpha, pointInRing, intvlOwnerKey, intvlOwnerStats, intvlTooltipHtml, intvlLeaderboard, intvlLeaderboardHtml } from "../utils/intvl.js";
 import { mvtDecode, prepareLayers } from "../utils/mvt.js";
 
 /* -- INTVL Global Map (public Mapbox Vector Tile pyramid) ------------
@@ -208,6 +208,7 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 				// Light a remembered pin straight away; tiles still loading draw with it.
 				this._highlight = "";
 				this._setHighlight("");
+				this._syncPin();
 				this._lb = L.DomUtil.create("div", "dw-intvl-lb leaflet-control", map.getContainer());
 				this._lb.innerHTML =
 					`<button type="button" class="dw-intvl-lb-head" aria-expanded="true">INTVL leaders on screen</button>` +
@@ -299,7 +300,18 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 				this._pinned = key || "";
 				try { GM_setValue(CFG.INTVL_PIN_KEY, this._pinned); } catch (_) {}
 				this._setHighlight(this._hoverKey || "");
+				this._syncPin();
 				this._renderBoard();
+			},
+
+			_syncPin() {
+				const fill = this._dwMb3DStyle.layers[0];
+				const value = this._pinned
+					? ["case", ["==", ["get", "userHash"], this._pinned], LIT_ALPHA, DIM_ALPHA]
+					: FILL_ALPHA;
+				// Set the initial style for the next 3D view as well as the live one.
+				fill.paint = { ...fill.paint, "fill-opacity": value };
+				this.fire("dw:paintchange", { id: fill.id, property: "fill-opacity", value });
 			},
 
 			_queueBoard() {
@@ -314,7 +326,7 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 					{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, Infinity);
 				// Keep a pinned runner below the top ten visible at the bottom, with
 				// their real place. One with nothing in view has no place to show.
-				const mine = this._pinned && all.slice(10).find((r) => r.key === this._pinned);
+				const mine = this._pinned && all.find((r, i) => i >= 10 && r.key === this._pinned);
 				const rows = all.slice(0, 10);
 				if (mine) rows.push(mine);
 				const list = this._lb.querySelector(".dw-intvl-lb-rows");
@@ -473,42 +485,9 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 						}
 						this._lastFeatKey = featKey;
 
-						// Captured date from startTime (day-resolution) —
-						// startTime is an integer day count against a custom
-						// app epoch (~1977-09-03), not the Unix epoch, so
-						// shift it onto the Unix day number first. See
-						// CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS.
-						let dayDate = null;
-						if (typeof f.props.startTime === "number") {
-							const unixDay = f.props.startTime +
-								CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS;
-							dayDate = new Date(unixDay * 86400 * 1000);
-						}
-						// Precise recorded time from the activityId cuid, when
-						// decodable — recovers the time-of-day startTime lacks.
-						const actDate = intvlTrustedActivityTime(f.props.activityId, dayDate);
-						const fmtDay = (d) => d.toLocaleDateString(undefined,
-							{ day: "numeric", month: "short", year: "numeric" });
-						const fmtDateTime = (d) => d.toLocaleString(undefined, {
-							day: "numeric", month: "short", year: "numeric",
-							hour: "numeric", minute: "2-digit",
-						});
-
-						let whenLine;
-						if (actDate) {
-							whenLine = `Recorded ${fmtDateTime(actDate)}` +
-								` <span class="dw-cad-sub">(${intvlAgo(actDate)})</span>`;
-						} else if (dayDate) {
-							whenLine = `Captured ${fmtDay(dayDate)}` +
-								` <span class="dw-cad-sub">(${intvlAgo(dayDate)})</span>`;
-						} else {
-							whenLine = "Capture date unknown";
-						}
-
 						const owner = intvlOwnerKey(f.props);
 						this._setHighlight(owner);
 						const html = intvlTooltipHtml({ ...f.props, colour: f.colour }, {
-							when: whenLine,
 							stats: intvlOwnerStats(this._tileFeatures.values(), owner),
 						});
 						this._tooltip.setLatLng(latlng).setContent(html);
@@ -534,11 +513,12 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 		});
 		// 3D mirror: same PBF tileset, decoded natively by Mapbox.
 		// Source-layer "territories" carries polygons with a
-		// `colour` string property (no leading #). CloudFront
+		// `colour` string property (including the leading #). CloudFront
 		// serves CORS-allowed PBFs, so Mapbox can fetch directly —
 		// no addProtocol indirection needed (which is good because
 		// some Mapbox builds dynamic.watch loads don't expose
 		// addProtocol at all).
+		layer._dwMb3DReloadOn = ["dw:paintchange"];
 		layer._dwMb3DStyle = {
 			sources: {
 				src: {
@@ -563,7 +543,7 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 						["has", "colour"], ["to-color", ["get", "colour"]],
 						"#888",
 					],
-					"fill-opacity": 0.55,
+					"fill-opacity": FILL_ALPHA,
 					"fill-emissive-strength": 0.85,
 				},
 			}],

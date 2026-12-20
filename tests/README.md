@@ -39,13 +39,19 @@ node --test tests/polling-data-layer.mjs tests/viewport-layers.mjs tests/overlay
 node tests/check-secrets.mjs
 node tests/e2e/verify-vexcel-report.mjs
 LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-map-controls.mjs  # offline: retry, pinning and keyboard focus
+LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-live-shapes.mjs  # offline: marker updates and multipart lines
 bash tests/smoke.sh        # live endpoint liveness
 node tests/shape.mjs       # live structural validation
 ```
 
+`verify-live-shapes.mjs` checks the GeoJSON passed to the 3D renderer with real Leaflet events.
+Set `MAPLIBRE_GL_JS` to a local MapLibre GL JS 5.6.2 file to also check the INTVL pin
+colours over a white background at 45° pitch. This offline check uses synthetic GeoJSON
+and omits Mapbox-specific lighting. Set `SHOTS` to a directory to save screenshots.
+
 ## Layers of increasing depth
 
-### `unit.mjs` — pure helpers (115 tests, no network)
+### `unit.mjs` — pure helpers (no network)
 
 Loads the bundled userscript via `_loader.mjs` in a `vm.createContext`
 sandbox (Leaflet + GM + browser globals stubbed; boot disabled by test
