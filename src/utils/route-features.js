@@ -252,24 +252,22 @@ function climbPieces(samples, ele, ia, ib, flatM, flatGrade) {
 }
 
 // Smooth each continuous part independently and bridge at most a single
-// missing sample; larger holes still end a climb.
+// missing sample; larger holes still end a climb. The window narrows towards
+// each end of the known heights: a one-sided average there would shave the
+// foot or top off a climb the route starts or finishes on.
 function smoothProfile(elevations, samples) {
-	const out = new Float64Array(samples.length);
-	let start = 0;
-	const finish = (end) => {
-		const values = elevations.slice(start, end);
-		const part = smoothElevations(values, 5);
-		for (let i = 0; i < values.length;) {
-			if (Number.isFinite(values[i])) { i++; continue; }
-			let j = i + 1;
-			while (j < values.length && !Number.isFinite(values[j])) j++;
-			if (j - i > 1) for (let k = i; k < j; k++) part[k] = NaN;
-			i = j;
+	const out = new Float64Array(samples.length).fill(NaN);
+	let from = -1, to = -1;
+	for (let i = 0; i <= samples.length; i++) {
+		if (from >= 0 && (i === samples.length || samples[i].partStart || i - to > 2)) {
+			const run = elevations.slice(from, to + 1);
+			out.set(smoothElevations(run, 5, { symmetric: true }), from);
+			from = -1;
 		}
-		out.set(part, start);
-	};
-	for (let i = 1; i <= samples.length; i++)
-		if (i === samples.length || samples[i].partStart) { finish(i); start = i; }
+		if (!Number.isFinite(elevations[i])) continue;
+		if (from < 0) from = i;
+		to = i;
+	}
 	return out;
 }
 

@@ -129,6 +129,28 @@ test("climbs follow ClimbPro-style rules: enough gain, steep enough, small dips 
 	assert.deepEqual(findClimbs(samples, seventy.slice(1)), [], "length mismatch");
 });
 
+test("a climb keeps its full gain when the route or its known heights start or end on it", () => {
+	// 45 m at 10%: the same hill, wherever the route is cut.
+	const hill = (from) => (m) => 100 + Math.max(0, Math.min(m - from, 450)) * 0.1;
+	const check = (samples, elevations, label) => {
+		const climbs = findClimbs(samples, elevations);
+		assert.equal(climbs.length, 1, label);
+		near(climbs[0].gain, 45, 0.5, label + " gain");
+	};
+	const long = resampleRoute(route(0, 3));
+	check(long, profile(long, hill(1000)), "mid-route");
+	check(long, profile(long, hill(0)), "starts at the foot");
+	const summit = resampleRoute(route(0, 1.45));
+	check(summit, profile(summit, hill(1000)), "finishes at the top");
+	const only = resampleRoute(route(0, 0.45));
+	check(only, profile(only, hill(0)), "nothing but the climb");
+	// Two or more unknown heights just past the top end the known profile there.
+	check(long, profile(long, hill(1000)).map((v, i) => (long[i].along > 1460 && long[i].along < 1660 ? NaN : v)), "missing past the top");
+	// One unknown height at the very end is not guessed at.
+	const tail = resampleRoute(route(0, 1.5));
+	check(tail, profile(tail, hill(1000)).map((v, i) => (i === tail.length - 1 ? NaN : v)), "last height missing");
+});
+
 test("a gentle rise between two climbs neither duplicates nor hides them", () => {
 	for (const flat of [800, 2000]) for (const grade of [0.005, 0]) for (const noise of [0, 0.3]) {
 		const label = `${flat} m at ${grade}, noise ${noise}`;

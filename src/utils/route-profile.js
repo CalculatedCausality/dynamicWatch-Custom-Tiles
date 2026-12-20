@@ -23,12 +23,14 @@ export function resampleRoute(route, step = SAMPLE_STEP_M) {
 	return samples;
 }
 
-// Centred moving average; DEM noise otherwise inflates climbing.
-export function smoothElevations(values, window = 5) {
+// Centred moving average; DEM noise otherwise inflates climbing. A symmetric
+// window shrinks at both ends instead of shifting its centre into the run.
+export function smoothElevations(values, window = 5, { symmetric = false } = {}) {
 	const half = Math.floor(window / 2), out = new Float64Array(values.length);
 	for (let i = 0; i < values.length; i++) {
 		let sum = 0, n = 0;
-		for (let k = i - half; k <= i + half; k++) {
+		const radius = symmetric ? Math.min(half, i, values.length - 1 - i) : half;
+		for (let k = i - radius; k <= i + radius; k++) {
 			if (k >= 0 && k < values.length && Number.isFinite(values[k])) { sum += values[k]; n++; }
 		}
 		out[i] = n ? sum / n : NaN;
