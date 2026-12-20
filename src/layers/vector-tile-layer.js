@@ -127,7 +127,12 @@ export function makeVectorTileLayer(opts) {
 			const need = [];
 			for (const [x, y] of coords) {
 				const tk = `${tz}/${x}/${y}`;
-				if (!this._tileEls.has(tk)) need.push([x, y, tk]);
+				const cached = this._tileEls.get(tk);
+				if (!cached) { need.push([x, y, tk]); continue; }
+				// Move it to the newest end, or the tiles about to load could
+				// evict it before this view is drawn.
+				this._tileEls.delete(tk);
+				this._tileEls.set(tk, cached);
 			}
 			this._cancel(new Set(need.map(([, , tk]) => tk)));
 			let pending = need.length;

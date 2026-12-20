@@ -202,6 +202,25 @@ test("panning keeps overlapping vector requests and only paints the latest view"
 	assert.deepEqual([...layer._tileEls.keys()].sort(), ["2/1/1", "2/2/1"]);
 });
 
+test("loading new vector tiles never evicts older cached tiles still in view", () => {
+	const requests = [];
+	globalThis.GM_xmlhttpRequest = (req) => { requests.push(req); return { abort() {} }; };
+	const map = mapAt(2, a);
+	const layer = vectorLayer(2);
+	layer._cacheTile("2/0/1", [{ type: "node", _id: "A" }]);
+	// A long session elsewhere fills the cache, leaving this tile the oldest.
+	for (let i = 0; i < 255; i++) layer._cacheTile(`9/${i}/0`, []);
+	const group = add(layer, map);
+	assert.deepEqual(group.layers, [["A"]]);
+	map.view = tooWide;
+	layer._fetch();
+	assert.deepEqual(requests.map(r => r.url), ["2/1/1"]);
+	requests[0].onload({ status: 200, response: new ArrayBuffer(0) });
+	assert.deepEqual(group.layers, [["A"]], "the cached half of the view stays drawn");
+	assert.equal(layer._tileEls.size, 256, "the cache stays bounded");
+	assert.ok(!layer._tileEls.has("9/0/0"), "the least recently viewed tile goes instead");
+});
+
 test("over-cap vector views clear old features and do not freeze the previous key", () => {
 	const map = mapAt(2, a);
 	const layer = vectorLayer();
