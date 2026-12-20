@@ -129,6 +129,26 @@ const cornerDrag = warped ? await page.evaluate(() => {
 }) : { found: false, changed: false };
 const reWarped = zoomReWarped && cornerDrag.changed;
 
+// Control points are keyboard-focusable, labelled and nudge the mesh.
+const handleA11y = await page.evaluate(() => {
+	const nodes = [...document.querySelectorAll(".dw-histmap-handle")];
+	const node = nodes.find((n) => !n.classList.contains("dw-histmap-handle--mid")) || nodes[0];
+	if (!node) return { ok: false };
+	const before = [...document.querySelectorAll(".dw-histmap-tri")].map((d) => d.style.transform).join("|");
+	node.focus();
+	const moved = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+	node.dispatchEvent(moved);
+	const after = [...document.querySelectorAll(".dw-histmap-tri")].map((d) => d.style.transform).join("|");
+	const pseudo = getComputedStyle(node, "::after");
+	return {
+		ok: document.activeElement === node && node.tabIndex === 0 &&
+			node.getAttribute("role") === "button" && /^Corner control point/.test(node.getAttribute("aria-label") || "") &&
+			before !== after && moved.defaultPrevented && pseudo.position === "absolute",
+		label: node.getAttribute("aria-label"), changed: before !== after, pseudo: pseudo.position,
+	};
+});
+console.log(`  handles keyboard/label/hit area: ${handleA11y.ok} ${JSON.stringify(handleA11y)}`);
+
 // Alignment is remembered: finish a drag, hide the points, remove the sheet,
 // overlay it again and the dragged point must come back where it was left.
 const remembered = cornerDrag.changed ? await page.evaluate(async () => {
@@ -167,7 +187,7 @@ console.log(`  re-warps on interior-point drag (found: ${cornerDrag.found}): ${c
 console.log(`  alignment saved, points hidden, restored on re-overlay, forgotten on reset: ${alignOk} ${JSON.stringify(remembered)}`);
 console.log(`  page errors: ${errors.length}${errors.length ? " -> " + errors.slice(0, 2).join(" | ") : ""}`);
 console.log(`  screenshot: ${shot}`);
-const ok = indexTiles > 0 && sectionShown && warped && reWarped && alignOk && errors.length === 0;
+const ok = indexTiles > 0 && sectionShown && warped && reWarped && handleA11y.ok && alignOk && errors.length === 0;
 console.log(`\n${ok ? "✓ PASS" : "✗ FAIL"} — historic map overlay ${ok ? "superimposes + rubber-sheets" : "did not fully verify"}`);
 await browser.close();
 process.exit(ok ? 0 : 1);

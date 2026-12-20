@@ -121,3 +121,27 @@ test("POI waypoints use the chosen name mode; a saved distance-and-time mode fal
 		assert.equal(ctl._passesText(poi("c", 2.5)), "2.5 km");
 	} finally { delete globalThis.window; delete globalThis.GM_getValue; }
 });
+
+
+test("route elevation cache refreshes recency on hits and holds a full route", async () => {
+	const mod = await import("../src/providers/route-elevation.js?lru=1");
+	const fetched = [];
+	const fetchTile = (url, cb) => { fetched.push(url); setTimeout(() => cb(null, url), 0); return { abort() {} }; };
+	const decode = async () => new Float32Array(256 * 256).fill(7);
+	const run = (samples) => new Promise((resolve, reject) => mod.fetchRouteElevations(samples,
+		{ fetchTile, decode }, (err, values) => err ? reject(err) : resolve(values)));
+	const width = 360 / 4096;
+	const make = (i) => ({ lng: (i + 0.5) * width - 180, lat: -0.1 });
+	const samples = Array.from({ length: 80 }, (_, i) => make(i));
+	const values = await run(samples);
+	assert.equal(values.length, 80);
+	assert.equal(fetched.length, 80, "eighty tiles fit the route cache");
+	// Touch tile 0, then add tile 80: the least-recently-used tile 1 must go, not tile 0.
+	await run([samples[0], make(80)]);
+	assert.equal(fetched.length, 81);
+	const beforeHit = fetched.length;
+	await run([samples[0]]);
+	assert.equal(fetched.length, beforeHit, "the touched tile stayed cached");
+	await run([samples[1]]);
+	assert.equal(fetched.length, beforeHit + 1, "the untouched oldest tile was evicted");
+});

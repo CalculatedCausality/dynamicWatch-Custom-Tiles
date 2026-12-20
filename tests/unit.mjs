@@ -1258,6 +1258,14 @@ t("_histMapSheet + _histMapsSectionHtml model + render historical sheets", () =>
 		"no-bbox sheet should not offer Overlay: " + noBbox);
 	// No usable sheets → empty section
 	eq(dw._histMapsSectionHtml([{ title: "X", link: "" }]), "");
+	const many = Array.from({ length: 32 }, (_, i) => ({
+		title: "Sheet " + (i + 1), link: "https://apps.information.qld.gov.au/scan/" + i,
+		year: "1900", scale: String(3000 + i), preview: "", bbox: null,
+	}));
+	const trimmed = histMaps._histMapsSectionHtml(many);
+	eq((trimmed.match(/class="dw-histmap-row"/g) || []).length, 30, "row cap");
+	assert(trimmed.includes("Showing the 30 most detailed of 32 sheets."), "truncation note missing: " + trimmed.slice(-160));
+	assert(!html.includes("Showing the"), "no truncation note for a full list");
 });
 
 t("historical scan URL accepts real QLD HTTPS links and safe query strings", () => {

@@ -294,6 +294,7 @@ export class CustomTilesApp {
 				getIdx:   () => wayLyr.getHistIdx(),
 				setIdx:   (i) => wayLyr.setHistIdx(i),
 				getLabel: (i) => wayLyr.getHistLabel(i),
+				getState: () => wayLyr.getHistState(),
 			});
 
 			addBase(CFG.LAYER_QLD, new QldGlobeLayerProvider(this.qldToken));
@@ -305,6 +306,7 @@ export class CustomTilesApp {
 				getIdx:   () => qldLyr.getCaptureIdx(),
 				setIdx:   (i) => qldLyr.setCapture(i),
 				getLabel: (i) => qldLyr.getCaptureDate(i),
+				getState: () => qldLyr.getCaptureState(),
 			});
 			addBase(CFG.LAYER_TOPO, new QldTopoLayerProvider());
 
@@ -1268,6 +1270,7 @@ export class CustomTilesApp {
 			// Historic map sheets: popup list + the distortable-overlay
 			// corner handles and floating control.
 			".dw-histmap-list .dw-histmap-hd { font-weight: 700; margin-bottom: 4px; }",
+			".dw-histmap-more { padding: 4px 0 0; color: #666; font-size: 11px; }",
 			".dw-histmap-row { margin: 4px 0; }",
 			".dw-histmap-row-a a { font-weight: 600; }",
 			// The sheet list lives in the right-click / long-press popup — cap
@@ -1277,6 +1280,8 @@ export class CustomTilesApp {
 			// Edge-midpoint + centre control points: smaller and blue, so the
 			// four corner points still read as the primary anchors.
 			".dw-histmap-handle--mid { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-color: #2563eb; border-width: 2px; }",
+			".dw-histmap-handle::after { content: \"\"; position: absolute; inset: -8px; border-radius: 50%; }",
+			".dw-histmap-handle:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }",
 			".dw-histmap-tri { pointer-events: none; }",
 			".dw-histmap-locked .dw-histmap-handle { display: none; }",
 			".dw-histmap-ctl .dw-histmap-msg.dw-histmap-msg--ok { color: #15803d; }",
@@ -1348,8 +1353,8 @@ export class CustomTilesApp {
 			".dw-poi-opts label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }",
 			".dw-poi-opts select, .dw-poi-opts button, .dw-poi-ft button { font: inherit; font-size: 11px; color: #333; background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 3px 7px; min-height: 26px; max-width: 100%; cursor: pointer; }",
 			".dw-poi-opts select { padding-block: 2px; }",
-			".dw-poi-opts select:hover, .dw-poi-opts button:hover:not(:disabled), .dw-poi-ft button:hover { background: #e6e6e6; border-color: #adadad; }",
-			".dw-poi-opts button:disabled { opacity: .55; cursor: default; }",
+			".dw-poi-opts select:hover, .dw-poi-opts button:hover:not(:disabled):not([aria-disabled=\"true\"]), .dw-poi-ft button:hover:not(:disabled) { background: #e6e6e6; border-color: #adadad; }",
+			".dw-poi-opts button:disabled, .dw-poi-opts button[aria-disabled=\"true\"] { opacity: .55; cursor: default; }",
 			".dw-poi-ft { display: flex; flex-wrap: wrap; gap: 6px; }",
 			".dw-poi-chips { display: flex; flex-wrap: wrap; gap: 4px; }",
 			".dw-poi-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid #bbb; border-radius: 10px; background: #fff; cursor: pointer; font: inherit; font-size: 11px; line-height: 1.4; }",
@@ -1364,13 +1369,14 @@ export class CustomTilesApp {
 			".dw-poi-km { flex: 0 0 auto; color: #6b7280; font-variant-numeric: tabular-nums; }",
 			".dw-poi-row-add { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 1px solid #90caf9; border-radius: 4px; background: #fff; color: #1565c0; cursor: pointer; font: inherit; font-size: 14px; line-height: 1; }",
 			".dw-poi-row-add:disabled { border-color: #ddd; color: #2e7d32; cursor: default; }",
+			".dw-poi-row-add:disabled:not(.dw-poi-row-add--added) { color: #6b7280; }",
 			// An added row's tick removes the waypoint again; it turns into a
 			// red cross under the pointer to say so.
 			".dw-poi-row-add--added { border-color: #c8e6c9; color: #2e7d32; }",
 			".dw-poi-untick { display: none; }",
-			".dw-poi-row-add--added:not(:disabled):hover { border-color: #ef9a9a; background: #ffebee; color: #c62828; }",
-			".dw-poi-row-add--added:not(:disabled):hover .dw-poi-tick { display: none; }",
-			".dw-poi-row-add--added:not(:disabled):hover .dw-poi-untick { display: inline; }",
+			".dw-poi-row-add--added:not(:disabled):hover, .dw-poi-row-add--added:not(:disabled):focus-visible { border-color: #ef9a9a; background: #ffebee; color: #c62828; }",
+			".dw-poi-row-add--added:not(:disabled):hover .dw-poi-tick, .dw-poi-row-add--added:not(:disabled):focus-visible .dw-poi-tick { display: none; }",
+			".dw-poi-row-add--added:not(:disabled):hover .dw-poi-untick, .dw-poi-row-add--added:not(:disabled):focus-visible .dw-poi-untick { display: inline; }",
 			".dw-poi-more { padding: 4px 2px; color: #6b7280; }",
 			".dw-poi-attr { font-size: 10px; line-height: 1.45; color: #6b7280; }",
 			".dw-poi-attr a { color: #6b7280; }",
@@ -1391,6 +1397,15 @@ export class CustomTilesApp {
 			"  .dw-histmap-ctl { padding: 6px 8px; }",
 			"  .dw-histmap-ctl label { min-height: 32px; gap: 6px; }",
 			"  .dw-histmap-ctl button { min-height: 32px; padding: 5px 6px; font-size: 12px; }",
+			"  .dw-histmap-handle::after { inset: -10px; }",
+			"  .dw-poi-row-add--added:not(:disabled) { border-color: #ef9a9a; color: #c62828; }",
+			"  .dw-poi-row-add--added:not(:disabled) .dw-poi-tick { display: none; }",
+			"  .dw-poi-row-add--added:not(:disabled) .dw-poi-untick { display: inline; }",
+			"}",
+			"@media (hover: none) {",
+			"  .dw-poi-row-add--added:not(:disabled) { border-color: #ef9a9a; color: #c62828; }",
+			"  .dw-poi-row-add--added:not(:disabled) .dw-poi-tick { display: none; }",
+			"  .dw-poi-row-add--added:not(:disabled) .dw-poi-untick { display: inline; }",
 			"}",
 			".dw-flight-icon { background: none !important; border: none !important; }",
 			".dw-flight-tip { font-size: 11px; line-height: 1.4; }",

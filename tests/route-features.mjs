@@ -2,7 +2,7 @@
 // Course features for Up Ahead: creek crossings, track sections and climbs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { measureRoute, routeParts } from "../src/utils/route-geometry.js";
+import { measureRoute, routeParts, routeSignature } from "../src/utils/route-geometry.js";
 import { resampleRoute } from "../src/utils/route-profile.js";
 import {
 	abbreviate, climbLabel, climbTopLabel, creekCrossings, findClimbs, trackSections,
@@ -228,6 +228,14 @@ test("bulk adding keeps only the most useful item per 100 m stretch", () => {
 	assert.deepEqual(ties.map((p) => p.id), ["a"], "ties go to the first along the route");
 	assert.deepEqual(thinClusters([item("x", "food", "cafe", 0), item("y", "food", "cafe", 101)]).map((p) => p.id), ["x", "y"]);
 	assert.deepEqual(thinClusters([]), []);
+
+	// Spacing is checked against the item actually kept, not just a window start.
+	const close = [item("food", "food", "cafe", 0), item("water", "water", "drinking_water", 95),
+		item("wc", "toilets", "toilets", 105)];
+	assert.deepEqual(thinClusters(close).map((p) => p.id), ["water"], "95 m and 105 m items cannot both be kept");
+	const userStop = item("stop", "creek", "creek_crossing", 150);
+	assert.deepEqual(thinClusters(close, [userStop]).map((p) => p.id), ["food"],
+		"items near the user's waypoint are left out; one 150 m away stays");
 });
 
 test("Build Up Ahead skips clustered items and says how many it left out", () => {
@@ -390,5 +398,43 @@ test("names follow the route, and a rebuilt Up Ahead is one Undo step", () => {
 		assert.ok(plan.waypoints.some((w) => w.name === "Tap (slow)"), "not removed, though nothing is shown there now");
 		assert.ok(!plan.waypoints.some((w) => w.name === "12k Toilets"), "its own waypoint with nothing shown is removed");
 		assert.ok(plan.waypoints.some((w) => w.name === "My own spot"));
+	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
+});
+
+test("planner Undo of a renamed waypoint keeps script ownership and the refresh prompt", () => {
+	const store = {};
+	globalThis.GM_getValue = (key, fallback) => (key in store ? store[key] : fallback);
+	globalThis.GM_setValue = (key, value) => { store[key] = value; };
+	const plan = fakePlanner("undo-route");
+	globalThis.window = { leafletPlan: plan, confirm: () => true };
+	try {
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		ctl._prefs.nameMode = "name";
+		const poi = { ...item("tap", "water", "drinking_water", 1200), name: "Tap" };
+		ctl._pois = [poi];
+		assert.equal(ctl._addWaypoint(poi), true);
+		assert.equal(ctl._waypointRecords()[0].mine, true);
+		ctl._prefs.nameMode = "km";
+		assert.deepEqual(ctl._staleNames().map((s) => s.name), ["1.2k Tap"]);
+		ctl._updateNames();
+		assert.equal(plan.waypoints[0].name, "1.2k Tap");
+		assert.equal(ctl._staleNames().length, 0);
+
+		// Planner Undo restores the old generated name, but the ledger still has the new one.
+		plan.waypoints[0].name = "Tap";
+		assert.equal(ctl._waypointRecords()[0].mine, true, "still the script's waypoint");
+		assert.deepEqual(ctl._mine()[0], [Number(poi.lat.toFixed(6)), 0, "Tap"], "ledger follows the undone name");
+		assert.deepEqual(ctl._staleNames().map((s) => s.name), ["1.2k Tap"], "Update names is offered again");
+
+		let renders = 0;
+		ctl._renderPanel = () => { renders++; };
+		ctl._currentPaths = () => [];
+		ctl._searchedSig = routeSignature([]);
+		ctl._pendingSig = null;
+		ctl._waypointSig = "old";
+		ctl._state = "active";
+		ctl._checkRoute();
+		assert.ok(renders > 0, "a planner-side name change refreshes the panel");
 	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
 });

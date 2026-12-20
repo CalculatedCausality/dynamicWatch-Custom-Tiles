@@ -75,11 +75,11 @@ if [ "$MODE" != live ]; then
 		"$HERE/lidar-route-heights.mjs" "$HERE/lidar-gpx.mjs" "$HERE/lidar-coverage.mjs" \
 		"$HERE/lidar-aerial.mjs" "$HERE/lidar-panel.mjs" "$HERE/lidar-roads.mjs" "$HERE/lidar-sheet.mjs" "$HERE/lidar-workers.mjs" \
 		"$HERE/polling-data-layer.mjs" "$HERE/viewport-layers.mjs" \
-		"$HERE/vexcel-capture.mjs" "$HERE/vexcel-tile-batch.mjs" "$HERE/vexcel-drop.mjs" \
+		"$HERE/vexcel-capture.mjs" "$HERE/vexcel-control.mjs" "$HERE/vexcel-tile-batch.mjs" "$HERE/vexcel-drop.mjs" \
 		"$HERE/vexcel-http.mjs" "$HERE/vexcel-protocol-report.mjs" \
 		"$HERE/vexcel-cache.mjs" "$HERE/vexcel-csv.mjs" "$HERE/lightpoll-token.mjs" \
 		"$HERE/route-pois.mjs" "$HERE/route-profile.mjs" "$HERE/route-features.mjs" \
-		"$HERE/userscript-menu.mjs" "$HERE/planner-toolbar.mjs" "$HERE/mode-3d-sync.mjs" \
+		"$HERE/userscript-menu.mjs" "$HERE/planner-toolbar.mjs" "$HERE/history-bars.mjs" "$HERE/mode-3d-sync.mjs" \
 		"$HERE/aussie-bushwalking.mjs" "$HERE/hover-stack.mjs" "$HERE/pmtiles.mjs" \
 		"$HERE/release-scripts.mjs"
 	REGRESSION_RC=$RUN_RC

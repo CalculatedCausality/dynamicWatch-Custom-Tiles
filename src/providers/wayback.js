@@ -8,6 +8,7 @@ export class WaybackLayerProvider extends LayerProvider {
 		this._releases = null;
 		this._idx = 0;
 		this._fetching = false;
+		this._failed = false;
 		this._layerRef = null;
 	}
 
@@ -43,9 +44,12 @@ export class WaybackLayerProvider extends LayerProvider {
 			(err, releases) => {
 				this._fetching = false;
 				if (err || !releases) {
+					this._failed = true;
 					console.error("[CustomTiles] Wayback catalog:", err && err.message);
+					if (this._layerRef) this._layerRef.fire("histchange");
 					return;
 				}
+				this._failed = false;
 				this._releases = releases.map(r => ({
 					...r, url: this._tileUrl(r.releaseNum),
 				}));
@@ -53,7 +57,7 @@ export class WaybackLayerProvider extends LayerProvider {
 					this._releases.length, "releases loaded");
 				this._idx = 0;
 				if (this._layerRef) {
-					this._layerRef.setUrl(this._releases[0].url);
+					if (this._releases.length) this._layerRef.setUrl(this._releases[0].url);
 					this._layerRef.fire("histchange");
 				}
 			},
@@ -73,6 +77,9 @@ export class WaybackLayerProvider extends LayerProvider {
 
 		layer.getHistCount = () =>
 			provider._releases ? provider._releases.length : 0;
+		layer.getHistState = () =>
+			provider._releases ? (provider._releases.length ? "ready" : "empty") :
+				(provider._failed ? "empty" : "loading");
 		layer.getHistIdx = () => provider._idx;
 		layer.getHistLabel = (i) => {
 			if (!provider._releases) return null;

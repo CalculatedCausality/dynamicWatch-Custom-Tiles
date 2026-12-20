@@ -208,6 +208,11 @@ export class LidarProvider {
 			if (in3d()) layer.fire("terrainchange");
 		}
 		function change(key, value) {
+			if (key === "comparison" && value !== "aerial" && photoLookup) {
+				photoLookup.abort();
+				photoLookup = null;
+				panel?.photoBusy(false);
+			}
 			settings[key] = value;
 			if (key === "survey" && active) map?.fire("dw:lidar-elevation");
 			if (key === "comparison" || key === "reference" || key === "survey") sync();

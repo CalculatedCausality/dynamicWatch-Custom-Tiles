@@ -75,6 +75,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		this._fetchPending = [];
 		this._lastCenter = null;
 		this._gridLayerRef = null;
+		this._queryDone = false;
 	}
 
 	_queryCatalog(map, cb) {
@@ -126,6 +127,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 
 		const finish = () => {
 			this._fetching = false;
+			this._queryDone = true;
 			const all = [...(orthoCaptures || []), ...(photosCaptures || [])];
 			all.sort((a, b) => {
 				const da = a.captureDate || "";
@@ -292,6 +294,10 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		gridLayer.getCaptureCount = function () {
 			return provider._captures.length;
 		};
+		gridLayer.getCaptureState = function () {
+			return !provider._queryDone ? "loading" :
+				(provider._captures.length ? "ready" : "empty");
+		};
 		gridLayer.getCaptureIdx = function () {
 			return provider._captureIdx;
 		};
@@ -412,6 +418,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 					provider._fetching = false;
 					provider._fetchPending = [];
 					provider._lastCenter = null;
+					provider._queryDone = false;
 					if (provider._gridLayerRef) {
 						provider._gridLayerRef.fire("capturechange");
 						provider._gridLayerRef.redraw();

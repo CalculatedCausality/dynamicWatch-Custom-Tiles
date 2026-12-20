@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.2
+// @version      7.42.3
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -4446,6 +4446,36 @@
       settle();
     };
     markers.forEach((m) => m.on("dragend", remember));
+    const pointNames = [
+      "top left",
+      "top middle",
+      "top right",
+      "middle left",
+      "centre",
+      "middle right",
+      "bottom left",
+      "bottom middle",
+      "bottom right"
+    ];
+    markers.forEach((m, i) => {
+      const node = m.getElement && m.getElement();
+      if (!node) return;
+      if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+      node.setAttribute("role", "button");
+      node.setAttribute("aria-label", `${_CORNER_IDX.has(i) ? "Corner" : "Midpoint"} control point ${i + 1} of ${markers.length} (${pointNames[i]}). Drag or use arrow keys; hold Shift for larger steps.`);
+      node.addEventListener("keydown", (event) => {
+        const dx = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+        const dy = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+        if (!dx && !dy) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.shiftKey ? 20 : 4;
+        const p = map.latLngToContainerPoint(m.getLatLng());
+        m.setLatLng(map.containerPointToLatLng([p.x + dx * step, p.y + dy * step]));
+        update();
+        remember();
+      });
+    });
     const onMove = () => update();
     map.on("move zoom viewreset zoomend moveend", onMove);
     const ctl = L.DomUtil.create("div", "dw-histmap-ctl");
@@ -4547,13 +4577,15 @@
   function _histMapsSectionHtml(sheets) {
     const usable = sheets.map((m) => ({ ...m, link: _histMapScanUrl(m.link) })).filter((m) => m.link);
     if (!usable.length) return "";
-    const rows = usable.slice(0, 30).map((m) => {
+    const shown = usable.slice(0, 30);
+    const more = shown.length < usable.length ? `<div class="dw-histmap-more">Showing the ${shown.length} most detailed of ${usable.length} sheets.</div>` : "";
+    const rows = shown.map((m) => {
       const meta = [m.year, m.scale ? "1:" + m.scale : ""].filter(Boolean).join(" · ");
       const bboxAttr = m.bbox ? ` data-w="${m.bbox.w}" data-s="${m.bbox.s}" data-e="${m.bbox.e}" data-n="${m.bbox.n}"` : "";
       const overlayBtn = m.bbox ? `<a href="#" class="dw-histmap-overlay-link" data-url="${_escHtml(m.link)}"${bboxAttr} data-title="${_escHtml(m.title)}">Overlay ▦</a>` : "";
       return `<div class="dw-histmap-row"><div class="dw-histmap-row-t">${esc`<b>${m.title}</b>`}` + (meta ? esc` <span class="dw-cad-sub">${meta}</span>` : "") + `</div><div class="dw-histmap-row-a"><a href="${_escHtml(m.link)}" target="_blank" rel="noreferrer">Open scan ↗</a>` + (overlayBtn ? " &nbsp; " + overlayBtn : "") + `</div></div>`;
     });
-    return `<div class="dw-histmap-list"><div class="dw-histmap-hd">Historical map sheets here (${usable.length})</div>${rows.join("")}</div>`;
+    return `<div class="dw-histmap-list"><div class="dw-histmap-hd">Historical map sheets here (${usable.length})</div>${rows.join("")}${more}</div>`;
   }
   var _HIST_MAX_SCALE = 3e5;
   function fetchHistMapSheets(map, latlng, cb) {
@@ -5243,7 +5275,7 @@
   // src/providers/route-elevation.js
   var TILE3 = 256;
   var _tiles2 = /* @__PURE__ */ new Map();
-  var TILE_CACHE_MAX = 48;
+  var TILE_CACHE_MAX = CFG.ROUTE_ELEVATION_MAX_TILES;
   function decodeTerrarium(rgba) {
     const out = new Float32Array(rgba.length / 4);
     for (let i = 0, p = 0; i < out.length; i++, p += 4) {
@@ -5320,6 +5352,8 @@
         const key = keys[next++];
         const cached = _tiles2.get(key);
         if (cached) {
+          _tiles2.delete(key);
+          _tiles2.set(key, cached);
           fill(key, cached);
           done++;
           continue;
@@ -5931,9 +5965,11 @@
         el("findPhotos").textContent = busy ? "Finding…" : "Find photos";
       },
       photoError() {
-        el("compareNote").textContent = "Photo lookup failed. Try Find photos again.";
+        if (settings.comparison === "aerial")
+          el("compareNote").textContent = "Photo lookup failed. Try Find photos again.";
       },
       photos(list) {
+        if (settings.comparison !== "aerial") return;
         choices("aerial", list);
         const chosen = settings.aerial ? el("aerial").selectedOptions[0]?.textContent : "";
         const note = photoNote(list, settings.aerial, chosen);
@@ -6175,6 +6211,11 @@
         if (in3d()) layer.fire("terrainchange");
       }
       function change(key, value) {
+        if (key === "comparison" && value !== "aerial" && photoLookup) {
+          photoLookup.abort();
+          photoLookup = null;
+          panel?.photoBusy(false);
+        }
         settings[key] = value;
         if (key === "survey" && active) map?.fire("dw:lidar-elevation");
         if (key === "comparison" || key === "reference" || key === "survey") sync();
@@ -9886,10 +9927,22 @@
       );
     });
   }
+  function selectCaptureIndex(previousCaps, previousIdx, caps) {
+    const list = Array.isArray(caps) ? caps : [];
+    if (!list.length) return 0;
+    const prev = Array.isArray(previousCaps) ? previousCaps[previousIdx] : null;
+    if (!prev) return 0;
+    const same = list.findIndex((cap) => cap.collection === prev.collection);
+    if (same >= 0) return same;
+    const year = list.findIndex((cap) => String(cap.year) === String(prev.year));
+    return year >= 0 ? year : 0;
+  }
   function createVexcelControl() {
     if (_vexCtl) return _vexCtl;
     const el = document.createElement("div");
     el.className = "dw-vex-ctl";
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", "Vexcel view controls");
     el.innerHTML = '<div class="dw-vex-rose"><button type="button" class="dw-vex-dir dw-vex-n" data-dir="oblique-north" title="Look from the north">N</button><button type="button" class="dw-vex-dir dw-vex-w" data-dir="oblique-west" title="Look from the west">W</button><button type="button" class="dw-vex-dir dw-vex-flat dw-vex-c" title="Return to the vertical aerial map">2D</button><button type="button" class="dw-vex-dir dw-vex-e" data-dir="oblique-east" title="Look from the east">E</button><button type="button" class="dw-vex-dir dw-vex-s" data-dir="oblique-south" title="Look from the south">S</button></div><button type="button" class="dw-vex-ir" title="Toggle near-infrared imagery (vegetation shows red)">IR</button><div class="dw-vex-basemsg" style="display:none"></div>';
     L.DomEvent.disableClickPropagation(el);
     L.DomEvent.disableScrollPropagation(el);
@@ -9969,6 +10022,11 @@
       return ctl.obAtKey === center.lat.toFixed(5) + "," + center.lng.toFixed(5);
     };
     const setMsg = (text) => ctl.setBaseMsg(text);
+    const clearPendingOblique = () => {
+      const wasPending = ctl.pendingOblique;
+      ctl.pendingOblique = false;
+      if (wasPending && !ctl.obliqueActive) setMsg("");
+    };
     const setFlatSuppressed = (suppressed) => {
       const container = _vexLayer && (typeof _vexLayer.getContainer === "function" ? _vexLayer.getContainer() : _vexLayer._container);
       if (!container) return;
@@ -9984,6 +10042,7 @@
       if (!irBtn) return;
       const available = !ctl.obliqueActive || ctl.frameBand === "irg" || !!(ctl.obModel && cellFor(ctl.dir) && cellFor(ctl.dir).irg);
       irBtn.disabled = !available;
+      irBtn.setAttribute("aria-pressed", String(ctl.band === "irg"));
       irBtn.classList.toggle("dw-vex-ir--on", ctl.band === "irg");
     };
     const ensureWarpLayer = () => {
@@ -10125,11 +10184,14 @@
     function markActiveDir() {
       dirBtns.forEach((b) => {
         const has = !ctl.obModel || dirHasPhoto(b.dataset.dir);
-        b.classList.toggle("dw-vex-dir--on", ctl.obliqueActive && b.dataset.dir === ctl.dir && has);
+        const active = ctl.obliqueActive && b.dataset.dir === ctl.dir && has;
+        b.setAttribute("aria-pressed", String(active));
+        b.classList.toggle("dw-vex-dir--on", active);
         b.classList.toggle("dw-vex-dir--off", ctl.in3d || !!ctl.obModel && !has);
         b.disabled = ctl.in3d || !!ctl.obModel && !has;
       });
       if (flatBtn) {
+        flatBtn.setAttribute("aria-pressed", String(!ctl.obliqueActive));
         flatBtn.classList.toggle("dw-vex-dir--on", !ctl.obliqueActive);
         flatBtn.classList.toggle("dw-vex-dir--off", ctl.in3d);
         flatBtn.disabled = ctl.in3d;
@@ -10210,11 +10272,13 @@
     });
     if (irBtn) irBtn.addEventListener("click", () => {
       const toggle = () => {
+        clearPendingOblique();
         ctl.frameGen++;
         ctl.band = ctl.band === "irg" ? "rgb" : "irg";
         if (_vexLayer && _vexLayer._dwSetBand) _vexLayer._dwSetBand(ctl.band);
         updateIrBtn();
         if (ctl.obliqueActive) load();
+        else markActiveDir();
       };
       if (ctl.obliqueActive && !hasCurrentObModel()) ensureObModel(toggle);
       else toggle();
@@ -10231,6 +10295,7 @@
       ctl._fire("capturechange");
       markActiveDir();
       if (reloadOblique && ctl.obliqueActive) {
+        clearPendingOblique();
         ctl.frameGen++;
         if (hasCurrentObModel()) {
           markActiveDir();
@@ -10244,6 +10309,7 @@
     ctl.setCapture = (i) => {
       const count = ctl.captures.length, requested = Number(i);
       if (!count || !Number.isFinite(requested) || requested < 0 || requested >= count) return;
+      clearPendingOblique();
       ctl.captureGen++;
       ctl.capturePendingKey = "";
       ctl.frameGen++;
@@ -10294,11 +10360,10 @@
         }
         ctl.capturePendingKey = "";
         ctl.atKey = key;
+        const previousCaps = ctl.captures, previousIdx = ctl.capIdx;
         ctl.captures = caps || [];
         ctl.queried = true;
-        const previousIdx = ctl.captures.findIndex((cap) => cap.collection === previous);
-        if (previousIdx >= 0) ctl.capIdx = previousIdx;
-        else if (ctl.capIdx >= ctl.captures.length) ctl.capIdx = 0;
+        ctl.capIdx = selectCaptureIndex(previousCaps, previousIdx, ctl.captures);
         const changed = curCollection() !== previous;
         applyCaptureSelection(changed);
       });
@@ -10355,12 +10420,16 @@
       if (needsModel && ctl.obRequestKey !== key5) {
         const quiet = ctl.obliqueActive && !ctl.pendingOblique;
         modelTimer = setTimeout(() => {
+          if (!ctl.pendingOblique && !ctl.obliqueActive) return;
           ensureObModel(() => {
             if (ctl.pendingOblique) {
-              ctl.pendingOblique = false;
+              clearPendingOblique();
               markActiveDir();
               load();
-            } else markActiveDir();
+            } else {
+              markActiveDir();
+              if (!ctl.obliqueActive) setMsg("");
+            }
           }, quiet);
         }, 900);
       }
@@ -10614,6 +10683,7 @@
       this._releases = null;
       this._idx = 0;
       this._fetching = false;
+      this._failed = false;
       this._layerRef = null;
     }
     _tileUrl(releaseNum) {
@@ -10640,9 +10710,12 @@
         (err, releases) => {
           this._fetching = false;
           if (err || !releases) {
+            this._failed = true;
             console.error("[CustomTiles] Wayback catalog:", err && err.message);
+            if (this._layerRef) this._layerRef.fire("histchange");
             return;
           }
+          this._failed = false;
           this._releases = releases.map((r) => ({
             ...r,
             url: this._tileUrl(r.releaseNum)
@@ -10654,7 +10727,7 @@
           );
           this._idx = 0;
           if (this._layerRef) {
-            this._layerRef.setUrl(this._releases[0].url);
+            if (this._releases.length) this._layerRef.setUrl(this._releases[0].url);
             this._layerRef.fire("histchange");
           }
         }
@@ -10671,6 +10744,7 @@
       wireOverzoomFallback(layer);
       this._layerRef = layer;
       layer.getHistCount = () => provider._releases ? provider._releases.length : 0;
+      layer.getHistState = () => provider._releases ? provider._releases.length ? "ready" : "empty" : provider._failed ? "empty" : "loading";
       layer.getHistIdx = () => provider._idx;
       layer.getHistLabel = (i) => {
         if (!provider._releases) return null;
@@ -10748,6 +10822,7 @@
       this._fetchPending = [];
       this._lastCenter = null;
       this._gridLayerRef = null;
+      this._queryDone = false;
     }
     _queryCatalog(map, cb) {
       if (this._currentOid !== null) {
@@ -10778,6 +10853,7 @@
       let photosCaptures = null;
       const finish = () => {
         this._fetching = false;
+        this._queryDone = true;
         const all = [...orthoCaptures || [], ...photosCaptures || []];
         all.sort((a, b) => {
           const da = a.captureDate || "";
@@ -10930,6 +11006,9 @@
       gridLayer.getCaptureCount = function() {
         return provider._captures.length;
       };
+      gridLayer.getCaptureState = function() {
+        return !provider._queryDone ? "loading" : provider._captures.length ? "ready" : "empty";
+      };
       gridLayer.getCaptureIdx = function() {
         return provider._captureIdx;
       };
@@ -11028,6 +11107,7 @@
             provider._fetching = false;
             provider._fetchPending = [];
             provider._lastCenter = null;
+            provider._queryDone = false;
             if (provider._gridLayerRef) {
               provider._gridLayerRef.fire("capturechange");
               provider._gridLayerRef.redraw();
@@ -18658,6 +18738,7 @@
     { id: "name", label: "Name only" },
     { id: "km", label: "Distance + name" }
   ];
+  var DISTANCE_PREFIX = /^(\d+(?:\.\d)?(?:k|mi)) (.*)$/;
   function fitName(poi, room, metric) {
     let base;
     if (poi.climb && poi.type === "climb") base = climbLabel(poi.climb, metric, room);
@@ -18674,6 +18755,14 @@
       prefix = (d < 10 ? d.toFixed(1) : String(Math.round(d))) + (metric ? "k" : "mi") + " ";
     }
     return (prefix + fitName(poi, Math.max(1, max - prefix.length), metric)).slice(0, max).trim();
+  }
+  function looksGenerated(name, poi, { metric = true, maxLength = 16 } = {}) {
+    const max = Math.max(1, maxLength);
+    const text = String(name || "").trim();
+    if (!text) return false;
+    const m = DISTANCE_PREFIX.exec(text);
+    if (m && m[2] === fitName(poi, Math.max(1, max - m[1].length - 1), metric).trim()) return true;
+    return text === fitName(poi, max, metric).trim();
   }
   function planUpAhead(pois, waypoints) {
     const on = /* @__PURE__ */ new Map();
@@ -18723,18 +18812,14 @@
     return TYPE_PRIORITY[poi.type] ?? CATEGORY_PRIORITY[poi.category] ?? 7;
   }
   function thinClusters(candidates, taken = [], windowM = 100) {
-    const all = candidates.map((poi) => ({ poi, taken: false })).concat(taken.map((poi) => ({ poi, taken: true }))).sort((a, b) => a.poi.along - b.poi.along);
+    const stops = taken.map((poi) => poi.along);
+    const pool = (candidates || []).map((poi, index) => ({ poi, index })).filter(({ poi }) => !stops.some((along) => Math.abs(poi.along - along) <= windowM)).sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) || a.poi.along - b.poi.along || a.index - b.index);
     const keep = [];
-    for (let i = 0; i < all.length; ) {
-      let j = i;
-      while (j + 1 < all.length && all[j + 1].poi.along - all[i].poi.along <= windowM) j++;
-      const group = all.slice(i, j + 1);
-      if (!group.some((g) => g.taken)) {
-        keep.push(group.reduce((best, g) => waypointPriority(g.poi) < waypointPriority(best.poi) ? g : best).poi);
-      }
-      i = j + 1;
+    for (const { poi } of pool) {
+      if (keep.some((chosen) => Math.abs(chosen.along - poi.along) <= windowM)) continue;
+      keep.push(poi);
     }
-    return keep;
+    return keep.sort((a, b) => a.along - b.along);
   }
   function formatRouteDistance(metres, metric = true) {
     return metric ? (metres / 1e3).toFixed(1) + " km" : (metres / 1609.344).toFixed(1) + " mi";
@@ -18802,6 +18887,8 @@
         const key = template + "|" + z + "/" + x + "/" + y;
         const cached = _tileCache.get(key);
         if (cached) {
+          _tileCache.delete(key);
+          _tileCache.set(key, cached);
           results[i] = cached;
           completed++;
           progress();
@@ -19285,7 +19372,7 @@
       const list = plan && Array.isArray(plan.waypoints) ? plan.waypoints : [];
       return list.map((wp) => {
         const ll = wp && wp.marker && typeof wp.marker.getLatLng === "function" ? wp.marker.getLatLng() : null;
-        return ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng) ? `${wp.markerId ?? ""}:${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}` : "";
+        return ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng) ? `${wp.markerId ?? ""}:${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}:${String(wp.name || "")}` : "";
       }).join("|");
     }
     _checkRoute() {
@@ -19297,7 +19384,10 @@
         const waypoints = this._waypointSignature();
         if (waypoints !== this._waypointSig) {
           this._waypointSig = waypoints;
+          this._waypointRecords();
           this._syncAdded();
+          this._refreshPopups();
+          this._renderPanel();
         }
         this._pendingSig = null;
         return;
@@ -19564,6 +19654,17 @@
     }
     // The planner's waypoints as plain records; `mine` when the script added
     // it and it hasn't been renamed or moved since.
+    _nearestPoiTo(rec, limit = 15) {
+      let poi = null, nearest = limit;
+      for (const p of this._pois) {
+        const d = haversine([rec.lng, rec.lat], [p.lng, p.lat]);
+        if (d < nearest) {
+          poi = p;
+          nearest = d;
+        }
+      }
+      return poi;
+    }
     _waypointList() {
       const plan = this._plan();
       const out = [];
@@ -19575,8 +19676,22 @@
       return out;
     }
     _waypointRecords() {
-      const mine = this._mine();
-      return this._waypointList().map((rec) => ({ ...rec, mine: mine.some((e) => this._sameWaypoint(e, rec)) }));
+      const mine = this._mine(), opts = this._nameOptions();
+      let dirty = false;
+      const records = this._waypointList().map((rec) => {
+        let entry = mine.find((e) => this._sameWaypoint(e, rec));
+        if (!entry) {
+          const poi = this._nearestPoiTo(rec);
+          if (poi) entry = mine.find((e) => haversine([e[1], e[0]], [rec.lng, rec.lat]) < 3 && looksGenerated(e[2], poi, opts) && looksGenerated(rec.name, poi, opts));
+          if (entry) {
+            entry[2] = rec.name;
+            dirty = true;
+          }
+        }
+        return { ...rec, mine: !!entry };
+      });
+      if (dirty) this._saveMine();
+      return records;
     }
     _nameOptions() {
       const plan = this._plan();
@@ -19591,14 +19706,7 @@
       const opts = this._nameOptions();
       const stale = [];
       for (const rec of this._waypointRecords()) {
-        let poi = null, nearest = 15;
-        for (const p of this._pois) {
-          const d = haversine([rec.lng, rec.lat], [p.lng, p.lat]);
-          if (d < nearest) {
-            poi = p;
-            nearest = d;
-          }
-        }
+        const poi = this._nearestPoiTo(rec);
         if (!poi || !rec.mine) continue;
         const name = waypointLabel(poi, { mode: this._prefs.nameMode, ...opts });
         if (name !== rec.name) stale.push({ rec, poi, name });
@@ -19743,13 +19851,28 @@
         const marker = this._markers.get(poi.id);
         if (marker) marker.setIcon(this._icon(poi));
       }
-      if (this._status.note && this._summary) this._status = { ...this._summary, note: false };
+      if (this._status.note && !this._status.error && this._summary)
+        this._status = { ...this._summary, note: false };
+      this._refreshPopups();
       this._renderPanel();
+    }
+    _refreshPopups() {
+      for (const [id, marker] of this._markers) {
+        if (typeof marker.isPopupOpen !== "function" || !marker.isPopupOpen()) continue;
+        const popup = typeof marker.getPopup === "function" ? marker.getPopup() : null;
+        const el = popup && (typeof popup.getElement === "function" ? popup.getElement() : popup._container);
+        const btn = el && typeof el.querySelector === "function" ? el.querySelector(".dw-poi-add-btn") : null;
+        if (!btn) continue;
+        const added = this._added.has(id);
+        btn.disabled = added;
+        btn.textContent = added ? "Waypoint added" : "Add as waypoint";
+      }
     }
     _markAdded(poi) {
       this._added.add(poi.id);
       const marker = this._markers.get(poi.id);
       if (marker) marker.setIcon(this._icon(poi));
+      this._refreshPopups();
       this._renderPanel();
     }
     // Make the plan's waypoints match what's shown: add what's missing (one
@@ -19829,16 +19952,30 @@
       const key = {};
       for (const name of ["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"])
         if (active.dataset?.[name] != null) key[name] = active.dataset[name];
+      if (active.dataset?.poiGap != null) key.gap = active.dataset.poiGap;
+      const row = active.closest?.("[data-poi-row]");
+      if (row?.dataset?.poiRow != null) key.row = row.dataset.poiRow;
       if (active.hasAttribute?.("data-poi-radius")) key.radius = true;
       if (active.hasAttribute?.("data-poi-names")) key.names = true;
       return Object.keys(key).length ? key : null;
     }
     _restorePanelFocus(el, key) {
       if (!key) return;
-      const next = [...el.querySelectorAll("button,select,[tabindex]")].find((node) => {
+      const nodes = [...el.querySelectorAll("button,select,[tabindex]")];
+      const targetId = key.poiAdd ?? key.poiRemove;
+      let next = nodes.find((node) => {
         if (node.disabled) return false;
-        return ["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"].some((name) => key[name] != null && node.dataset?.[name] === key[name]) || key.radius && node.hasAttribute("data-poi-radius") || key.names && node.hasAttribute("data-poi-names");
+        if (["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"].some((name) => key[name] != null && node.dataset?.[name] === key[name])) return true;
+        if (targetId != null && (node.dataset?.poiAdd === targetId || node.dataset?.poiRemove === targetId))
+          return true;
+        if (key.gap != null && node.dataset?.poiGap === key.gap) return true;
+        return key.radius && node.hasAttribute("data-poi-radius") || key.names && node.hasAttribute("data-poi-names");
       });
+      if (!next && key.row != null) {
+        const row = [...el.querySelectorAll("[data-poi-row]")].find((node) => node.dataset?.poiRow === key.row);
+        next = row ? [...row.querySelectorAll("button,select,[tabindex]")].find((node) => !node.disabled && node.dataset?.poiOpen != null) : null;
+      }
+      if (!next) next = nodes.find((node) => !node.disabled && node.dataset?.poiAct === "refresh") || nodes.find((node) => !node.disabled && node.dataset?.poiAct === "collapse");
       next?.focus({ preventScroll: true });
     }
     _renderPanel() {
@@ -19852,14 +19989,15 @@
       const chips = POI_CATEGORIES.filter((cat) => counts[cat.id]).map((cat) => `<button type="button" class="dw-poi-chip${hidden.has(cat.id) ? " dw-poi-chip--off" : ""}"` + esc` data-poi-cat="${cat.id}" aria-pressed="${hidden.has(cat.id) ? "false" : "true"}">` + `<span class="dw-poi-dot" style="background:${cat.color}"></span>` + esc`${cat.label} <span class="dw-poi-count">${counts[cat.id]}</span></button>`).join("");
       const visible = this._visiblePois();
       const canRemove = this._canRemoveWaypoints();
+      const loading = this._state === "loading";
       const stale = this._state === "active" ? this._staleNames().length : 0;
       const rows = visible.slice(0, LIST_LIMIT).map((poi) => {
         const cat = CATEGORY[poi.category];
         const added = this._added.has(poi.id);
         const label = poi.name || poiTypeLabel(poi);
-        let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}" title="Add as waypoint" aria-label="Add ${label} as waypoint">+</button>`;
+        let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}"` + esc`${loading ? " disabled" : ""} title="Add as waypoint" aria-label="Add ${label} as waypoint">+</button>`;
         if (added && canRemove) {
-          button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-remove="${poi.id}"` + esc` title="Remove this waypoint" aria-label="Remove ${label} as waypoint">` + `<span class="dw-poi-tick">✓</span><span class="dw-poi-untick">×</span></button>`;
+          button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-remove="${poi.id}"` + esc`${loading ? " disabled" : ""} title="Remove this waypoint" aria-label="Remove ${label} as waypoint">` + `<span class="dw-poi-tick">✓</span><span class="dw-poi-untick">×</span></button>`;
         } else if (added) {
           button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-add="${poi.id}"` + esc` disabled title="Waypoint added" aria-label="${label} is a waypoint">✓</button>`;
         }
@@ -19872,7 +20010,7 @@
       const scrollTop = oldList && !this._scrollReset ? oldList.scrollTop : 0;
       this._scrollReset = false;
       const nameOptions = NAME_MODES.map((m) => `<option value="${m.id}"${m.id === this._prefs.nameMode ? " selected" : ""}>${_escHtml(m.label)}</option>`).join("");
-      el.innerHTML = `<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns"><button type="button" data-poi-act="collapse" aria-controls="dw-poi-body" aria-expanded="${collapsed ? "false" : "true"}" aria-label="${collapsed ? "Expand route POIs" : "Collapse route POIs"}" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button><button type="button" data-poi-act="close" aria-label="Close and clear route POIs" title="Close and clear POIs">×</button></span></div><div class="dw-poi-body" id="dw-poi-body">` + esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}" role="status">${this._status.text}</div>` + this._gapHtml() + `<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label><button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div><div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names <select data-poi-names>${nameOptions}</select></label></div>` + (chips ? `<div class="dw-poi-chips">${chips}</div>` : "") + (rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") + (visible.length || stale ? `<div class="dw-poi-ft">` + (visible.length ? `<button type="button" data-poi-act="build" title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") + (stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") + `</div>` : "") + `<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` + (this._state === "active" && this._hasElevation ? this._terrainLabel ? ` · Elevation Queensland DEM Time Series · ${_escHtml(this._terrainLabel)}` : ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") + `</div></div>`;
+      el.innerHTML = `<div class="dw-poi-hd"><b>POIs along route</b><span class="dw-poi-hd-btns"><button type="button" data-poi-act="collapse" aria-controls="dw-poi-body" aria-expanded="${collapsed ? "false" : "true"}" aria-label="${collapsed ? "Expand route POIs" : "Collapse route POIs"}" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "–"}</button><button type="button" data-poi-act="close" aria-label="Close and clear route POIs" title="Close and clear POIs">×</button></span></div><div class="dw-poi-body" id="dw-poi-body">` + esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}" role="status">${this._status.text}</div>` + this._gapHtml() + `<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label><button type="button" data-poi-act="refresh"${loading ? ' aria-disabled="true"' : ""}>Search again</button></div><div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names <select data-poi-names>${nameOptions}</select></label></div>` + (chips ? `<div class="dw-poi-chips">${chips}</div>` : "") + (rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") + (visible.length || stale ? `<div class="dw-poi-ft">` + (visible.length ? `<button type="button" data-poi-act="build"${loading ? " disabled" : ""} title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") + (stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") + `</div>` : "") + `<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, via <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a>` + (this._state === "active" && this._hasElevation ? this._terrainLabel ? ` · Elevation Queensland DEM Time Series · ${_escHtml(this._terrainLabel)}` : ` · Elevation <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">AWS Terrain Tiles</a>` : "") + `</div></div>`;
       const list = el.querySelector(".dw-poi-list");
       if (list && scrollTop) list.scrollTop = scrollTop;
       this._restorePanelFocus(el, focus);
@@ -19889,6 +20027,7 @@
       if (!target) return;
       const act = target.closest("[data-poi-act]");
       if (act) {
+        if (act.disabled || act.getAttribute?.("aria-disabled") === "true") return;
         const action = act.dataset.poiAct;
         if (action === "close") this.clear();
         else if (action === "refresh") this.search();
@@ -19920,12 +20059,14 @@
       }
       const remove = target.closest("[data-poi-remove]");
       if (remove) {
+        if (this._state === "loading") return;
         const poi = this._poiById(remove.dataset.poiRemove);
         if (poi) this._removeWaypoint(poi);
         return;
       }
       const add = target.closest("[data-poi-add]");
       if (add) {
+        if (this._state === "loading") return;
         const poi = this._poiById(add.dataset.poiAdd);
         if (poi) this._addWaypoint(poi);
         return;
@@ -20395,7 +20536,8 @@
           getCount: () => wayLyr.getHistCount(),
           getIdx: () => wayLyr.getHistIdx(),
           setIdx: (i) => wayLyr.setHistIdx(i),
-          getLabel: (i) => wayLyr.getHistLabel(i)
+          getLabel: (i) => wayLyr.getHistLabel(i),
+          getState: () => wayLyr.getHistState()
         });
         addBase(CFG.LAYER_QLD, new QldGlobeLayerProvider(this.qldToken));
         const qldLyr = addBase(
@@ -20408,7 +20550,8 @@
           getCount: () => qldLyr.getCaptureCount(),
           getIdx: () => qldLyr.getCaptureIdx(),
           setIdx: (i) => qldLyr.setCapture(i),
-          getLabel: (i) => qldLyr.getCaptureDate(i)
+          getLabel: (i) => qldLyr.getCaptureDate(i),
+          getState: () => qldLyr.getCaptureState()
         });
         addBase(CFG.LAYER_TOPO, new QldTopoLayerProvider());
         const manager = new LayerManagerUI(ctrl);
@@ -21233,6 +21376,7 @@
         // Historic map sheets: popup list + the distortable-overlay
         // corner handles and floating control.
         ".dw-histmap-list .dw-histmap-hd { font-weight: 700; margin-bottom: 4px; }",
+        ".dw-histmap-more { padding: 4px 0 0; color: #666; font-size: 11px; }",
         ".dw-histmap-row { margin: 4px 0; }",
         ".dw-histmap-row-a a { font-weight: 600; }",
         // The sheet list lives in the right-click / long-press popup — cap
@@ -21242,6 +21386,8 @@
         // Edge-midpoint + centre control points: smaller and blue, so the
         // four corner points still read as the primary anchors.
         ".dw-histmap-handle--mid { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-color: #2563eb; border-width: 2px; }",
+        '.dw-histmap-handle::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; }',
+        ".dw-histmap-handle:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }",
         ".dw-histmap-tri { pointer-events: none; }",
         ".dw-histmap-locked .dw-histmap-handle { display: none; }",
         ".dw-histmap-ctl .dw-histmap-msg.dw-histmap-msg--ok { color: #15803d; }",
@@ -21313,8 +21459,8 @@
         ".dw-poi-opts label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }",
         ".dw-poi-opts select, .dw-poi-opts button, .dw-poi-ft button { font: inherit; font-size: 11px; color: #333; background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 3px 7px; min-height: 26px; max-width: 100%; cursor: pointer; }",
         ".dw-poi-opts select { padding-block: 2px; }",
-        ".dw-poi-opts select:hover, .dw-poi-opts button:hover:not(:disabled), .dw-poi-ft button:hover { background: #e6e6e6; border-color: #adadad; }",
-        ".dw-poi-opts button:disabled { opacity: .55; cursor: default; }",
+        '.dw-poi-opts select:hover, .dw-poi-opts button:hover:not(:disabled):not([aria-disabled="true"]), .dw-poi-ft button:hover:not(:disabled) { background: #e6e6e6; border-color: #adadad; }',
+        '.dw-poi-opts button:disabled, .dw-poi-opts button[aria-disabled="true"] { opacity: .55; cursor: default; }',
         ".dw-poi-ft { display: flex; flex-wrap: wrap; gap: 6px; }",
         ".dw-poi-chips { display: flex; flex-wrap: wrap; gap: 4px; }",
         ".dw-poi-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid #bbb; border-radius: 10px; background: #fff; cursor: pointer; font: inherit; font-size: 11px; line-height: 1.4; }",
@@ -21329,13 +21475,14 @@
         ".dw-poi-km { flex: 0 0 auto; color: #6b7280; font-variant-numeric: tabular-nums; }",
         ".dw-poi-row-add { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 1px solid #90caf9; border-radius: 4px; background: #fff; color: #1565c0; cursor: pointer; font: inherit; font-size: 14px; line-height: 1; }",
         ".dw-poi-row-add:disabled { border-color: #ddd; color: #2e7d32; cursor: default; }",
+        ".dw-poi-row-add:disabled:not(.dw-poi-row-add--added) { color: #6b7280; }",
         // An added row's tick removes the waypoint again; it turns into a
         // red cross under the pointer to say so.
         ".dw-poi-row-add--added { border-color: #c8e6c9; color: #2e7d32; }",
         ".dw-poi-untick { display: none; }",
-        ".dw-poi-row-add--added:not(:disabled):hover { border-color: #ef9a9a; background: #ffebee; color: #c62828; }",
-        ".dw-poi-row-add--added:not(:disabled):hover .dw-poi-tick { display: none; }",
-        ".dw-poi-row-add--added:not(:disabled):hover .dw-poi-untick { display: inline; }",
+        ".dw-poi-row-add--added:not(:disabled):hover, .dw-poi-row-add--added:not(:disabled):focus-visible { border-color: #ef9a9a; background: #ffebee; color: #c62828; }",
+        ".dw-poi-row-add--added:not(:disabled):hover .dw-poi-tick, .dw-poi-row-add--added:not(:disabled):focus-visible .dw-poi-tick { display: none; }",
+        ".dw-poi-row-add--added:not(:disabled):hover .dw-poi-untick, .dw-poi-row-add--added:not(:disabled):focus-visible .dw-poi-untick { display: inline; }",
         ".dw-poi-more { padding: 4px 2px; color: #6b7280; }",
         ".dw-poi-attr { font-size: 10px; line-height: 1.45; color: #6b7280; }",
         ".dw-poi-attr a { color: #6b7280; }",
@@ -21356,6 +21503,15 @@
         "  .dw-histmap-ctl { padding: 6px 8px; }",
         "  .dw-histmap-ctl label { min-height: 32px; gap: 6px; }",
         "  .dw-histmap-ctl button { min-height: 32px; padding: 5px 6px; font-size: 12px; }",
+        "  .dw-histmap-handle::after { inset: -10px; }",
+        "  .dw-poi-row-add--added:not(:disabled) { border-color: #ef9a9a; color: #c62828; }",
+        "  .dw-poi-row-add--added:not(:disabled) .dw-poi-tick { display: none; }",
+        "  .dw-poi-row-add--added:not(:disabled) .dw-poi-untick { display: inline; }",
+        "}",
+        "@media (hover: none) {",
+        "  .dw-poi-row-add--added:not(:disabled) { border-color: #ef9a9a; color: #c62828; }",
+        "  .dw-poi-row-add--added:not(:disabled) .dw-poi-tick { display: none; }",
+        "  .dw-poi-row-add--added:not(:disabled) .dw-poi-untick { display: inline; }",
         "}",
         ".dw-flight-icon { background: none !important; border: none !important; }",
         ".dw-flight-tip { font-size: 11px; line-height: 1.4; }",

@@ -385,6 +385,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.3
+
+- Route POI improvements: **Build Up Ahead** spaces bulk waypoints against the items actually kept and user waypoints, and a partially failed build keeps its error message instead of showing a stale summary. Open POI popup buttons update after waypoint add, remove or Undo, and planner Undo of a name refresh keeps script ownership. While a search is loading, waypoint controls are disabled; keyboard focus stays on **Search again** (via `aria-disabled`) and returns to a stable control after actions that remove their own button. Added-waypoint controls show a red remove cross on touch and keyboard focus.
+- A pending **Find photos** lookup can no longer overwrite the Compare note after switching away from Aerial; leaving Aerial cancels the lookup. Route tile caches now refresh recency on hits, and the elevation cache matches the maximum route tile limit.
+- Historical date bars now show **No imagery here** after an empty or failed catalog instead of staying on Loading. Vexcel capture changes keep the same collection, else the same year, else fall back to newest; changing date or IR clears a stale oblique loading request. Vexcel controls expose `aria-pressed` and a group label.
+- The historical map sheet list notes when it truncates to 30 results. Overlay control points have a larger touch hit area, keyboard arrow-key nudging (Shift for larger steps) and accessible labels.
+
 ### Release notes — 7.42.2
 
 - Route POI climb names, waypoint update prompts and the search summary now switch between metric and imperial when the planner units change, without reloading map tiles or elevation data. POI rows are keyboard buttons and focus returns to the open, add or filter control after the panel re-renders.

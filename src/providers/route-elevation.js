@@ -9,7 +9,7 @@ import { gmCancel, gmGet } from "../utils/http.js";
 
 const TILE = 256;
 const _tiles = new Map();
-const TILE_CACHE_MAX = 48;
+const TILE_CACHE_MAX = CFG.ROUTE_ELEVATION_MAX_TILES;
 
 // Terrarium: metres = R * 256 + G + B / 256 - 32768.
 export function decodeTerrarium(rgba) {
@@ -100,7 +100,13 @@ export function fetchRouteElevations(samples, opts, cb) {
 		while (!cancelled && inflight.size < 4 && next < keys.length) {
 			const key = keys[next++];
 			const cached = _tiles.get(key);
-			if (cached) { fill(key, cached); done++; continue; }
+			if (cached) {
+				_tiles.delete(key);
+				_tiles.set(key, cached);
+				fill(key, cached);
+				done++;
+				continue;
+			}
 			const [tz, tx, ty] = key.split("/");
 			const url = CFG.ROUTE_ELEVATION_TILE.replace("{z}", tz).replace("{x}", tx).replace("{y}", ty);
 			const slot = {};

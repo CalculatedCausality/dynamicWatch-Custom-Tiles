@@ -320,9 +320,9 @@ export function planUpAhead(pois, waypoints) {
 }
 
 // Up Ahead shows only the next few entries, so several waypoints at one spot
-// waste them. When adding in bulk, each stretch of `windowM` metres along the
-// route gets only its most useful item, and none if it already has a waypoint
-// from the list (`taken`).
+// waste them. When adding in bulk, keep the most useful items spaced more than
+// `windowM` metres apart and outside that stretch around waypoints from the
+// list (`taken`). Priority decides first; ties go to the earlier stop.
 const CATEGORY_PRIORITY = {
 	water: 0, toilets: 1, food: 2, shop: 2, medical: 3, climb: 4, climbtop: 4, creek: 5, track: 6,
 	views: 7, shelter: 7, bike: 7, marks: 8,
@@ -334,20 +334,18 @@ export function waypointPriority(poi) {
 }
 
 export function thinClusters(candidates, taken = [], windowM = 100) {
-	const all = candidates.map((poi) => ({ poi, taken: false }))
-		.concat(taken.map((poi) => ({ poi, taken: true })))
-		.sort((a, b) => a.poi.along - b.poi.along);
+	const stops = taken.map((poi) => poi.along);
+	const pool = (candidates || [])
+		.map((poi, index) => ({ poi, index }))
+		.filter(({ poi }) => !stops.some((along) => Math.abs(poi.along - along) <= windowM))
+		.sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) ||
+			a.poi.along - b.poi.along || a.index - b.index);
 	const keep = [];
-	for (let i = 0; i < all.length;) {
-		let j = i;
-		while (j + 1 < all.length && all[j + 1].poi.along - all[i].poi.along <= windowM) j++;
-		const group = all.slice(i, j + 1);
-		if (!group.some((g) => g.taken)) {
-			keep.push(group.reduce((best, g) => (waypointPriority(g.poi) < waypointPriority(best.poi) ? g : best)).poi);
-		}
-		i = j + 1;
+	for (const { poi } of pool) {
+		if (keep.some((chosen) => Math.abs(chosen.along - poi.along) <= windowM)) continue;
+		keep.push(poi);
 	}
-	return keep;
+	return keep.sort((a, b) => a.along - b.along);
 }
 
 export function formatRouteDistance(metres, metric = true) {
@@ -427,6 +425,8 @@ export function loadPoiTiles(tiles, { template, z, fetchTile = gmFetchTile, conc
 			const key = template + "|" + z + "/" + x + "/" + y;
 			const cached = _tileCache.get(key);
 			if (cached) {
+				_tileCache.delete(key);
+				_tileCache.set(key, cached);
 				results[i] = cached;
 				completed++;
 				progress();
@@ -905,7 +905,7 @@ export class RoutePoiController {
 		return list.map((wp) => {
 			const ll = wp && wp.marker && typeof wp.marker.getLatLng === "function" ? wp.marker.getLatLng() : null;
 			return ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)
-				? `${wp.markerId ?? ""}:${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}` : "";
+				? `${wp.markerId ?? ""}:${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}:${String(wp.name || "")}` : "";
 		}).join("|");
 	}
 
@@ -918,7 +918,10 @@ export class RoutePoiController {
 			const waypoints = this._waypointSignature();
 			if (waypoints !== this._waypointSig) {
 				this._waypointSig = waypoints;
+				this._waypointRecords();
 				this._syncAdded();
+				this._refreshPopups();
+				this._renderPanel();
 			}
 			this._pendingSig = null;
 			return;
@@ -1219,6 +1222,15 @@ export class RoutePoiController {
 
 	// The planner's waypoints as plain records; `mine` when the script added
 	// it and it hasn't been renamed or moved since.
+	_nearestPoiTo(rec, limit = 15) {
+		let poi = null, nearest = limit;
+		for (const p of this._pois) {
+			const d = haversine([rec.lng, rec.lat], [p.lng, p.lat]);
+			if (d < nearest) { poi = p; nearest = d; }
+		}
+		return poi;
+	}
+
 	_waypointList() {
 		const plan = this._plan();
 		const out = [];
@@ -1231,8 +1243,22 @@ export class RoutePoiController {
 	}
 
 	_waypointRecords() {
-		const mine = this._mine();
-		return this._waypointList().map((rec) => ({ ...rec, mine: mine.some((e) => this._sameWaypoint(e, rec)) }));
+		const mine = this._mine(), opts = this._nameOptions();
+		let dirty = false;
+		const records = this._waypointList().map((rec) => {
+			let entry = mine.find((e) => this._sameWaypoint(e, rec));
+			if (!entry) {
+				// Planner Undo can restore an older generated name; the waypoint is
+				// still ours, and its name can be offered for updating again.
+				const poi = this._nearestPoiTo(rec);
+				if (poi) entry = mine.find((e) => haversine([e[1], e[0]], [rec.lng, rec.lat]) < 3 &&
+					looksGenerated(e[2], poi, opts) && looksGenerated(rec.name, poi, opts));
+				if (entry) { entry[2] = rec.name; dirty = true; }
+			}
+			return { ...rec, mine: !!entry };
+		});
+		if (dirty) this._saveMine();
+		return records;
 	}
 
 	_nameOptions() {
@@ -1249,11 +1275,7 @@ export class RoutePoiController {
 		const opts = this._nameOptions();
 		const stale = [];
 		for (const rec of this._waypointRecords()) {
-			let poi = null, nearest = 15;
-			for (const p of this._pois) {
-				const d = haversine([rec.lng, rec.lat], [p.lng, p.lat]);
-				if (d < nearest) { poi = p; nearest = d; }
-			}
+			const poi = this._nearestPoiTo(rec);
 			if (!poi || !rec.mine) continue;
 			const name = waypointLabel(poi, { mode: this._prefs.nameMode, ...opts });
 			if (name !== rec.name) stale.push({ rec, poi, name });
@@ -1390,15 +1412,32 @@ export class RoutePoiController {
 			const marker = this._markers.get(poi.id);
 			if (marker) marker.setIcon(this._icon(poi));
 		}
-		// e.g. Undo removed the waypoint a note said was added.
-		if (this._status.note && this._summary) this._status = { ...this._summary, note: false };
+		// e.g. Undo removed the waypoint a note said was added. Never erase an
+		// error explanation from a partial Build Up Ahead.
+		if (this._status.note && !this._status.error && this._summary)
+			this._status = { ...this._summary, note: false };
+		this._refreshPopups();
 		this._renderPanel();
+	}
+
+	_refreshPopups() {
+		for (const [id, marker] of this._markers) {
+			if (typeof marker.isPopupOpen !== "function" || !marker.isPopupOpen()) continue;
+			const popup = typeof marker.getPopup === "function" ? marker.getPopup() : null;
+			const el = popup && (typeof popup.getElement === "function" ? popup.getElement() : popup._container);
+			const btn = el && typeof el.querySelector === "function" ? el.querySelector(".dw-poi-add-btn") : null;
+			if (!btn) continue;
+			const added = this._added.has(id);
+			btn.disabled = added;
+			btn.textContent = added ? "Waypoint added" : "Add as waypoint";
+		}
 	}
 
 	_markAdded(poi) {
 		this._added.add(poi.id);
 		const marker = this._markers.get(poi.id);
 		if (marker) marker.setIcon(this._icon(poi));
+		this._refreshPopups();
 		this._renderPanel();
 	}
 
@@ -1485,6 +1524,9 @@ export class RoutePoiController {
 		const key = {};
 		for (const name of ["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"])
 			if (active.dataset?.[name] != null) key[name] = active.dataset[name];
+		if (active.dataset?.poiGap != null) key.gap = active.dataset.poiGap;
+		const row = active.closest?.("[data-poi-row]");
+		if (row?.dataset?.poiRow != null) key.row = row.dataset.poiRow;
 		if (active.hasAttribute?.("data-poi-radius")) key.radius = true;
 		if (active.hasAttribute?.("data-poi-names")) key.names = true;
 		return Object.keys(key).length ? key : null;
@@ -1492,13 +1534,27 @@ export class RoutePoiController {
 
 	_restorePanelFocus(el, key) {
 		if (!key) return;
-		const next = [...el.querySelectorAll("button,select,[tabindex]")].find((node) => {
+		const nodes = [...el.querySelectorAll("button,select,[tabindex]")];
+		const targetId = key.poiAdd ?? key.poiRemove;
+		let next = nodes.find((node) => {
 			if (node.disabled) return false;
-			return ["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"].some((name) =>
-				key[name] != null && node.dataset?.[name] === key[name]) ||
-				(key.radius && node.hasAttribute("data-poi-radius")) ||
+			if (["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"].some((name) =>
+				key[name] != null && node.dataset?.[name] === key[name])) return true;
+			if (targetId != null && (node.dataset?.poiAdd === targetId || node.dataset?.poiRemove === targetId))
+				return true;
+			if (key.gap != null && node.dataset?.poiGap === key.gap) return true;
+			return (key.radius && node.hasAttribute("data-poi-radius")) ||
 				(key.names && node.hasAttribute("data-poi-names"));
 		});
+		if (!next && key.row != null) {
+			const row = [...el.querySelectorAll("[data-poi-row]")].find((node) => node.dataset?.poiRow === key.row);
+			next = row ? [...row.querySelectorAll("button,select,[tabindex]")].find((node) =>
+				!node.disabled && node.dataset?.poiOpen != null) : null;
+		}
+		// A control removed by its own action (Update names, Build) falls back to
+		// the panel's persistent refresh control instead of dropping to <body>.
+		if (!next) next = nodes.find((node) => !node.disabled && node.dataset?.poiAct === "refresh") ||
+			nodes.find((node) => !node.disabled && node.dataset?.poiAct === "collapse");
 		next?.focus({ preventScroll: true });
 	}
 
@@ -1517,15 +1573,17 @@ export class RoutePoiController {
 			esc`${cat.label} <span class="dw-poi-count">${counts[cat.id]}</span></button>`).join("");
 		const visible = this._visiblePois();
 		const canRemove = this._canRemoveWaypoints();
+		const loading = this._state === "loading";
 		const stale = this._state === "active" ? this._staleNames().length : 0;
 		const rows = visible.slice(0, LIST_LIMIT).map((poi) => {
 			const cat = CATEGORY[poi.category];
 			const added = this._added.has(poi.id);
 			const label = poi.name || poiTypeLabel(poi);
-			let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}" title="Add as waypoint" aria-label="Add ${label} as waypoint">+</button>`;
+			let button = esc`<button type="button" class="dw-poi-row-add" data-poi-add="${poi.id}"` +
+				esc`${loading ? " disabled" : ""} title="Add as waypoint" aria-label="Add ${label} as waypoint">+</button>`;
 			if (added && canRemove) {
 				button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-remove="${poi.id}"` +
-					esc` title="Remove this waypoint" aria-label="Remove ${label} as waypoint">` +
+					esc`${loading ? " disabled" : ""} title="Remove this waypoint" aria-label="Remove ${label} as waypoint">` +
 					`<span class="dw-poi-tick">✓</span><span class="dw-poi-untick">×</span></button>`;
 			} else if (added) {
 				button = esc`<button type="button" class="dw-poi-row-add dw-poi-row-add--added" data-poi-add="${poi.id}"` +
@@ -1557,13 +1615,13 @@ export class RoutePoiController {
 			esc`<div class="dw-poi-status${this._status.error ? " dw-poi-status--error" : ""}" role="status">${this._status.text}</div>` +
 			this._gapHtml() +
 			`<div class="dw-poi-opts"><label>Within <select data-poi-radius>${radiusOptions}</select></label>` +
-			`<button type="button" data-poi-act="refresh"${this._state === "loading" ? " disabled" : ""}>Search again</button></div>` +
+			`<button type="button" data-poi-act="refresh"${loading ? ' aria-disabled="true"' : ""}>Search again</button></div>` +
 			`<div class="dw-poi-opts"><label title="Waypoint names are all that reach the watch">Waypoint names ` +
 			`<select data-poi-names>${nameOptions}</select></label></div>` +
 			(chips ? `<div class="dw-poi-chips">${chips}</div>` : "") +
 			(rows ? `<ol class="dw-poi-list">${rows}${more}</ol>` : "") +
 			(visible.length || stale ? `<div class="dw-poi-ft">` +
-				(visible.length ? `<button type="button" data-poi-act="build" title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") +
+				(visible.length ? `<button type="button" data-poi-act="build"${loading ? " disabled" : ""} title="Add what's shown as waypoints, and replace the ones this button added before">Build Up Ahead</button>` : "") +
 				(stale ? esc`<button type="button" data-poi-act="update-names" title="Rename them to match the current route and name setting">Update ${stale} name${stale === 1 ? "" : "s"}</button>` : "") +
 				`</div>` : "") +
 			`<div class="dw-poi-attr">POI data © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> ` +
@@ -1592,6 +1650,7 @@ export class RoutePoiController {
 		if (!target) return;
 		const act = target.closest("[data-poi-act]");
 		if (act) {
+			if (act.disabled || act.getAttribute?.("aria-disabled") === "true") return;
 			const action = act.dataset.poiAct;
 			if (action === "close") this.clear();
 			else if (action === "refresh") this.search();
@@ -1623,12 +1682,14 @@ export class RoutePoiController {
 		}
 		const remove = target.closest("[data-poi-remove]");
 		if (remove) {
+			if (this._state === "loading") return;
 			const poi = this._poiById(remove.dataset.poiRemove);
 			if (poi) this._removeWaypoint(poi);
 			return;
 		}
 		const add = target.closest("[data-poi-add]");
 		if (add) {
+			if (this._state === "loading") return;
 			const poi = this._poiById(add.dataset.poiAdd);
 			if (poi) this._addWaypoint(poi);
 			return;

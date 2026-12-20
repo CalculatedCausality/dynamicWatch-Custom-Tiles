@@ -404,10 +404,25 @@ export function fetchVexcelOrthoDates(lat, lng, cb) {
 
 export { _dwGetRouteModel, _dwGetRoutePaths };
 
+// Keep the chosen capture when the same collection exists at the new point,
+// otherwise a capture with the same year, otherwise the newest mosaic.
+export function selectCaptureIndex(previousCaps, previousIdx, caps) {
+	const list = Array.isArray(caps) ? caps : [];
+	if (!list.length) return 0;
+	const prev = Array.isArray(previousCaps) ? previousCaps[previousIdx] : null;
+	if (!prev) return 0;
+	const same = list.findIndex((cap) => cap.collection === prev.collection);
+	if (same >= 0) return same;
+	const year = list.findIndex((cap) => String(cap.year) === String(prev.year));
+	return year >= 0 ? year : 0;
+}
+
 export function createVexcelControl() {
 	if (_vexCtl) return _vexCtl;
 	const el = document.createElement("div");
 	el.className = "dw-vex-ctl";
+	el.setAttribute("role", "group");
+	el.setAttribute("aria-label", "Vexcel view controls");
 	el.innerHTML =
 		'<div class="dw-vex-rose">' +
 		'<button type="button" class="dw-vex-dir dw-vex-n" data-dir="oblique-north" title="Look from the north">N</button>' +
@@ -484,6 +499,11 @@ export function createVexcelControl() {
 	};
 
 	const setMsg = (text) => ctl.setBaseMsg(text);
+	const clearPendingOblique = () => {
+		const wasPending = ctl.pendingOblique;
+		ctl.pendingOblique = false;
+		if (wasPending && !ctl.obliqueActive) setMsg("");
+	};
 	const setFlatSuppressed = (suppressed) => {
 		const container = _vexLayer &&
 			(typeof _vexLayer.getContainer === "function" ? _vexLayer.getContainer() : _vexLayer._container);
@@ -502,6 +522,7 @@ export function createVexcelControl() {
 		const available = !ctl.obliqueActive || ctl.frameBand === "irg" ||
 			!!(ctl.obModel && cellFor(ctl.dir) && cellFor(ctl.dir).irg);
 		irBtn.disabled = !available;
+		irBtn.setAttribute("aria-pressed", String(ctl.band === "irg"));
 		irBtn.classList.toggle("dw-vex-ir--on", ctl.band === "irg");
 	};
 	const ensureWarpLayer = () => {
@@ -639,11 +660,14 @@ export function createVexcelControl() {
 	function markActiveDir() {
 		dirBtns.forEach((b) => {
 			const has = !ctl.obModel || dirHasPhoto(b.dataset.dir);
-			b.classList.toggle("dw-vex-dir--on", ctl.obliqueActive && b.dataset.dir === ctl.dir && has);
+			const active = ctl.obliqueActive && b.dataset.dir === ctl.dir && has;
+			b.setAttribute("aria-pressed", String(active));
+			b.classList.toggle("dw-vex-dir--on", active);
 			b.classList.toggle("dw-vex-dir--off", ctl.in3d || (!!ctl.obModel && !has));
 			b.disabled = ctl.in3d || (!!ctl.obModel && !has);
 		});
 		if (flatBtn) {
+			flatBtn.setAttribute("aria-pressed", String(!ctl.obliqueActive));
 			flatBtn.classList.toggle("dw-vex-dir--on", !ctl.obliqueActive);
 			flatBtn.classList.toggle("dw-vex-dir--off", ctl.in3d);
 			flatBtn.disabled = ctl.in3d;
@@ -715,11 +739,13 @@ export function createVexcelControl() {
 
 	if (irBtn) irBtn.addEventListener("click", () => {
 		const toggle = () => {
+			clearPendingOblique();
 			ctl.frameGen++;
 			ctl.band = ctl.band === "irg" ? "rgb" : "irg";
 			if (_vexLayer && _vexLayer._dwSetBand) _vexLayer._dwSetBand(ctl.band);
 			updateIrBtn();
 			if (ctl.obliqueActive) load();
+			else markActiveDir();
 		};
 		if (ctl.obliqueActive && !hasCurrentObModel()) ensureObModel(toggle);
 		else toggle();
@@ -737,6 +763,7 @@ export function createVexcelControl() {
 		ctl._fire("capturechange");
 		markActiveDir();
 		if (reloadOblique && ctl.obliqueActive) {
+			clearPendingOblique();
 			ctl.frameGen++;
 			if (hasCurrentObModel()) { markActiveDir(); load(); }
 			else ensureObModel(() => { markActiveDir(); load(); });
@@ -745,6 +772,7 @@ export function createVexcelControl() {
 	ctl.setCapture = (i) => {
 		const count = ctl.captures.length, requested = Number(i);
 		if (!count || !Number.isFinite(requested) || requested < 0 || requested >= count) return;
+		clearPendingOblique();
 		ctl.captureGen++;
 		ctl.capturePendingKey = "";
 		ctl.frameGen++;
@@ -786,11 +814,10 @@ export function createVexcelControl() {
 			}
 			ctl.capturePendingKey = "";
 			ctl.atKey = key;
+			const previousCaps = ctl.captures, previousIdx = ctl.capIdx;
 			ctl.captures = caps || [];
 			ctl.queried = true;
-			const previousIdx = ctl.captures.findIndex((cap) => cap.collection === previous);
-			if (previousIdx >= 0) ctl.capIdx = previousIdx;
-			else if (ctl.capIdx >= ctl.captures.length) ctl.capIdx = 0;
+			ctl.capIdx = selectCaptureIndex(previousCaps, previousIdx, ctl.captures);
 			const changed = curCollection() !== previous;
 			applyCaptureSelection(changed);
 		});
@@ -858,9 +885,13 @@ export function createVexcelControl() {
 			// A photo already on screen refreshes its direction list quietly.
 			const quiet = ctl.obliqueActive && !ctl.pendingOblique;
 			modelTimer = setTimeout(() => {
+				if (!ctl.pendingOblique && !ctl.obliqueActive) return;
 				ensureObModel(() => {
-					if (ctl.pendingOblique) { ctl.pendingOblique = false; markActiveDir(); load(); }
-					else markActiveDir();
+					if (ctl.pendingOblique) { clearPendingOblique(); markActiveDir(); load(); }
+					else {
+						markActiveDir();
+						if (!ctl.obliqueActive) setMsg("");
+					}
 				}, quiet);
 			}, 900);
 		}

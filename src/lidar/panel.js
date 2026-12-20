@@ -269,8 +269,12 @@ export function makePanel(map, settings, actions, source) {
 			el("findPhotos").disabled = busy;
 			el("findPhotos").textContent = busy ? "Finding…" : "Find photos";
 		},
-		photoError() { el("compareNote").textContent = "Photo lookup failed. Try Find photos again."; },
+		photoError() {
+			if (settings.comparison === "aerial")
+				el("compareNote").textContent = "Photo lookup failed. Try Find photos again.";
+		},
 		photos(list) {
+			if (settings.comparison !== "aerial") return;
 			choices("aerial", list);
 			const chosen = settings.aerial ? el("aerial").selectedOptions[0]?.textContent : "";
 			const note = photoNote(list, settings.aerial, chosen);

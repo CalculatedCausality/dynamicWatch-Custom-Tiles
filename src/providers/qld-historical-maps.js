@@ -233,6 +233,27 @@ export function makeDistortableMapOverlay(map, opts) {
 		settle();
 	};
 	markers.forEach((m) => m.on("dragend", remember));
+	const pointNames = ["top left", "top middle", "top right", "middle left", "centre",
+		"middle right", "bottom left", "bottom middle", "bottom right"];
+	markers.forEach((m, i) => {
+		const node = m.getElement && m.getElement();
+		if (!node) return;
+		if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+		node.setAttribute("role", "button");
+		node.setAttribute("aria-label", `${_CORNER_IDX.has(i) ? "Corner" : "Midpoint"} control point ${i + 1} of ${markers.length} (${pointNames[i]}). Drag or use arrow keys; hold Shift for larger steps.`);
+		node.addEventListener("keydown", (event) => {
+			const dx = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+			const dy = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+			if (!dx && !dy) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const step = event.shiftKey ? 20 : 4;
+			const p = map.latLngToContainerPoint(m.getLatLng());
+			m.setLatLng(map.containerPointToLatLng([p.x + dx * step, p.y + dy * step]));
+			update();
+			remember();
+		});
+	});
 	const onMove = () => update();
 	map.on("move zoom viewreset zoomend moveend", onMove);
 
@@ -359,7 +380,10 @@ export function _histMapSheet(attrs) {
 export function _histMapsSectionHtml(sheets) {
 	const usable = sheets.map((m) => ({ ...m, link: _histMapScanUrl(m.link) })).filter((m) => m.link);
 	if (!usable.length) return "";
-	const rows = usable.slice(0, 30).map((m) => {
+	const shown = usable.slice(0, 30);
+	const more = shown.length < usable.length
+		? `<div class="dw-histmap-more">Showing the ${shown.length} most detailed of ${usable.length} sheets.</div>` : "";
+	const rows = shown.map((m) => {
 		const meta = [m.year, m.scale ? "1:" + m.scale : ""].filter(Boolean).join(" · ");
 		const bboxAttr = m.bbox
 			? ` data-w="${m.bbox.w}" data-s="${m.bbox.s}" data-e="${m.bbox.e}" data-n="${m.bbox.n}"`
@@ -376,7 +400,7 @@ export function _histMapsSectionHtml(sheets) {
 			(overlayBtn ? " &nbsp; " + overlayBtn : "") + `</div></div>`
 		);
 	});
-	return `<div class="dw-histmap-list"><div class="dw-histmap-hd">Historical map sheets here (${usable.length})</div>${rows.join("")}</div>`;
+	return `<div class="dw-histmap-list"><div class="dw-histmap-hd">Historical map sheets here (${usable.length})</div>${rows.join("")}${more}</div>`;
 }
 
 // Drop whole-region / state / exploration sheets (1:>300k) — the "crazy

@@ -552,6 +552,129 @@ test("POI rows are buttons and keyboard focus survives a panel re-render", () =>
 	}
 });
 
+test("a partially failed Build Up Ahead keeps its error explanation", () => {
+	const store = {};
+	globalThis.GM_getValue = (key, fallback) => (key in store ? store[key] : fallback);
+	globalThis.GM_setValue = (key, value) => { store[key] = value; };
+	const marker = (lat, lng) => ({ getLatLng: () => ({ lat, lng }) });
+	const poi = (id, category, type, m) => ({ id, category, type, name: "", along: m, offset: 0,
+		lat: north(m / 1000)[1], lng: 0, passes: [{ along: m, offset: 0 }] });
+	const gone = poi("gone", "water", "drinking_water", 1000);
+	const a = poi("a", "toilets", "toilets", 2000), b = poi("b", "creek", "creek_crossing", 3000);
+	const plan = {
+		routeId: "partial-build", waypoints: [{ marker: marker(gone.lat, gone.lng), name: "Gone", markerId: "old" }],
+		undoStack: [], waypointNameLength: 16, waypointCountMax: 1, unitsMetric: true,
+		setUndoPoint() { this.undoStack.push(this.waypoints.map((w) => w.name)); },
+		addWaypoint(latLng, name) {
+			const wp = { marker: marker(latLng[0], latLng[1]), markerId: "m" + this.waypoints.length, name };
+			this.waypoints.push(wp);
+			return wp;
+		},
+		removeWaypoint(id) {
+			this.waypoints.splice(this.waypoints.findIndex((w) => w.markerId === id), 1);
+		},
+	};
+	store.dw_route_poi_added = JSON.stringify({ "partial-build": [[gone.lat, gone.lng, "Gone"]] });
+	globalThis.window = { leafletPlan: plan, confirm: () => true };
+	try {
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		ctl._prefs.hidden = ["water"];
+		ctl._added = new Set(["gone"]);
+		ctl._pois = [gone, a, b];
+		ctl._buildUpAhead();
+		assert.deepEqual(plan.waypoints.map((w) => w.name), ["Toilets"]);
+		assert.equal(ctl._status.error, true);
+		assert.match(ctl._status.text, /maximum of 1 waypoints/);
+		assert.equal(ctl._added.size, 1);
+	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
+});
+
+test("open POI popup buttons follow waypoint add and remove state", () => {
+	const btn = { disabled: false, textContent: "Add as waypoint" };
+	const popup = { getElement: () => ({ querySelector: (sel) => sel === ".dw-poi-add-btn" ? btn : null }) };
+	const icons = [];
+	const marker = { isPopupOpen: () => true, getPopup: () => popup, setIcon: (icon) => icons.push(icon) };
+	const oldL = Object.getOwnPropertyDescriptor(globalThis, "L");
+	Object.defineProperty(globalThis, "L", { configurable: true, value: { divIcon: (opts) => opts } });
+	try {
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		const tap = { id: "tap", category: "water", type: "drinking_water", name: "Tap",
+			lat: 0, lng: 0, passes: [{ along: 1000, offset: 0 }], along: 1000, offset: 0 };
+		ctl._pois = [tap];
+		ctl._markers = new Map([["tap", marker]]);
+		ctl._added = new Set();
+		ctl._refreshPopups();
+		assert.equal(btn.disabled, false);
+		ctl._markAdded(tap);
+		assert.deepEqual([btn.disabled, btn.textContent], [true, "Waypoint added"]);
+		assert.equal(icons.length, 1, "marker icon refreshed too");
+		// Simulate Undo removing the waypoint while the popup stays open.
+		ctl._added = new Set(["tap"]);
+		ctl._syncAdded();
+		assert.deepEqual([btn.disabled, btn.textContent], [false, "Add as waypoint"]);
+	} finally {
+		if (oldL) Object.defineProperty(globalThis, "L", oldL);
+		else delete globalThis.L;
+	}
+});
+
+test("loading search disables waypoint mutations and keeps control focus", () => {
+	const focusCalls = [];
+	const make = (dataset, attrs = {}, disabled = false) => ({
+		dataset, disabled, attrs,
+		hasAttribute: (name) => name in attrs,
+		getAttribute: (name) => attrs[name] ?? null,
+		focus: (opts) => focusCalls.push({ dataset, opts }),
+	});
+	const refresh = make({ poiAct: "refresh" }, { "aria-disabled": "true" });
+	const collapse = make({ poiAct: "collapse" });
+	const add = make({ poiAdd: "tap" });
+	const remove = make({ poiRemove: "other" });
+	const panel = {
+		classList: { contains: () => false, toggle: () => {} },
+		querySelector: () => null,
+		querySelectorAll: (sel) => sel === "[data-poi-row]" ? [{
+			dataset: { poiRow: "other" },
+			querySelectorAll: () => [remove],
+		}] : [refresh, collapse, add, remove],
+		contains: () => false,
+		innerHTML: "",
+	};
+	const map = { getContainer: () => ({ classList: { toggle: () => {} } }) };
+	const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+	const oldDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+	Object.defineProperty(globalThis, "window", { configurable: true, value: {
+		leafletPlan: { waypoints: [], removeWaypoint() {} } } });
+	try {
+		const ctl = new RoutePoiController(map);
+		ctl._panel = panel;
+		ctl._state = "loading";
+		ctl._added = new Set(["tap"]);
+		const poi = (id, along) => ({ id, category: "water", type: "drinking_water", name: id,
+			lat: 0, lng: 0, passes: [{ along, offset: 0 }], along, offset: 0 });
+		ctl._pois = [poi("tap", 1000), poi("other", 1100)];
+		ctl._renderPanel();
+		assert.match(panel.innerHTML, /data-poi-act="refresh" aria-disabled="true"/);
+		assert.match(panel.innerHTML, /data-poi-act="build" disabled/);
+		assert.match(panel.innerHTML, /data-poi-remove="tap" disabled/);
+		assert.match(panel.innerHTML, /data-poi-add="other" disabled/);
+		ctl._restorePanelFocus(panel, { poiAct: "update-names" });
+		assert.equal(focusCalls.at(-1).dataset.poiAct, "refresh", "removed Update names button falls back to refresh");
+		Object.defineProperty(globalThis, "document", { configurable: true, value: { activeElement: add } });
+		panel.contains = (node) => node === add;
+		assert.deepEqual(ctl._capturePanelFocus(panel), { poiAdd: "tap" });
+		ctl._restorePanelFocus(panel, { poiRemove: "tap" });
+		assert.equal(focusCalls.at(-1).dataset.poiAdd, "tap", "add/remove toggle keeps focus on the same row");
+	} finally {
+		if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
+		else delete globalThis.window;
+		if (oldDoc) Object.defineProperty(globalThis, "document", oldDoc);
+		else delete globalThis.document;
+	}
+});
+
 test("survey marks: Queensland-only query for named good marks, without a record limit", () => {
 	const urls = surveyMarkQueryUrls([152.8, -26.75, 153.0, -26.55]);
 	assert.equal(urls.length, 3, "the three GDA sublayers");
