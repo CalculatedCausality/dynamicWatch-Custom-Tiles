@@ -115,9 +115,15 @@ export class ToiletsLayerProvider extends LayerProvider {
 						for (const f of data.features) {
 							const a = f.attributes || {}, g = f.geometry;
 							if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.y) || this._seen.has(a.objectid)) continue;
-							const m = L.marker([g.y, g.x], { icon: icon(toiletClosed(a)), pane: PANE, keyboard: false })
+							const closed = toiletClosed(a);
+							const m = L.marker([g.y, g.x], { icon: icon(closed), pane: PANE, keyboard: false })
 								.bindTooltip(_formatToilet(a, false), { className: "dw-abw-tip", direction: "top" })
 								.bindPopup(() => _formatToilet(a, true), { className: "dw-abw-popup", maxWidth: 280, autoPan: false });
+							m._dwData = {
+								name: [clean(a.name, 120) || "Public toilet", toiletHours(a.openinghours), ...toiletFacts(a)]
+									.filter(Boolean).join(" · "),
+								color: closed ? "#9ca3af" : "#0369a1", url: toiletPageUrl(a.facilityid),
+							};
 							this._seen.set(a.objectid, m);
 							m.addTo(this._group);
 						}

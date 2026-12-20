@@ -1043,6 +1043,9 @@ export class Mode3DController {
 			return _escHtml(p.name || "Walk");
 		});
 
+		// Public Toilets — hours and facilities on hover, national listing on click.
+		bind("dw-shapes-point-dwToiletPane", f => _escHtml(f.properties?.name || "Public toilet"));
+
 		// Waze alerts — provider attaches _dwData.name (type + street).
 		bind("dw-shapes-point-dwWazePane", (f) => {
 			const p = f.properties || {};

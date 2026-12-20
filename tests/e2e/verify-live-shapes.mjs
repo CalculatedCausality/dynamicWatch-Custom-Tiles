@@ -9,6 +9,7 @@ const { outputFiles: [bundle] } = await build({
 	stdin: {
 		contents: `export { Mode3DController } from "./runtime/mode-3d.js";
 			export { IntvlGlobalTilesLayerProvider } from "./providers/intvl-global.js";
+			export { ToiletsLayerProvider } from "./providers/toilets.js";
 			export { FlightsLayerProvider } from "./providers/live-data.js";`,
 		resolveDir: new URL("../../src/", import.meta.url).pathname,
 	},
@@ -75,6 +76,23 @@ try {
 			handlers.get("mousemove:dw-shapes-point-dwFlightsPane")({ features, point });
 		};
 		window.stopOverlays = () => { flights.remove(); group.remove(); };
+		window.addToilets = () => {
+			map.setZoom(11, { animate: false });
+			window.toilets = new probe.ToiletsLayerProvider().create().addTo(map);
+			const features = ["Currently closed", "OPEN: 24 hours"].map((openinghours, i) => ({
+				attributes: { objectid: i, facilityid: 4546 + i, name: "WC & <test>", openinghours, accessible: true },
+				geometry: { x: 153 + i * 0.01, y: -27 },
+			}));
+			requests.shift().onload({ status: 200, responseText: JSON.stringify({ features }) });
+		};
+		window.checkToilets = () => {
+			const features = shapes("point-dwToiletPane");
+			let clicked;
+			window.open = url => { clicked = url; };
+			handlers.get("click:dw-shapes-point-dwToiletPane")({ features });
+			handlers.get("mousemove:dw-shapes-point-dwToiletPane")?.({ features });
+			return { clicked, tip, colors: features.map(f => f.properties.color) };
+		};
 		answer(153);
 	});
 	const points = () => page.evaluate(() => shapes("point-dwFlightsPane"));
@@ -104,13 +122,22 @@ try {
 	await page.evaluate(() => stopOverlays());
 	await page.clock.runFor(100);
 	assert.equal(await page.evaluate(() => tip), null, "removing the layer closes its popup");
+	await page.evaluate(() => addToilets());
+	await page.clock.runFor(100);
+	const wc = await page.evaluate(() => checkToilets());
+	assert.deepEqual(wc.colors, ["#9ca3af", "#0369a1"]);
+	assert.equal(wc.clicked, "https://toiletmap.gov.au/facility/4546");
+	assert.match(wc.tip, /WC &amp; &lt;test&gt;.*Currently closed.*accessible/);
+	await page.evaluate(() => toilets.remove());
+	await page.clock.runFor(100);
+	assert.equal(await page.evaluate(() => tip), null);
 	assert.deepEqual(errors, []);
 	assert.equal(faded, "0.5");
 	assert.deepEqual({ first: initial.length, moved: moved.map(f => f.geometry.coordinates[0]),
 		stale: stale[0]?.properties.name.includes("Not updated"), removed: (await points()).length,
 		lines: lines.map(l => l.coordinates.length) },
 		{ first: 1, moved: [153.01], stale: true, removed: 0, lines: [2, 2] });
-	console.log("Leaflet → 3D: one feature per marker, separate paths, same-ID flight move, stale status and removal passed");
+	console.log("Leaflet → 3D: one feature per marker, separate paths, flight move, stale status, removal and toilet details passed");
 	if (process.env.MAPLIBRE_GL_JS) {
 		// Local MapLibre GL JS and two synthetic territories, no remote style,
 		// terrain or tiles. Inspect the composited colours over a white base.
