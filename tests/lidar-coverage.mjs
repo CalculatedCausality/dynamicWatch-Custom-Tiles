@@ -46,6 +46,29 @@ test("coverage check samples selected survey and stops oversized routes before l
 	assert.equal(untouched.length, 0, "oversized routes fail before requesting terrain");
 });
 
+test("a short gap past the first mile or kilometre keeps two distinct ends", async () => {
+	// Three missing grid rows, a few metres across, along a 3.3 km route.
+	const source = { async load({ y }) {
+		const heights = new Float32Array(288 * 288).fill(80);
+		if (y === 75639) heights.fill(NaN, 21 * 288, 24 * 288);
+		return { width: 288, heights };
+	} };
+	const result = await checkRouteCoverage([[[153.01, -26.7], [153.01, -26.73]]], source, "Forest_2022");
+	assert.equal(result.gaps.length, 1);
+	const [gap] = result.gaps;
+	assert.ok(gap.from > 1609.344 && gap.length <= 10.001, JSON.stringify(gap));
+	for (const [metric, metres] of [[true, 1000], [false, 1609.344]]) {
+		const text = formatCoverage(result, metric);
+		const [, from, to] = text.match(/ at ([\d.]+)–([\d.]+) (?:km|mi)$/);
+		assert.ok(Number(to) > Number(from), text);
+		assert.ok(Math.abs((to - from) * metres - gap.length) < 2, text);
+	}
+	const at = (from, to) => formatCoverage({ total: 9000, covered: 8995, missing: to - from, percent: 99.9,
+		gaps: [{ from, to, length: to - from }] });
+	assert.equal(at(5005, 5010), "99.9% covered · 5 m missing at 5.005–5.010 km");
+	assert.equal(at(5011, 5014), "99.9% covered · 3 m missing at 5.011–5.014 km");
+});
+
 test("coverage wording reports all, gaps and unknown in metric or imperial units", () => {
 	assert.equal(formatCoverage({ total: 2000, covered: 2000, missing: 0, percent: 100, gaps: [] }),
 		"100% covered · 2.0 km");

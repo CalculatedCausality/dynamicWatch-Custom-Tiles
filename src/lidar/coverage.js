@@ -64,7 +64,9 @@ export function formatCoverage(result, metric = true) {
 	};
 	const range = (gap) => {
 		const end = gap.to / unit;
-		if (end >= 1) return `${(gap.from / unit).toFixed(2)}–${end.toFixed(2)} ${units[0]}`;
+		// Two decimals can round both ends of a short gap to the same place.
+		const digits = end - gap.from / unit < 0.02 ? 3 : 2;
+		if (end >= 1) return `${(gap.from / unit).toFixed(digits)}–${end.toFixed(digits)} ${units[0]}`;
 		const from = metric ? gap.from : gap.from * 3.28084, to = metric ? gap.to : gap.to * 3.28084;
 		return `${Math.round(from)}–${Math.round(to)} ${units[1]}`;
 	};
