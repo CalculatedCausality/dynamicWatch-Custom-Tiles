@@ -1004,9 +1004,14 @@ export class Mode3DController {
 		// Mapbox returns the topmost hit first, even when a tile boundary
 		// produces multiple hits for the same dot. Layers can change at any
 		// time; a tap also needs a fresh hit test without a previous hover.
-		const ids = [...formats.keys()];
 		const hit = point => {
-			const layers = ids.filter(id => mbMap.getLayer(id));
+			// Each point source shares its circle's ID. Even a dot without
+			// a formatter (e.g. a power pole) can cover a listing.
+			const layers = [];
+			for (const id of this._shapeSources?.keys() || []) {
+				if (id.startsWith("dw-shapes-point-") && mbMap.getLayer(id)) layers.push(id);
+			}
+			if (mbMap.getLayer("dw-cust-0-fill")) layers.push("dw-cust-0-fill");
 			return layers.length ? mbMap.queryRenderedFeatures(point, { layers })[0] : null;
 		};
 		const leave = () => this._clearHover(mbMap, this._hover?.layerId);

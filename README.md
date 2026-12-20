@@ -389,7 +389,7 @@ bash tests/run.sh --ci   # plain text output
 
 ### Release notes — 7.42.9
 
-- **3D Mode** now shows details for the top pin when markers overlap. Clicking it opens just its listing, even after you switch a layer off and back on.
+- **3D Mode** now shows details only for the top pin when markers overlap. Clicking it no longer opens a listing hidden underneath, even after you switch a layer off and back on.
 
 ### Release notes — 7.42.8
 

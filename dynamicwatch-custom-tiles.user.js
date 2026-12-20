@@ -2047,9 +2047,12 @@
         const p = f.properties || {};
         return _escHtml(p.name || p.label || "Waze report");
       });
-      const ids = [...formats.keys()];
       const hit = (point) => {
-        const layers = ids.filter((id) => mbMap.getLayer(id));
+        const layers = [];
+        for (const id of this._shapeSources?.keys() || []) {
+          if (id.startsWith("dw-shapes-point-") && mbMap.getLayer(id)) layers.push(id);
+        }
+        if (mbMap.getLayer("dw-cust-0-fill")) layers.push("dw-cust-0-fill");
         return layers.length ? mbMap.queryRenderedFeatures(point, { layers })[0] : null;
       };
       const leave = () => this._clearHover(mbMap, this._hover?.layerId);

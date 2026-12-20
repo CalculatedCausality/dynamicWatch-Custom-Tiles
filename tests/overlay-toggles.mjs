@@ -378,6 +378,7 @@ test("overlapping 3D markers show details for the top dot, regardless of listene
 		on(type, fn) { listeners.push({ type, fn }); },
 	};
 	const emit = type => {
+		ctrl._shapeSources = new Map(hits.map(f => [f.layer.id, ""]));
 		for (const listener of listeners) if (listener.type === type) listener.fn({ point: { x: 10, y: 20 } });
 	};
 	const gl = { Popup: class {
@@ -404,6 +405,11 @@ test("overlapping 3D markers show details for the top dot, regardless of listene
 	assert.equal(html, "Flight");
 	emit("click");
 	assert.deepEqual(calls, [], "do not open the listing underneath a flight");
+	hits = [{ layer: { id: "dw-shapes-point-dwInfraPane" }, properties: {} }, wc];
+	emit("mousemove");
+	assert.equal(html, null, "a power marker without a tooltip hides the toilet underneath");
+	emit("click");
+	assert.deepEqual(calls, [], "a marker without details still covers other listings");
 	hits = [walk];
 	emit("click");
 	assert.deepEqual(calls.splice(0), [walk.properties.url], "a tap needs no preceding mouse move");
