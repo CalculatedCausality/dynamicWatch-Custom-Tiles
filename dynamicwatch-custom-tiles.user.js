@@ -20070,7 +20070,11 @@
       }
       if (!step) return;
       here ?? (here = this._waypointList());
-      const restored = stack.length === step.base && stack[step.base - 1] === step.previous && here.length === step.before.length && here.every((rec, i) => this._sameWaypoint(step.before[i], rec));
+      const replay = stack.length === step.base + here.length && here.every((_, i) => stack[step.base + i]?.waypoints?.length === i);
+      const restored = (stack.length === step.base || replay) && stack[step.base - 1] === step.previous && here.length === step.before.length && here.every(({ lat, lng, name }, i) => {
+        const old = step.before[i];
+        return old.lat === lat && old.lng === lng && old.name === name;
+      });
       const current = this._mine();
       this._ledger.list = restored ? step.mine : current.filter((entry) => step.mine.some((old) => this._sameWaypoint(old, { lat: entry[0], lng: entry[1], name: entry[2] })));
       this._saveMine();
@@ -20091,12 +20095,12 @@
         return fn();
       } finally {
         try {
-          if (stack && stack.length > base + 1) stack.splice(base + 1);
+          if (batch && stack && stack.length > base + 1) stack.splice(base + 1);
         } catch (_) {
         }
         if (stack && stack.length === base + 1) {
-          const before = records.map((r) => waypointEntry(r.lat, r.lng, r.name));
-          const mine = before.filter((_, i) => records[i].mine);
+          const before = records.map(({ lat, lng, name }) => ({ lat, lng, name }));
+          const mine = records.filter((r) => r.mine).map((r) => waypointEntry(r.lat, r.lng, r.name));
           this._waypointUndo.push({ stack, key: this._routeKey(), base, previous, point: stack[base], before, mine });
         }
       }

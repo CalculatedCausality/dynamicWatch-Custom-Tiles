@@ -1413,8 +1413,15 @@ export class RoutePoiController {
 		}
 		if (!step) return;
 		here ??= this._waypointList();
-		const restored = stack.length === step.base && stack[step.base - 1] === step.previous &&
-			here.length === step.before.length && here.every((rec, i) => this._sameWaypoint(step.before[i], rec));
+		// Native Undo replays addWaypoint, pushing snapshots of 0, 1, …,
+		// n - 1 stops. Some planners just pop the entry. Neither rounds stops.
+		const replay = stack.length === step.base + here.length &&
+			here.every((_, i) => stack[step.base + i]?.waypoints?.length === i);
+		const restored = (stack.length === step.base || replay) && stack[step.base - 1] === step.previous &&
+			here.length === step.before.length && here.every(({ lat, lng, name }, i) => {
+				const old = step.before[i];
+				return old.lat === lat && old.lng === lng && old.name === name;
+			});
 		// A different edit can follow Undo before the next marker refresh.
 		// In that case discard undone additions, but don't claim any new stops.
 		const current = this._mine();
@@ -1433,10 +1440,10 @@ export class RoutePoiController {
 		const previous = stack?.[base - 1];
 		try { if (batch && typeof plan?.setUndoPoint === "function") plan.setUndoPoint(); } catch (_) {}
 		try { return fn(); } finally {
-			try { if (stack && stack.length > base + 1) stack.splice(base + 1); } catch (_) {}
+			try { if (batch && stack && stack.length > base + 1) stack.splice(base + 1); } catch (_) {}
 			if (stack && stack.length === base + 1) {
-				const before = records.map(r => waypointEntry(r.lat, r.lng, r.name));
-				const mine = before.filter((_, i) => records[i].mine);
+				const before = records.map(({ lat, lng, name }) => ({ lat, lng, name }));
+				const mine = records.filter(r => r.mine).map(r => waypointEntry(r.lat, r.lng, r.name));
 				this._waypointUndo.push({ stack, key: this._routeKey(), base, previous, point: stack[base], before, mine });
 			}
 		}
