@@ -385,6 +385,12 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.2
+
+- Route POI climb names, waypoint update prompts and the search summary now switch between metric and imperial when the planner units change, without reloading map tiles or elevation data. POI rows are keyboard buttons and focus returns to the open, add or filter control after the panel re-renders.
+- **Find photos** now explains when no photos are found at the current centre or when the pinned aerial capture isn't in the refreshed list, instead of quietly keeping it.
+- Cancelling a Lost Tracks analysis settles immediately instead of waiting for the worker, and a queued analysis with no remaining caller never starts. Shared analyses still finish for other callers.
+
 ### Release notes — 7.42.1
 
 - Fixed route math: out-and-back passes near a turnaround stay separate, nearby matching path segments keep their first vertex, route slices stop producing empty boundary pieces, tracks and creeks no longer merge across real gaps or separate lines, and repeated climbs or tracks get distinct IDs. Climbs still bridge a single missing sample but stop at larger elevation holes.

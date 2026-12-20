@@ -2,6 +2,15 @@ import { mountMapBar } from "../ui/map-bar.js";
 import { bindCoverage } from "./coverage.js";
 import { bindGpx } from "./gpx.js";
 
+// The note under Compare after Find photos has refreshed the aerial list.
+export function photoNote(list, value, label) {
+	const chosen = value ? label || value : "";
+	if (!list.length) return chosen ? `No photos found here. Keeping ${chosen}.` : "No photos found at this point.";
+	if (value && value !== "latest" && !list.some((item) => item.id === value))
+		return `Keeping ${chosen} (not listed here). Pick another or gaps show terrain.`;
+	return "";
+}
+
 // Keep the planner's Bootstrap styles and shortcuts out of terrain controls.
 export function makePanel(map, settings, actions, source) {
 	const host = document.createElement("div");
@@ -263,7 +272,9 @@ export function makePanel(map, settings, actions, source) {
 		photoError() { el("compareNote").textContent = "Photo lookup failed. Try Find photos again."; },
 		photos(list) {
 			choices("aerial", list);
-			if (!list.length) el("compareNote").textContent = "No photos found at this point.";
+			const chosen = settings.aerial ? el("aerial").selectedOptions[0]?.textContent : "";
+			const note = photoNote(list, settings.aerial, chosen);
+			if (note) el("compareNote").textContent = note;
 			else explain();
 		},
 		hint(text) { this.status(text, false, true); },

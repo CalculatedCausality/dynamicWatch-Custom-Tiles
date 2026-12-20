@@ -723,6 +723,7 @@ export class RoutePoiController {
 		this._terrainKey = null;
 		this._terrainLabel = null;
 		this._waypointSig = null;
+		this._metricShown = null;
 		this._onTerrain = () => this._checkTerrain();
 		this._ledger = null;
 		// Undo, deleting a waypoint or reloading the plan swaps planner markers;
@@ -790,6 +791,8 @@ export class RoutePoiController {
 				return;
 			}
 			const metric = this._metric();
+			this._metricShown = metric;
+			this._relabelClimbs(metric);
 			const course = this._pois.filter((poi) => COURSE_TYPES.has(poi.type)).length;
 			const nearby = this._pois.length - course;
 			const found = [
@@ -804,10 +807,10 @@ export class RoutePoiController {
 						? ` · ${result.elevationMissing} of ${result.elevationTileCount} elevation tiles didn't load`
 						: "");
 			this._summary = {
-				text: `${found} within ${formatOffset(this._prefs.radius, metric)} of the ` +
-					`${formatRouteDistance(result.route.total, metric)} route${failed}`,
+				found, radius: this._prefs.radius, total: result.route.total, failed,
 				error: !!(result.failedTiles || result.elevationError || result.elevationMissing),
 			};
+			this._summary.text = this._summaryText(metric);
 			this._setStatus(this._summary.text, this._summary.error);
 		});
 	}
@@ -823,6 +826,7 @@ export class RoutePoiController {
 		this._hasElevation = false;
 		this._terrainKey = this._terrainLabel = null;
 		this._waypointSig = null;
+		this._metricShown = null;
 		this._clearGap();
 		this._map.getContainer().classList.remove("dw-poi-panel-open");
 		if (this._group) { this._group.remove(); this._group = null; }
@@ -865,6 +869,36 @@ export class RoutePoiController {
 			this.search(true, "Terrain source changed — updating POIs…");
 	}
 
+	_summaryText(metric) {
+		const s = this._summary;
+		return `${s.found} within ${formatOffset(s.radius, metric)} of the ` +
+			`${formatRouteDistance(s.total, metric)} route${s.failed}`;
+	}
+
+	_relabelClimbs(metric) {
+		for (const poi of this._pois) {
+			if (!poi.climb) continue;
+			if (poi.type === "climb") poi.name = climbLabel(poi.climb, metric);
+			else if (poi.type === "climb_top") poi.name = climbTopLabel(poi.climb, metric);
+		}
+	}
+
+	// Planner metric/imperial changes affect names and wording without new data.
+	_checkUnits() {
+		if (this._state === "idle") return;
+		const metric = this._metric();
+		if (metric === this._metricShown) return;
+		this._metricShown = metric;
+		this._relabelClimbs(metric);
+		if (this._summary && this._summary.found != null) {
+			const old = this._summary.text;
+			this._summary.text = this._summaryText(metric);
+			if (!this._status.note && this._status.text === old)
+				this._status = { ...this._summary, note: false };
+		}
+		this._renderPanel();
+	}
+
 	_waypointSignature() {
 		const plan = this._plan();
 		const list = plan && Array.isArray(plan.waypoints) ? plan.waypoints : [];
@@ -878,6 +912,7 @@ export class RoutePoiController {
 	_checkRoute() {
 		if (this._state === "idle") return;
 		if (typeof document !== "undefined" && document.hidden) return;
+		this._checkUnits();
 		const sig = routeSignature(this._currentPaths());
 		if (sig === this._searchedSig) {
 			const waypoints = this._waypointSignature();
@@ -1448,7 +1483,7 @@ export class RoutePoiController {
 		const active = typeof document !== "undefined" ? document.activeElement : null;
 		if (!active || !el.contains(active)) return null;
 		const key = {};
-		for (const name of ["poiAct", "poiCat", "poiAdd", "poiRemove"])
+		for (const name of ["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"])
 			if (active.dataset?.[name] != null) key[name] = active.dataset[name];
 		if (active.hasAttribute?.("data-poi-radius")) key.radius = true;
 		if (active.hasAttribute?.("data-poi-names")) key.names = true;
@@ -1459,7 +1494,7 @@ export class RoutePoiController {
 		if (!key) return;
 		const next = [...el.querySelectorAll("button,select,[tabindex]")].find((node) => {
 			if (node.disabled) return false;
-			return ["poiAct", "poiCat", "poiAdd", "poiRemove"].some((name) =>
+			return ["poiAct", "poiCat", "poiAdd", "poiRemove", "poiOpen"].some((name) =>
 				key[name] != null && node.dataset?.[name] === key[name]) ||
 				(key.radius && node.hasAttribute("data-poi-radius")) ||
 				(key.names && node.hasAttribute("data-poi-names"));
@@ -1497,10 +1532,11 @@ export class RoutePoiController {
 					esc` disabled title="Waypoint added" aria-label="${label} is a waypoint">✓</button>`;
 			}
 			return esc`<li class="dw-poi-row" data-poi-row="${poi.id}">` +
-				`<span class="dw-poi-dot" style="background:${cat.color}"></span>` +
-				esc`<span class="dw-poi-name" title="${label}">${label}</span>` +
-				esc`<span class="dw-poi-km">${formatRouteDistance(poi.along, metric)}</span>` +
-				button + `</li>`;
+				esc`<button type="button" class="dw-poi-open" data-poi-open="${poi.id}" title="Show ${label}">` +
+					`<span class="dw-poi-dot" style="background:${cat.color}"></span>` +
+					esc`<span class="dw-poi-name" title="${label}">${label}</span>` +
+					esc`<span class="dw-poi-km">${formatRouteDistance(poi.along, metric)}</span>` +
+				`</button>` + button + `</li>`;
 		}).join("");
 		const more = visible.length > LIST_LIMIT
 			? `<li class="dw-poi-more">+${visible.length - LIST_LIMIT} more on the map</li>` : "";

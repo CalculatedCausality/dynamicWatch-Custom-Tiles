@@ -490,6 +490,68 @@ test("an edited route re-runs the search once it has settled, not while it is ch
 	assert.deepEqual(searches, [true], "cleared POIs stop following the route");
 });
 
+test("planner unit changes update course labels and summary wording", () => {
+	const plan = { unitsMetric: true, waypoints: [], waypointNameLength: 16 };
+	globalThis.window = { leafletPlan: plan };
+	try {
+		const ctl = new RoutePoiController({});
+		ctl._renderPanel = () => {};
+		ctl._currentPaths = () => [];
+		ctl._state = "active";
+		ctl._searchedSig = routeSignature([]);
+		ctl._waypointSig = ctl._waypointSignature();
+		ctl._metricShown = true;
+		const climb = { gain: 171.4, length: 3712 };
+		const at = (id, category, type, name, along) => ({ id, category, type, name, climb,
+			lat: 0, lng: 0, passes: [{ along, offset: 0 }], along, offset: 0 });
+		ctl._pois = [at("c", "climb", "climb", "Climb 171m 3.7k", 1000),
+			at("t", "climbtop", "climb_top", "Top 171m climb", 4000)];
+		ctl._summary = { found: "2 course points", radius: 250, total: 1600, failed: "", error: false };
+		ctl._summary.text = ctl._summaryText(true);
+		ctl._status = { text: ctl._summary.text, error: false, note: false };
+		plan.unitsMetric = false;
+		ctl._checkRoute();
+		assert.deepEqual(ctl._pois.map((p) => p.name), ["Climb 562ft", "Top 562ft climb"]);
+		assert.equal(ctl._summary.text, "2 course points within 820 ft of the 1.0 mi route");
+		assert.equal(ctl._status.text, ctl._summary.text);
+		plan.unitsMetric = true;
+		ctl._checkRoute();
+		assert.deepEqual(ctl._pois.map((p) => p.name), ["Climb 171m 3.7k", "Top 171m climb"]);
+		assert.equal(ctl._status.text, "2 course points within 250 m of the 1.6 km route");
+	} finally { delete globalThis.window; }
+});
+
+test("POI rows are buttons and keyboard focus survives a panel re-render", () => {
+	const focused = [];
+	const open = { dataset: { poiOpen: "tap" }, disabled: false, hasAttribute: () => false,
+		focus: (opts) => focused.push(opts) };
+	const panel = {
+		classList: { contains: () => false, toggle: () => {} },
+		querySelector: () => null,
+		querySelectorAll: () => [open],
+		contains: (node) => node === open,
+		innerHTML: "",
+	};
+	const map = { getContainer: () => ({ classList: { toggle: () => {} } }) };
+	const oldDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+	Object.defineProperty(globalThis, "document", { configurable: true, value: { activeElement: open } });
+	try {
+		const ctl = new RoutePoiController(map);
+		ctl._panel = panel;
+		ctl._state = "active";
+		ctl._metricShown = true;
+		ctl._pois = [{ id: "tap", category: "water", type: "drinking_water", name: "Tap",
+			lat: 0, lng: 0, passes: [{ along: 1000, offset: 0 }], along: 1000, offset: 0 }];
+		ctl._renderPanel();
+		assert.match(panel.innerHTML, /<button type="button" class="dw-poi-open" data-poi-open="tap"/);
+		assert.match(panel.innerHTML, /data-poi-add="tap"/);
+		assert.deepEqual(focused, [{ preventScroll: true }]);
+	} finally {
+		if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
+		else delete globalThis.document;
+	}
+});
+
 test("survey marks: Queensland-only query for named good marks, without a record limit", () => {
 	const urls = surveyMarkQueryUrls([152.8, -26.75, 153.0, -26.55]);
 	assert.equal(urls.length, 3, "the three GDA sublayers");

@@ -1359,6 +1359,7 @@ export class CustomTilesApp {
 			".dw-poi-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 110px; flex: 1 1 auto; border-top: 1px solid #eee; }",
 			".dw-poi-row { display: flex; align-items: center; gap: 6px; padding: 3px 2px; border-bottom: 1px solid #f2f2f2; cursor: pointer; }",
 			".dw-poi-row:hover { background: #f5f8ff; }",
+			".dw-poi-open { display: flex; align-items: center; align-self: stretch; gap: 6px; flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }",
 			".dw-poi-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
 			".dw-poi-km { flex: 0 0 auto; color: #6b7280; font-variant-numeric: tabular-nums; }",
 			".dw-poi-row-add { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 1px solid #90caf9; border-radius: 4px; background: #fff; color: #1565c0; cursor: pointer; font: inherit; font-size: 14px; line-height: 1; }",

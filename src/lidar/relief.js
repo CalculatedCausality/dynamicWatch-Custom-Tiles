@@ -140,11 +140,12 @@ async function analyse(slot, ground, n, step) {
 async function drain(slot) {
 	slot.busy = true;
 	while (waiting.length) {
-		const { ground, width, step, signals, resolve } = waiting.shift();
-		if (!unavailable && signals.some(s => !s.aborted) && ground.marks === undefined)
+		const job = waiting.shift();
+		const { ground, width, step } = job;
+		if (!unavailable && job.waiters.some(w => !w.signal.aborted) && ground.marks === undefined)
 			await analyse(slot, ground, width, step);
 		ground.job = null;
-		resolve();
+		for (const waiter of job.waiters.slice()) waiter.settle();
 	}
 	slot.busy = false;
 }
@@ -157,22 +158,38 @@ export function showTracks(settings, resources, step) {
 	return settings.tracks && canAnalyse(step) && (!settings.hideRoads || resources?.roads?.data);
 }
 
+// One caller may leave while the shared job stays useful to others: its
+// promise settles at once and its signal is dropped from the job.
+function waitForJob(job, signal) {
+	return new Promise((resolve) => {
+		const waiter = { signal, settle: null, done: false };
+		waiter.settle = () => {
+			if (waiter.done) return;
+			waiter.done = true;
+			signal.removeEventListener("abort", waiter.settle);
+			const at = job.waiters.indexOf(waiter);
+			if (at >= 0) job.waiters.splice(at, 1);
+			resolve();
+		};
+		job.waiters.push(waiter);
+		if (signal.aborted) waiter.settle();
+		else signal.addEventListener("abort", waiter.settle, { once: true });
+	});
+}
+
 export function prepareTracks({ heights, width, step }, signal) {
 	if (unavailable || signal.aborted || !canAnalyse(step)) return;
 	const ground = groundOf(heights, width, step);
 	if (ground.marks !== undefined) return;
-	if (ground.job) {
-		ground.job.signals.push(signal);
-		return ground.job.promise;
-	}
-	const job = ground.job = { ground, width, step, signals: [signal] };
-	job.promise = new Promise(resolve => { job.resolve = resolve; });
+	if (ground.job) return waitForJob(ground.job, signal);
+	const job = ground.job = { ground, width, step, waiters: [] };
+	const promise = waitForJob(job, signal);
 	waiting.push(job);
 	queueMicrotask(() => {
 		const slot = slots.find(s => !s.busy);
 		if (slot && waiting.length) drain(slot);
 	});
-	return job.promise;
+	return promise;
 }
 
 function groundOf(heights, n, step) {
