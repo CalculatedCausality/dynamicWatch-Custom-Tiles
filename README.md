@@ -387,6 +387,14 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.7
+
+- **3D Mode** lets you hover over aircraft even when a hidden 2D icon sits directly above the dot. If an aircraft moves away, its popup closes. If the update fails, the open popup shows when the position was last updated. Switching off the layer closes its popup too.
+- **Build Up Ahead** keeps useful stops on separate sections of a route when they’re far apart on the map but close together in the distance list.
+- **Route POIs** updates an open popup when you switch between kilometres and miles, keeping keyboard focus on the selected action.
+- **QLD LiDAR** shows short gaps in survey coverage more precisely so you can tell where they start and end.
+- **Old Railways** retries incomplete OpenStreetMap results instead of saving a partial or empty map for a month.
+
 ### Release notes — 7.42.6
 
 - **Route POIs** counts a stop beside a sharp bend once when both legs share the same closest point. Passing the stop again on the way back still counts twice.

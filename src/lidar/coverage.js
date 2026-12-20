@@ -60,15 +60,17 @@ export function formatCoverage(result, metric = true) {
 	const distance = (metres) => {
 		const value = metres / unit;
 		if (value >= 1) return `${value.toFixed(1)} ${units[0]}`;
-		return `${Math.round(metric ? metres : metres * 3.28084)} ${units[1]}`;
+		const rounded = Math.round(metric ? metres : metres * 3.28084);
+		return `${rounded || (metres > 0 ? "<1" : 0)} ${units[1]}`;
 	};
 	const range = (gap) => {
-		const end = gap.to / unit;
-		// Two decimals can round both ends of a short gap to the same place.
-		const digits = end - gap.from / unit < 0.02 ? 3 : 2;
-		if (end >= 1) return `${(gap.from / unit).toFixed(digits)}–${end.toFixed(digits)} ${units[0]}`;
-		const from = metric ? gap.from : gap.from * 3.28084, to = metric ? gap.to : gap.to * 3.28084;
-		return `${Math.round(from)}–${Math.round(to)} ${units[1]}`;
+		const long = gap.to >= unit;
+		const scale = long ? 1 / unit : metric ? 1 : 3.28084;
+		const digits = long ? (gap.to - gap.from < 0.02 * unit ? 3 : 2) : 0;
+		const from = (gap.from * scale).toFixed(digits), to = (gap.to * scale).toFixed(digits);
+		// A part can end less than a metre after the last sample. Give
+		// one location rather than a range with identical ends.
+		return `${from === to ? from : `${from}–${to}`} ${units[long ? 0 : 1]}`;
 	};
 	const text = [`${result.percent}% covered`];
 	if (!result.gaps.length) text.push(distance(result.total));

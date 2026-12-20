@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.6
+// @version      7.42.7
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -1424,6 +1424,7 @@
         }
       }
       this._popup = null;
+      this._hover = null;
       this._hoverBound = null;
       if (this._pendingRetry) {
         clearTimeout(this._pendingRetry);
@@ -1463,6 +1464,11 @@
 				.dw-3d-active .leaflet-tooltip-pane,
 				.dw-3d-active [class*="leaflet-pane"][class*="dw"] {
 					opacity: 0 !important;
+				}
+				/* A transparent 2D icon can still intercept the pointer
+				   directly over its projected 3D dot. */
+				.dw-3d-active [class*="leaflet-pane"][class*="dw"] {
+					visibility: hidden !important;
 				}
 			`;
         document.head.appendChild(css);
@@ -1809,6 +1815,7 @@
           if (!p) return;
           bucket(pane).points.push({
             type: "Feature",
+            id: L.stamp(lyr),
             geometry: { type: "Point", coordinates: [p.lng, p.lat] },
             properties: {
               color: opts.fillColor || opts.color || "#888",
@@ -1832,6 +1839,7 @@
           }[pane] || "#888";
           bucket(pane).points.push({
             type: "Feature",
+            id: L.stamp(lyr),
             geometry: { type: "Point", coordinates: [p.lng, p.lat] },
             properties: {
               color: dwData?.color || paneColor,
@@ -1865,7 +1873,10 @@
         const data = { type: "FeatureCollection", features };
         const src = mbMap.getSource(id);
         if (!src) mbMap.addSource(id, { type: "geojson", data });
-        else if (sources.get(id) !== sig && src.setData) src.setData(data);
+        else if (sources.get(id) !== sig && src.setData) {
+          src.setData(data);
+          if (this._hover?.layerId === id) this._refreshPointHover(mbMap, features);
+        }
         sources.set(id, sig);
         liveSources.add(id);
       };
@@ -1969,6 +1980,7 @@
       const keepLayers = new Set(layerIds);
       for (const id of this._shapeIds || []) {
         if (keepLayers.has(id)) continue;
+        this._clearHover(mbMap, id);
         try {
           if (mbMap.getLayer(id)) mbMap.removeLayer(id);
         } catch (_) {
@@ -1985,10 +1997,30 @@
       this._shapeIds = layerIds;
       if (this._mapboxgl) this._wireHoverPopups(this._mapboxgl, mbMap);
     }
-    // Add Mapbox sources + layers for the route + waypoints. Idempotent
-    // — safe to call multiple times; existing layers/sources are
-    // dropped first. Uses `*-emissive-strength: 1` so the line and
-    // points stay vivid against the 3D-lit terrain.
+    _clearHover(mbMap, layerId) {
+      if (this._hover?.layerId !== layerId) return;
+      this._hover = null;
+      this._popup.remove();
+      mbMap.getCanvas().style.cursor = "";
+    }
+    // Mapbox emits no mouseleave when a live marker moves under a still
+    // pointer. Keep its details current only while that dot is still there.
+    _refreshPointHover(mbMap, features) {
+      const { layerId, id, point, fmt } = this._hover;
+      const feature = features.find((f) => f.id === id);
+      if (feature && point) {
+        const p = mbMap.project(feature.geometry.coordinates);
+        const radius = feature.properties.radius + 1;
+        if (Math.hypot(point.x - p.x, point.y - p.y) <= radius) {
+          const html = fmt(feature);
+          if (html) {
+            this._popup.setHTML(html);
+            return;
+          }
+        }
+      }
+      this._clearHover(mbMap, layerId);
+    }
     // Mapbox-side hover popups for the feature layers we render —
     // INTVL territories (vector fill), geocaches / flights /
     // vessels (point circles). Wires `mousemove`/`mouseleave` per
@@ -2014,13 +2046,11 @@
           if (!e.features?.length) return;
           const html = fmt(e.features[0]);
           if (!html) return;
+          this._hover = { layerId, id: e.features[0].id, point: e.point, fmt };
           popup.setLngLat(e.lngLat).setHTML(html).addTo(mbMap);
           mbMap.getCanvas().style.cursor = "pointer";
         });
-        mbMap.on("mouseleave", layerId, () => {
-          popup.remove();
-          mbMap.getCanvas().style.cursor = "";
-        });
+        mbMap.on("mouseleave", layerId, () => this._clearHover(mbMap, layerId));
       };
       bind("dw-cust-0-fill", (f) => intvlTooltipHtml(f.properties));
       bind("dw-shapes-point-dwGeocachingPane", (f) => {
@@ -2367,6 +2397,7 @@
       const beforeId = mbMap.getLayer("dw-route-line") ? "dw-route-line" : mbMap.getLayer("sky") ? "sky" : void 0;
       const drop = (layerIds, sourceIds) => {
         for (const id of layerIds) {
+          this._clearHover(mbMap, id);
           try {
             if (mbMap.getLayer(id)) mbMap.removeLayer(id);
           } catch (_) {
@@ -5607,13 +5638,15 @@
     const distance = (metres) => {
       const value = metres / unit;
       if (value >= 1) return `${value.toFixed(1)} ${units[0]}`;
-      return `${Math.round(metric ? metres : metres * 3.28084)} ${units[1]}`;
+      const rounded = Math.round(metric ? metres : metres * 3.28084);
+      return `${rounded || (metres > 0 ? "<1" : 0)} ${units[1]}`;
     };
     const range = (gap) => {
-      const end = gap.to / unit;
-      if (end >= 1) return `${(gap.from / unit).toFixed(2)}–${end.toFixed(2)} ${units[0]}`;
-      const from = metric ? gap.from : gap.from * 3.28084, to = metric ? gap.to : gap.to * 3.28084;
-      return `${Math.round(from)}–${Math.round(to)} ${units[1]}`;
+      const long = gap.to >= unit;
+      const scale = long ? 1 / unit : metric ? 1 : 3.28084;
+      const digits = long ? gap.to - gap.from < 0.02 * unit ? 3 : 2 : 0;
+      const from = (gap.from * scale).toFixed(digits), to = (gap.to * scale).toFixed(digits);
+      return `${from === to ? from : `${from}–${to}`} ${units[long ? 0 : 1]}`;
     };
     const text = [`${result.percent}% covered`];
     if (!result.gaps.length) text.push(distance(result.total));
@@ -17301,6 +17334,7 @@
     }
     return out;
   }
+  var isComplete = (data) => !!data && Array.isArray(data.elements) && !/error/i.test(data.remark || "");
   var NOW = {
     path: "now a path",
     footway: "now a path",
@@ -17425,7 +17459,9 @@
             let ok = false;
             if (!err && r && r.status === 200) {
               try {
-                const rails = parseRailways(JSON.parse(r.responseText));
+                const data = JSON.parse(r.responseText);
+                if (!isComplete(data)) throw new Error("incomplete answer");
+                const rails = parseRailways(data);
                 this._cache[k] = { t: Date.now(), r: rails };
                 saveCache(this._cache);
                 this._draw(k, rails);
@@ -19050,12 +19086,16 @@
   function waypointPriority(poi) {
     return TYPE_PRIORITY[poi.type] ?? CATEGORY_PRIORITY[poi.category] ?? 7;
   }
+  function sameStretch(a, b, windowM) {
+    if (Math.abs(a.along - b.along) > windowM) return false;
+    const off = (poi) => poi.passes?.[0]?.offset ?? poi.offset ?? 0;
+    return haversine([a.lng, a.lat], [b.lng, b.lat]) <= (windowM + off(a) + off(b)) * 1.05;
+  }
   function thinClusters(candidates, taken = [], windowM = 100) {
-    const stops = taken.map((poi) => poi.along);
-    const pool = (candidates || []).map((poi, index) => ({ poi, index })).filter(({ poi }) => !stops.some((along) => Math.abs(poi.along - along) <= windowM)).sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) || a.poi.along - b.poi.along || a.index - b.index);
+    const pool = (candidates || []).map((poi, index) => ({ poi, index })).filter(({ poi }) => !taken.some((stop) => sameStretch(poi, stop, windowM))).sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) || a.poi.along - b.poi.along || a.index - b.index);
     const keep = [];
     for (const { poi } of pool) {
-      if (keep.some((chosen) => Math.abs(chosen.along - poi.along) <= windowM)) continue;
+      if (keep.some((chosen) => sameStretch(chosen, poi, windowM))) continue;
       keep.push(poi);
     }
     return keep.sort((a, b) => a.along - b.along);
@@ -19642,6 +19682,14 @@
       if (metric === this._metricShown) return;
       this._metricShown = metric;
       this._relabelClimbs(metric);
+      for (const marker of this._markers.values()) {
+        if (marker.isTooltipOpen?.()) marker.getTooltip().update();
+        if (!marker.isPopupOpen?.()) continue;
+        const popup = marker.getPopup(), el = popup.getElement();
+        const focused = el.querySelector(".dw-poi-pop-actions :focus")?.tagName;
+        popup.update();
+        if (focused) el.querySelector(`.dw-poi-pop-actions ${focused}`)?.focus({ preventScroll: true });
+      }
       if (this._summary && this._summary.found != null) {
         const old = this._summary.text;
         this._summary.text = this._summaryText(metric);
