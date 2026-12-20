@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeArcgisQueryLayer, qpwsEstateHtml } from "../src/providers/qld-environment.js";
 import { makeVectorTileLayer } from "../src/layers/vector-tile-layer.js";
+import { OldRailwaysLayerProvider } from "../src/providers/old-railways.js";
 
 test("QPWS identify aliases and raw fields give the same safe park details", () => {
 	const expected = "<b>Dularcha National Park</b><br>NP";
@@ -23,7 +24,7 @@ class Group {
 
 globalThis.L = {
 	Layer: { extend: (methods) => class {
-		constructor() { Object.assign(this, methods); this.initialize(); }
+		constructor() { Object.assign(this, methods); this.initialize?.(); }
 	} },
 	layerGroup: () => new Group(),
 	geoJSON: (data) => ({ data, addTo(group) { group.addLayer(this); } }),
@@ -183,4 +184,46 @@ test("over-cap and below-min views invalidate pending vector tiles", () => {
 	assert.equal(requests.length, 3);
 	requests[2].req.onload({ status: 200, response: new ArrayBuffer(0) });
 	assert.deepEqual(group.layers, [[]]);
+});
+
+// Overpass reports a query that ran out of time or memory as HTTP 200 with a
+// "remark" and whatever it had found so far, often nothing.
+test("an Overpass answer cut short is retried, not kept for a month as the whole square", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const requests = [], saved = [], notes = [];
+	globalThis.GM_getValue = (_key, fallback) => fallback;
+	globalThis.GM_setValue = (_key, value) => saved.push(JSON.parse(value));
+	globalThis.GM_xmlhttpRequest = (req) => { requests.push(req); return { abort() {} }; };
+	L.DomUtil = { create: () => { const el = { remove() {} }; notes.push(el); return el; } };
+	L.polyline = (g) => ({ g, bindTooltip() { return this; }, addTo(group) { group.addLayer(this); return this; } });
+	const answer = (body) => requests.at(-1).onload({ status: 200, responseText: JSON.stringify(body) });
+	const way = (lat) => ({ type: "way", tags: { railway: "abandoned" }, geometry: [{ lat, lon: 152.9 }, { lat, lon: 152.95 }] });
+
+	const map = { ...mapAt(12, bounds(152.9, -26.7, 152.95, -26.65)), getContainer: () => ({}) };
+	const layer = new OldRailwaysLayerProvider().create();
+	const group = add(layer, map);
+	assert.equal(requests.length, 1);
+
+	const remark = 'runtime error: Query timed out in "query" at line 1 after 61 seconds.';
+	const cutShort = [{ elements: [], remark }, { elements: [way(-26.66)], remark }, {}];
+	cutShort.forEach((body, i) => {
+		answer(body);
+		assert.equal(saved.length, 0, "an incomplete answer is never stored");
+		assert.equal(group.layers.length, 0);
+		assert.match(notes.at(-1).textContent, /trying the old railways again/);
+		t.mock.timers.tick(30000 * (i + 1));
+		assert.equal(requests.length, i + 2, "the square is asked for again");
+	});
+
+	answer({ elements: [way(-26.66), way(-26.67)] });
+	assert.equal(Object.values(saved.at(-1))[0].r.length, 2);
+	assert.equal(group.layers.length, 4, "a casing and a line for each railway");
+	layer.onRemove(map);
+
+	// A square with no old railways is a complete answer and is kept.
+	const empty = new OldRailwaysLayerProvider().create();
+	add(empty, map);
+	answer({ elements: [] });
+	assert.deepEqual(Object.values(saved.at(-1))[0].r, []);
+	empty.onRemove(map);
 });

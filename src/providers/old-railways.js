@@ -60,6 +60,10 @@ export function parseRailways(data) {
 	return out;
 }
 
+// Overpass answers 200 even when a query runs out of time or memory: the
+// elements stop short (often at none) and "remark" holds the error.
+const isComplete = (data) => !!data && Array.isArray(data.elements) && !/error/i.test(data.remark || "");
+
 const NOW = { path: "now a path", footway: "now a path", cycleway: "now a cycle path", track: "now a track",
 	bridleway: "now a bridle trail" };
 
@@ -159,7 +163,9 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 					let ok = false;
 					if (!err && r && r.status === 200) {
 						try {
-							const rails = parseRailways(JSON.parse(r.responseText));
+							const data = JSON.parse(r.responseText);
+							if (!isComplete(data)) throw new Error("incomplete answer");
+							const rails = parseRailways(data);
 							this._cache[k] = { t: Date.now(), r: rails };
 							saveCache(this._cache);
 							this._draw(k, rails);
