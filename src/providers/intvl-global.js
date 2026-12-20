@@ -319,7 +319,13 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 					const mine = all.find((r) => r.key === this._pinned);
 					if (mine) rows.push(mine);
 				}
-				this._lb.querySelector(".dw-intvl-lb-rows").innerHTML = intvlLeaderboardHtml(rows, this._pinned);
+				const list = this._lb.querySelector(".dw-intvl-lb-rows");
+				const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+				list.innerHTML = intvlLeaderboardHtml(rows, this._pinned);
+				if (focused) {
+					const row = [...list.children].find(el => el.dataset.key === focused);
+					(row || this._lb.querySelector(".dw-intvl-lb-head")).focus({ preventScroll: true });
+				}
 			},
 
 			createTile(coords, done) {

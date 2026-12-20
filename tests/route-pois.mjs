@@ -105,6 +105,24 @@ test("corridor tiles include points a full radius from the route", () => {
 	assert.ok(tiles.length < 20, `${tiles.length} tiles for a 3 km corridor`);
 });
 
+test("a long straight leg indexes just its corridor, including both edges and endpoints", () => {
+	for (const dy of [-0.5, 0, 0.5]) for (const dx of [-0.5, 0, 0.5]) {
+		if (!dx && !dy) continue;
+		const route = measureRoute([[[152, -27], [152 + dx, -27 + dy]]]);
+		const index = createRouteIndex(route, 100);
+		assert.ok(index.grid.size < 2500, `${dx}, ${dy}: ${index.grid.size} cells for a single leg`);
+		const angle = Math.atan2(dy * index.ky, dx * index.kx);
+		for (let i = 0; i <= 500; i++) {
+			for (const offset of [-99.99, 99.99, 100.01]) {
+				const hits = routePasses(index, 152 + dx * i / 500 - offset * Math.sin(angle) / index.kx,
+					-27 + dy * i / 500 + offset * Math.cos(angle) / index.ky);
+				assert.equal(hits.length, offset > 100 ? 0 : 1);
+				if (hits.length) assert.ok(Math.abs(hits[0].along - route.total * i / 500) < 0.01);
+			}
+		}
+	}
+});
+
 test("OpenMapTiles classes map to POI categories", () => {
 	assert.deepEqual(classifyPoi("poi", { class: "drinking_water", subclass: "drinking_water" }),
 		{ category: "water", type: "drinking_water" });

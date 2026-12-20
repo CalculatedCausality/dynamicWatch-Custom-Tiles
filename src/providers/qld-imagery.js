@@ -77,6 +77,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		this._gridLayerRef = null;
 		this._queryDone = false;
 		this._queryId = 0;
+		this._failedServices = new Set();
 	}
 
 	// Forget the captures once the map is somewhere else. Returns whether it did.
@@ -95,6 +96,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		this._fetchPending = [];
 		this._lastCenter = null;
 		this._queryDone = false;
+		this._failedServices.clear();
 		return true;
 	}
 
@@ -104,12 +106,18 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 			return;
 		}
 		this._fetchPending.push(cb);
+		this._loadCatalog(map);
+	}
+
+	_loadCatalog(map) {
 		if (this._fetching) return;
 		this._fetching = true;
 		const queryId = ++this._queryId;
 		if (this._queryDone) this._gridLayerRef?.fire("capturechange");
 
-		const c = map.getCenter();
+		// Retry the missing service at the same point as the dates we keep.
+		const partial = this._captures.length > 0;
+		const c = partial ? this._lastCenter : map.getCenter();
 		this._lastCenter = c;
 
 		const geomParam =
@@ -144,15 +152,27 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 				}))
 				.filter((f) => f.objectid);
 
-		let orthoCaptures = null;
-		let photosCaptures = null;
+		const ortho = CFG.QLD_HIST_SERVICE, photos = CFG.QLD_HIST_PHOTOS_SERVICE;
+		const pending = new Set(partial ? this._failedServices : [ortho, photos]);
+		const failed = new Set();
+		const all = this._captures.slice();
 
-		const finish = () => {
+		const receive = (service, err, data, needsToken = false) => {
+			if (queryId !== this._queryId || !pending.has(service)) return;
+			if (err || data?.error || !Array.isArray(data?.features)) {
+				failed.add(service);
+			} else {
+				all.push(...parseCaptures(data, service, needsToken, service === ortho ? "category=1" : null));
+			}
+			pending.delete(service);
+			if (pending.size) return;
+			this._failedServices = failed;
+			// Selection may change during a retry. IDs are local to each service.
+			const selected = this._captures[this._captureIdx];
 			// An earlier lookup here found nothing, so its tiles were left blank.
 			const wasEmpty = this._queryDone && !this._captures.length;
 			this._fetching = false;
 			this._queryDone = true;
-			const all = [...(orthoCaptures || []), ...(photosCaptures || [])];
 			all.sort((a, b) => {
 				const da = a.captureDate || "";
 				const db = b.captureDate || "";
@@ -166,16 +186,15 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 					"captures, latest:",
 					this._captures[0].captureDate || this._captures[0].title,
 				);
-			} else {
+			} else if (!failed.size) {
 				console.warn(
 					"[CustomTiles] QLD Historical: no coverage at",
 					c.lng.toFixed(4),
 					c.lat.toFixed(4),
 				);
 			}
-			this._captureIdx = 0;
-			this._currentOid =
-				(this._captures[0] && this._captures[0].objectid) || null;
+			this._captureIdx = selected ? all.indexOf(selected) : 0;
+			this._currentOid = all[this._captureIdx]?.objectid ?? null;
 			const repaint = wasEmpty && this._currentOid !== null;
 			// The redraw replaces the waiting tiles too; don't download them twice.
 			if (repaint) this._captureGeneration++;
@@ -184,28 +203,15 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 			if (repaint && this._gridLayerRef) this._gridLayerRef.redraw();
 		};
 
-		const tryFinish = () => {
-			if (queryId !== this._queryId) return;
-			if (orthoCaptures !== null && photosCaptures !== null) finish();
-		};
-
-		gmJsonGet(
-			CFG.QLD_HIST_SERVICE + "/query" + geomParam + "&where=category%3D1",
+		if (pending.has(ortho)) gmJsonGet(
+			ortho + "/query" + geomParam + "&where=category%3D1",
 			{ headers: { Origin: "https://qldglobe.information.qld.gov.au" } },
-			(err, data) => {
-				if (err) {
-					console.error("[CustomTiles] QLD Historical ortho query:",
-						err.message);
-					orthoCaptures = [];
-				} else {
-					orthoCaptures = parseCaptures(
-						data, CFG.QLD_HIST_SERVICE, false, "category=1");
-				}
-				tryFinish();
-			},
+			(err, data) => receive(ortho, err, data),
 		);
 
+		if (!pending.has(photos)) return;
 		const doPhotosQuery = (tok) => {
+			if (queryId !== this._queryId) return;
 			const tokenParam = tok ? "&token=" + encodeURIComponent(tok) : "";
 			const url =
 				CFG.QLD_HIST_PHOTOS_SERVICE + "/query" + geomParam +
@@ -215,35 +221,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 					Origin:  "https://qldglobe.information.qld.gov.au",
 					Referer: "https://qldglobe.information.qld.gov.au/",
 				},
-			}, (err, data, raw) => {
-				if (err) {
-					const body = raw && raw.responseText
-						? ` ${raw.responseText.slice(0, 200)}` : "";
-					console.warn("[CustomTiles] QLD Historical photos",
-						err.message,
-						tok ? "(token sent)" : "(no token)", body);
-					photosCaptures = [];
-				} else if (!data || data.error) {
-					const e = (data && data.error) || {};
-					console.warn(
-						"[CustomTiles] QLD Historical photos service error:",
-						e.code, e.message || (data ? "" : "null response body"),
-						tok ? "(token sent — may be expired or wrong scope)"
-						    : "(no token)");
-					photosCaptures = [];
-				} else {
-					photosCaptures = parseCaptures(
-						data, CFG.QLD_HIST_PHOTOS_SERVICE, !!tok, null);
-					const total = (data.features || []).length;
-					const limited = !!data.exceededTransferLimit;
-					console.info("[CustomTiles] QLD Historical photos:",
-						total, "features",
-						limited
-							? "(LIMITED — older captures cut off, see maxRecordCount)"
-							: "");
-				}
-				tryFinish();
-			});
+			}, (err, data) => receive(photos, err, data, !!tok));
 		};
 
 		if (this._qldToken) {
@@ -262,6 +240,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 				// The map may have moved while this layer was off. Check before
 				// Leaflet creates the first tiles.
 				provider._resetIfMoved(map);
+				if (provider._captures.length && provider._failedServices.size) provider._loadCatalog(map);
 				return L.GridLayer.prototype.onAdd.call(this, map);
 			},
 			createTile(coords, done) {
@@ -326,6 +305,10 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		});
 		this._gridLayerRef = gridLayer;
 
+		gridLayer.canRetryCaptures = () => provider._failedServices.size > 0;
+		gridLayer.retryCaptures = () => {
+			if (gridLayer._map && gridLayer.canRetryCaptures()) provider._loadCatalog(gridLayer._map);
+		};
 		gridLayer.getCaptureCount = function () {
 			return provider._captures.length;
 		};

@@ -74,7 +74,7 @@ if [ "$MODE" != live ]; then
 		"$HERE/lidar-source.mjs" "$HERE/lidar-relief.mjs" "$HERE/lidar-mapbox.mjs" \
 		"$HERE/lidar-route-heights.mjs" "$HERE/lidar-gpx.mjs" "$HERE/lidar-coverage.mjs" \
 		"$HERE/lidar-aerial.mjs" "$HERE/lidar-panel.mjs" "$HERE/lidar-roads.mjs" "$HERE/lidar-sheet.mjs" "$HERE/lidar-workers.mjs" \
-		"$HERE/polling-data-layer.mjs" "$HERE/viewport-layers.mjs" "$HERE/heatmaps.mjs" \
+		"$HERE/polling-data-layer.mjs" "$HERE/viewport-layers.mjs" "$HERE/overlay-toggles.mjs" "$HERE/heatmaps.mjs" \
 		"$HERE/vexcel-capture.mjs" "$HERE/vexcel-control.mjs" "$HERE/vexcel-tile-batch.mjs" "$HERE/vexcel-drop.mjs" \
 		"$HERE/vexcel-http.mjs" "$HERE/vexcel-protocol-report.mjs" \
 		"$HERE/vexcel-cache.mjs" "$HERE/vexcel-csv.mjs" "$HERE/lightpoll-token.mjs" \

@@ -89,7 +89,7 @@ Overlays toggle on top of whichever base layer is active. They're grouped by wha
 | Layer | Notes |
 |---|---|
 | **Live Flights** | Aircraft positions from OpenSky Network, refreshed every 10s |
-| **Marine Vessels** | Ship positions from MarineTraffic, refreshed every 20s |
+| **Marine Vessels** | Checks MarineTraffic every 20 seconds, waiting for slow replies. Faded ships show the last position received when an update failed. Hover for the time of the last successful update. |
 | **Waze Traffic** | Waze live-map reports — police, crashes, hazards, closures — plus jams coloured by severity and active wazers, refreshed every 30s |
 | **INTVL Global Map** | The INTVL run-territory game's public global map. Hover (or long-press on a phone) a territory to see **who holds it**, their level and city, its size, the run that claimed it (distance, time, pace) and when. Everyone else's territory dims while you hover, so that runner's holdings stand out, with a count and total for the part of the map on screen. Runners who chose to be anonymous show as "Anonymous runner". A **leaderboard panel** (top right) ranks the runners holding the most territory on screen; click a runner to **pin** their territory lit (it stays pinned between visits), click again to unpin |
 | **Geocaches** | Geocaches from geocaching.com via the public tile API (no login required); shows Groundspeak's real per-type icons (traditional/mystery/earthcache/…), clickable through to each cache's page; click also fetches difficulty/terrain/owner/favourites |
@@ -334,7 +334,7 @@ Quick-reference table — what you need to log in to for each layer to render.
 - **Strava Heatmap is capped at URL zoom 11.** The anonymous endpoint supplies 512 px tiles at that level (roughly the sampling of a conventional 256 px z12 tile), which the layer overzooms when the map is closer. Actual higher-detail tiles require short-lived CloudFront signed cookies from a logged-in Strava session, so the script does not request or proxy them.
 - **Garmin Heatmap fires 5 requests per tile** (running, hiking, trail running, road cycling, mountain biking) and blends them additively on canvas. Other Garmin activity types don't have public tile endpoints. Each visible tile is therefore 5× the bandwidth — fast networks won't notice, mobile/cellular might.
 - **QLD Historical coverage is location-dependent.** Some areas have many captures going back decades; others have few or none. The scrubber shows "Loading…" while querying the catalog.
-- **QImagery (1930s–1990s aerial photos)** is part of QLD Historical but is restricted; many accounts get HTTP 403 from that scope. When that happens the layer silently falls back to the AerialOrtho program (1990s onward), with a console hint explaining why.
+- **QImagery (1930s–1990s aerial photos)** is part of QLD Historical but access can be restricted. If one source fails, you can still browse the dates from the other source. Select **Retry** on the date bar to look for the missing dates without changing the photo you’re viewing.
 - **MarineTraffic is Cloudflare-protected** — vessel coverage may drop out if their bot challenge gets stricter; toggle the layer off and on to retry.
 
 ---
@@ -384,6 +384,15 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.42.5
+
+- **Route POIs** counts repeat visits to a water stop on short laps. A gentle rise between two climbs no longer duplicates them or hides them both, and a side road no longer joins sections separated by a long gap. Searching long straight legs uses less memory.
+- **QLD Historical** lets you retry missing dates while keeping your selected photo. If the lookup fails, the bar says “Dates unavailable” rather than “No imagery here”.
+- **Old Railways** resumes after you switch it off and on during a retry. Panning skips queued areas you’ve left. **Geocaches** keeps pins visible after a quick zoom out and back in.
+- **Live Flights, Marine Vessels and Waze** wait for slow replies before polling again. When a vessel update fails, the map marks the previous positions as out of date and drops them on the first completed check after ten minutes.
+- **INTVL** lets you clear a pin even when the runner is off screen. The leaderboard keeps keyboard focus as tiles arrive and stays clear of the Vexcel compass. Resetting layer preferences also clears the saved pin.
+- **Map Type** keeps the active map accessible if another tab hid it. After resetting preferences, switching one overlay or closing a group no longer saves the old choices again.
 
 ### Release notes — 7.42.4
 

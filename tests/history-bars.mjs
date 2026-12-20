@@ -206,6 +206,65 @@ function qldHarness(t, fn) {
 const rasterIds = (layer) => layer.tiles.map(({ img }) =>
 	img.src ? JSON.parse(new URL(img.src).searchParams.get("mosaicRule")).lockRasterIds[0] : null);
 
+function dates(req, ...years) {
+	req.onload({ status: 200, responseText: JSON.stringify({ features: years.map((year, i) =>
+		({ attributes: { objectid: i + 1, year } })) }) });
+}
+
+for (const failedIndex of [0, 1]) {
+	test(`Queensland retries only missing dates after source ${failedIndex} fails`, t => {
+		qldHarness(t, ({ layer, map, take }) => {
+			map.add(layer);
+			const pair = take();
+			const failed = pair[failedIndex], good = pair[1 - failedIndex];
+			if (!failedIndex) failed.onload({ status: 200, responseText: '{"error":{"code":500}}' });
+			dates(good, 2000, 1990);
+			if (failedIndex) failed.ontimeout();
+			assert.equal(layer.getCaptureCount(), 2);
+			map.remove(layer);
+			map.add(layer);
+			const retry = take();
+			assert.equal(retry.length, 1, "reopening a partial catalog retries the failed source");
+			assert.equal(retry[0].url, failed.url);
+			layer.retryCaptures();
+			assert.equal(take().length, 0);
+			layer.setCapture(1);
+			t.mock.timers.tick(300);
+			const selected = layer._dwMb3DGetUrl();
+			dates(retry[0], 2025, 2010);
+			assert.equal(layer.getCaptureCount(), 4);
+			assert.equal(layer.getCaptureDate(), "1990");
+			assert.equal(layer._dwMb3DGetUrl(), selected, "raster IDs can collide across services");
+			assert.equal(layer.getCaptureIdx(), 3);
+			assert.equal(layer.canRetryCaptures(), false);
+			assert.equal(take().length, 0);
+		});
+	});
+}
+
+test("Queensland distinguishes failed lookups from an empty place and ignores stale retries", t => {
+	qldHarness(t, ({ layer, map, take, reply }) => {
+		map.add(layer);
+		reply(take());
+		assert.equal(layer.canRetryCaptures(), true);
+		layer.retryCaptures();
+		for (const req of take()) dates(req);
+		assert.equal(layer.canRetryCaptures(), false);
+		map.move(152);
+		const [ortho, photos] = take();
+		dates(ortho, 2020);
+		photos.onerror();
+		layer.retryCaptures();
+		const [old] = take();
+		map.move(154);
+		reply(take(), 50);
+		dates(old, 1980);
+		assert.equal(layer.getCaptureCount(), 2);
+		assert.deepEqual(rasterIds(layer), [50, 50]);
+		assert.equal(layer.canRetryCaptures(), false);
+	});
+});
+
 for (const oldFirst of [true, false]) {
 	test(`Queensland ignores the old place's reply when it lands ${oldFirst ? "first" : "last"}`, (t) => {
 		qldHarness(t, ({ layer, map, reply, take }) => {

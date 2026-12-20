@@ -397,13 +397,15 @@ test("Marine keeps and marks ships when every tile fails, but a real empty reply
 		reply(requests[0], { data: { rows: [ship("Kestrel", "1")] } });
 		assert.doesNotMatch(names(group)[0], /Not updated/);
 		for (const bad of [(q) => fail(q), (q) => q.onerror(), (q) => q.ontimeout(),
-			(q) => reply(q, null), (q) => reply(q, { error: "rate limited" })]) {
+			(q) => reply(q, null), (q) => reply(q, { error: "rate limited" }),
+			(q) => reply(q, [{ error: "rate limited" }])]) {
 			bad(next());
 			assert.equal(group.layers.size, 1);
 			assert.match(names(group)[0], /Kestrel/);
 			assert.match(names(group)[0], /Not updated since/);
 			assert.ok([...group.layers][0].options.opacity < 1);
-			assert.match([...group.layers][0]._dwData.label, /Kestrel: Not updated since/, "3D label");
+			assert.match([...group.layers][0]._dwData.name, /Kestrel: Not updated since/, "3D hover");
+			assert.ok(![...group.layers][0]._dwData.label, "no long text over the 3D dot");
 		}
 		map.zoom = 7; // tile grid changes, the ship is still inside the failed tile
 		fail(next());
@@ -461,7 +463,7 @@ test("Marine drops unrefreshed ships after ten minutes and labels mixed clusters
 			timers.tick(20000);
 			fail(requests[i]);
 			assert.match(names(group)[0], /2 vessels.*2 not updated/);
-			assert.equal([...group.layers][0]._dwData.label, "2 vessels, 2 not updated");
+			assert.equal([...group.layers][0]._dwData.name, "2 vessels, 2 not updated");
 		}
 		timers.tick(20000);
 		fail(requests[31]);

@@ -310,6 +310,8 @@ export class CustomTilesApp {
 				setIdx:   (i) => qldLyr.setCapture(i),
 				getLabel: (i) => qldLyr.getCaptureDate(i),
 				getState: () => qldLyr.getCaptureState(),
+				canRetry: qldLyr.canRetryCaptures,
+				retry: qldLyr.retryCaptures,
 			});
 			addBase(CFG.LAYER_TOPO, new QldTopoLayerProvider());
 
@@ -611,22 +613,26 @@ export class CustomTilesApp {
 		const overlayNames = new Set(
 			ctrl._layers.filter(l => l.overlay).map(l => l.name)
 		);
-		try {
-			const saved = JSON.parse(localStorage.getItem(CFG.OVERLAY_STATE_KEY) || "[]");
-			for (const name of saved) {
-				const lyr = this.layers[name];
-				if (lyr && overlayNames.has(name) && !map.hasLayer(lyr)) {
-					map.addLayer(lyr);
-				}
-			}
-		} catch (_) {}
+		const read = () => {
+			try {
+				const saved = JSON.parse(localStorage.getItem(CFG.OVERLAY_STATE_KEY) || "[]");
+				return new Set(saved.filter(name => overlayNames.has(name) && this.layers[name]));
+			} catch (_) { return new Set(); }
+		};
+		for (const name of read()) {
+			const lyr = this.layers[name];
+			try { if (!map.hasLayer(lyr)) map.addLayer(lyr); }
+			catch (_) { console.warn("[CustomTiles] Could not restore overlay:", name); }
+		}
 
-		const save = () => {
-			const active = [];
-			for (const [name, lyr] of Object.entries(this.layers)) {
-				if (lyr && overlayNames.has(name) && map.hasLayer(lyr)) active.push(name);
-			}
-			try { localStorage.setItem(CFG.OVERLAY_STATE_KEY, JSON.stringify(active)); } catch (_) {}
+		// Apply only this toggle. A reset (or a change in another tab) may
+		// have replaced the saved choices while this page stayed open.
+		const save = ({ name, layer, type }) => {
+			if (!overlayNames.has(name) || this.layers[name] !== layer) return;
+			const active = read();
+			if (type === "overlayadd") active.add(name);
+			else active.delete(name);
+			try { localStorage.setItem(CFG.OVERLAY_STATE_KEY, JSON.stringify([...active])); } catch (_) {}
 		};
 		map.on("overlayadd overlayremove", save);
 	}
@@ -921,12 +927,13 @@ export class CustomTilesApp {
 		// otherwise throw here and abort the whole layer-panel
 		// injection (custom groups + archive UI), leaving the user
 		// with the bare Leaflet control.
-		let savedGroups = [];
-		try { savedGroups = JSON.parse(GM_getValue("dw_collapsed_groups", "[]")) || []; }
-		catch (_) { savedGroups = []; }
-		const collapsedGroups = new Set(
-			Array.isArray(savedGroups) ? savedGroups : [],
-		);
+		const readGroups = () => {
+			try {
+				const saved = JSON.parse(GM_getValue("dw_collapsed_groups", "[]"));
+				return new Set(Array.isArray(saved) ? saved : []);
+			} catch (_) { return new Set(); }
+		};
+		let collapsedGroups = readGroups();
 
 		// Render one set of groups (base or overlay) into its section.
 		const injectSection = (sectionEl, groups) => {
@@ -960,6 +967,7 @@ export class CustomTilesApp {
 				const toggleGroup = () => {
 					const nowClosed = grpDiv.classList.toggle("dw-layer-group--closed");
 					hdr.setAttribute("aria-expanded", String(!nowClosed));
+					collapsedGroups = readGroups();
 					if (nowClosed) collapsedGroups.add(group.header);
 					else collapsedGroups.delete(group.header);
 					// Guard the persist: GM_setValue can throw on quota.
@@ -1055,6 +1063,13 @@ export class CustomTilesApp {
 		const label = document.createElement("span");
 		label.className = "dw-history-bar-label";
 		bar.appendChild(label);
+		const retry = adapter.retry && document.createElement("button");
+		if (retry) {
+			retry.type = "button";
+			retry.className = "dw-vxh-btn dw-history-retry";
+			retry.addEventListener("click", adapter.retry);
+			bar.appendChild(retry);
+		}
 
 		L.DomEvent.disableClickPropagation(bar);
 		L.DomEvent.disableScrollPropagation(bar);
@@ -1065,7 +1080,8 @@ export class CustomTilesApp {
 				// instead of spinning "Loading\u2026" forever (e.g. no Vexcel
 				// imagery at this point, or the account is quota-capped).
 				const state = adapter.getState ? adapter.getState() : "loading";
-				return state === "loading" ? "Loading\u2026" : "No imagery here";
+				if (state === "loading") return "Loading\u2026";
+				return adapter.canRetry?.() ? "Dates unavailable" : "No imagery here";
 			}
 			const s = lab ? String(lab) : "?";
 			const trimmed =
@@ -1084,6 +1100,16 @@ export class CustomTilesApp {
 			next.disabled = idx <= 0;
 			prev.classList.toggle("dw-vxh-disabled", prev.disabled);
 			next.classList.toggle("dw-vxh-disabled", next.disabled);
+			if (retry) {
+				const busy = adapter.getState() === "loading";
+				const restoreFocus = document.activeElement === retry && !adapter.canRetry();
+				retry.hidden = !adapter.canRetry();
+				retry.textContent = busy ? "…" : "Retry";
+				retry.title = busy ? "Retrying…" : count ? "Some dates didn’t load. Retry missing dates." : "Retry loading imagery dates";
+				retry.setAttribute("aria-label", retry.title);
+				retry.setAttribute("aria-disabled", String(busy));
+				if (restoreFocus && !slider.disabled) slider.focus({ preventScroll: true });
+			}
 		};
 
 		let debounce = null;
@@ -1129,7 +1155,12 @@ export class CustomTilesApp {
 		});
 
 		let attachedMap = null, detach;
-		const onChange = () => update();
+		const onChange = () => {
+			// A replacement catalogue may put another image at the pending index.
+			clearTimeout(debounce);
+			debounce = null;
+			update();
+		};
 
 		return {
 			get _map() {
@@ -1219,6 +1250,11 @@ export class CustomTilesApp {
 			".dw-history-bar-label { width:min(130px,45%);overflow:hidden;text-overflow:ellipsis;text-align:right;color:#333;font-variant-numeric:tabular-nums; }",
 			".dw-vxh-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; background: #fff; border: 1px solid #bbb; border-radius: 3px; font: inherit; font-size: 11px; line-height: 1; color: #444; text-decoration: none; cursor: pointer; flex-shrink: 0; }",
 			".dw-vxh-btn:hover:not(.dw-vxh-disabled) { background: #e8f0fb; color: #000; border-color: #888; }",
+			".dw-history-bar .dw-history-retry { width:38px; font:inherit; }",
+			".dw-history-retry[hidden] { display:none; }",
+			".dw-history-bar:has(.dw-history-retry:not([hidden])) .dw-history-bar-label { width:auto; white-space:normal; }",
+			".dw-history-bar:has(.dw-history-retry:not([hidden])) { gap:4px; padding-inline:5px; }",
+			".dw-history-bar:has(.dw-history-retry:not([hidden])) .dw-history-slider { min-width:26px; }",
 			".dw-vxh-disabled { opacity: 0.3; cursor: default; pointer-events: none; }",
 			".dw-layer-group { margin: 1px 0; }",
 			".dw-layer-group-header { font-size: 10px; font-weight: 700; color: #aaa; text-transform: uppercase; letter-spacing: 0.05em; padding: 5px 8px 1px; cursor: pointer; user-select: none; }",
@@ -1534,12 +1570,24 @@ export class CustomTilesApp {
 			".dw-intvl-tip { font-size: 11px; line-height: 1.4; padding: 4px 7px; background: rgba(255,255,255,0.97); border-color: #888; }",
 			".dw-intvl-tip b { font-weight: 700; }",
 			".dw-intvl-lb { position: absolute; top: 60px; right: 10px; z-index: 800; width: 230px; background: rgba(255,255,255,.96); border: 1px solid #999; border-radius: 8px; font-size: 12px; box-shadow: 0 1px 6px rgba(0,0,0,.25); overflow: hidden; }",
-			".dw-intvl-lb-head { display: block; width: 100%; padding: 6px 9px; border: 0; background: #f3f4f6; font: 700 12px/1.3 inherit; text-align: left; cursor: pointer; }",
+			".leaflet-container:has(> .dw-map-bars) .dw-intvl-lb { top: 96px; }",
+			".leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl) .dw-intvl-lb { right: 205px; }",
+			"@media (max-width: 460px) {",
+			"  .leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl) .dw-intvl-lb { top: 236px; right: 10px; }",
+			"  .leaflet-container:not(.dw-3d-active):has(> .dw-vex-ctl .dw-vex-basemsg:not(:empty)) .dw-intvl-lb { top: 320px; }",
+			"  .leaflet-container:has(> .dw-vex-ctl) .dw-intvl-lb-rows { max-height:clamp(32px,calc(100vh - 420px),260px); }",
+			"}",
+			"@media (max-width: 1023px) {",
+			"  .dw-lidar-panel-open .dw-intvl-lb, .dw-poi-panel-open .dw-intvl-lb, .dw-histmap-open .dw-intvl-lb { display:none; }",
+			"  .dw-intvl-lb .dw-intvl-lb-row { min-height:32px; }",
+			"}",
+			".dw-intvl-lb-head { display: block; width: 100%; padding: 6px 9px; border: 0; background: #f3f4f6; font: 700 12px/1.3 sans-serif; text-align: left; cursor: pointer; }",
 			".dw-intvl-lb-head::after { content: ' ▾'; color: #6b7280; }",
 			".dw-intvl-lb--closed .dw-intvl-lb-head::after { content: ' ▸'; }",
 			".dw-intvl-lb--closed .dw-intvl-lb-rows { display: none; }",
 			".dw-intvl-lb-rows { max-height: 300px; overflow-y: auto; }",
-			".dw-intvl-lb-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 9px; border: 0; border-top: 1px solid #eee; background: none; font: 12px/1.3 inherit; text-align: left; cursor: pointer; }",
+			".dw-intvl-lb-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 9px; border: 0; border-top: 1px solid #eee; background: none; font: 12px/1.3 sans-serif; text-align: left; cursor: pointer; }",
+			".dw-intvl-lb button:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }",
 			".dw-intvl-lb-row:hover { background: #eff6ff; }",
 			".dw-intvl-lb-row--pinned { background: #dbeafe; font-weight: 700; }",
 			".dw-intvl-lb-n { width: 14px; color: #6b7280; text-align: right; }",

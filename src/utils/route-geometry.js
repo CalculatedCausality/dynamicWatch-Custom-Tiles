@@ -5,6 +5,7 @@ const RAD = Math.PI / 180;
 const M_PER_DEG_LAT = EARTH_R * RAD;
 
 const validPoint = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+const clampFraction = (v) => Math.max(0, Math.min(1, v));
 
 export function haversine(a, b) {
 	const dLat = (b[1] - a[1]) * RAD, dLng = (b[0] - a[0]) * RAD;
@@ -82,9 +83,15 @@ export function createRouteIndex(route, radius) {
 			};
 			const x0 = Math.floor((Math.min(seg.ax, seg.bx) - radius) / cell);
 			const x1 = Math.floor((Math.max(seg.ax, seg.bx) + radius) / cell);
-			const y0 = Math.floor((Math.min(seg.ay, seg.by) - radius) / cell);
-			const y1 = Math.floor((Math.max(seg.ay, seg.by) + radius) / cell);
+			// For long diagonal legs, indexing the entire bounding rectangle
+			// can allocate millions of cells. Clip to each column plus the
+			// search radius, retaining the original segment for projection.
+			const yAt = x => seg.ay + (seg.by - seg.ay) * clampFraction((x - seg.ax) / (seg.bx - seg.ax));
 			for (let cx = x0; cx <= x1; cx++) {
+				const a = x1 - x0 < 3 ? seg.ay : yAt(cx * cell - radius);
+				const b = x1 - x0 < 3 ? seg.by : yAt((cx + 1) * cell + radius);
+				const y0 = Math.floor((Math.min(a, b) - radius) / cell);
+				const y1 = Math.floor((Math.max(a, b) + radius) / cell);
 				for (let cy = y0; cy <= y1; cy++) add(cx + "," + cy, seg);
 			}
 		}
@@ -104,9 +111,8 @@ export function routePasses(index, lng, lat) {
 	for (const s of segs) {
 		const dx = s.bx - s.ax, dy = s.by - s.ay;
 		const len2 = dx * dx + dy * dy;
-		const clamp = (v) => Math.max(0, Math.min(1, v));
 		const mid = len2 ? ((px - s.ax) * dx + (py - s.ay) * dy) / len2 : 0;
-		const t = clamp(mid);
+		const t = clampFraction(mid);
 		const offset = Math.hypot(px - (s.ax + t * dx), py - (s.ay + t * dy));
 		if (offset > index.radius) continue;
 		// Where this segment enters and leaves the corridor around the point.
@@ -115,7 +121,7 @@ export function routePasses(index, lng, lat) {
 		const edge = (f) => ({ along: s.along + f * s.len, x: s.ax + f * dx, y: s.ay + f * dy });
 		hits.push({
 			along: s.along + t * s.len, offset, nx: s.nx, ny: s.ny, part: s.part,
-			enter: edge(clamp(mid - half)), exit: edge(clamp(mid + half)),
+			enter: edge(clampFraction(mid - half)), exit: edge(clampFraction(mid + half)),
 		});
 	}
 	hits.sort((a, b) => a.along - b.along);

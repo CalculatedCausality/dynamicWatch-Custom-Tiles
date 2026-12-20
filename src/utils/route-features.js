@@ -222,17 +222,14 @@ function climbPieces(samples, ele, ia, ib, flatM, flatGrade) {
 	// first step below `flatGrade`; every level stretch has one.
 	const grow = (m, by) => {
 		const end = by > 0 ? ib : ia;
-		const reach = (minGrade) => {
-			let at = m;
-			while (at !== end) {
-				const rise = (ele[at + by] - ele[at]) * by;
-				if (!(rise > 0 && rise >= minGrade * Math.abs(samples[at + by].along - samples[at].along))) break;
-				at += by;
-			}
-			return at;
-		};
-		const at = reach(0);
-		for (let k = m + by; k !== at + by; k += by) if (!flat[k - ia]) return reach(flatGrade);
+		let at = m, firstGentle = null;
+		while (at !== end) {
+			const next = at + by, rise = (ele[next] - ele[at]) * by;
+			if (!(rise > 0)) break;
+			if (rise < flatGrade * Math.abs(samples[next].along - samples[at].along)) firstGentle ??= at;
+			if (!flat[next - ia]) return firstGentle ?? at;
+			at = next;
+		}
 		return at;
 	};
 	const pieces = [];

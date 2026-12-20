@@ -164,9 +164,11 @@ export function intvlLeaderboard(tiles, bounds, limit) {
 
 // The leaderboard panel's rows. `pinned` is the pinned runner's key.
 export function intvlLeaderboardHtml(rows, pinned) {
-	if (!rows.length) return `<div class="dw-intvl-lb-empty">No territories loaded here yet.</div>`;
-	return rows.map((r, i) =>
-		`<button type="button" class="dw-intvl-lb-row${r.key === pinned ? " dw-intvl-lb-row--pinned" : ""}" data-key="${_escHtml(r.key)}" title="${r.key === pinned ? "Unpin" : "Pin this runner's territory"}">` +
+	const clear = pinned && !rows.some(r => r.key === pinned)
+		? `<button type="button" class="dw-intvl-lb-row dw-intvl-lb-row--pinned" data-key="${_escHtml(pinned)}">Clear pinned runner</button>` : "";
+	if (!rows.length) return clear + `<div class="dw-intvl-lb-empty">No territories loaded here yet.</div>`;
+	return clear + rows.map((r, i) =>
+		`<button type="button" class="dw-intvl-lb-row${r.key === pinned ? " dw-intvl-lb-row--pinned" : ""}" aria-pressed="${r.key === pinned}" data-key="${_escHtml(r.key)}" title="${r.key === pinned ? "Unpin" : "Pin this runner's territory"}">` +
 		`<span class="dw-intvl-lb-n">${i + 1}</span>` +
 		`<span class="dw-intvl-lb-sw" style="background:${_safeColor(r.colour, "#3b82f6")}"></span>` +
 		`<span class="dw-intvl-lb-name">${_escHtml(r.name || "Anonymous runner")}</span>` +

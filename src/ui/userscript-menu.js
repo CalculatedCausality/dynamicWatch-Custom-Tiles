@@ -7,6 +7,7 @@ export const GM_PREFERENCE_DEFAULTS = {
 	[CFG.MODE_3D_STATE_KEY]: false,
 	[CFG.ROUTE_POI_PREFS_KEY]: "{}",
 	[CFG.SCC_APPS_STATE_KEY]: "{}",
+	[CFG.INTVL_PIN_KEY]: "",
 };
 
 const LOGIN_FAILURES = {

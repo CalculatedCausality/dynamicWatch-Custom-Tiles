@@ -411,18 +411,24 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 			return "#90A4AE";
 		}
 
-		const shipKey = (v) => String(v.MMSI || v.mmsi || v.SHIP_ID ||
-			(v.LAT || v.lat) + "," + (v.LON || v.lon));
+		const shipKey = (v) => {
+			const mmsi = v.MMSI || v.mmsi;
+			if (mmsi && mmsi !== "0") return "m:" + mmsi;
+			return v.SHIP_ID ? "s:" + v.SHIP_ID : `${v.LAT ?? v.lat},${v.LON ?? v.lon}`;
+		};
 
 		// Rows from a tile reply, or null when it isn't a vessel list. Error
 		// bodies can arrive with HTTP 200, so null must not be read as "no ships".
 		function tileRows(parsed) {
 			const raw = [parsed?.data?.rows, parsed?.data, parsed].find(Array.isArray);
 			if (!raw) return null;
-			if (!Array.isArray(raw[0])) return raw.filter(Boolean);
-			const hdrs = raw[0];
-			return raw.slice(1).map((row) =>
-				Object.fromEntries(hdrs.map((h, i) => [h, row[i]])));
+			if (!raw.length) return [];
+			const header = Array.isArray(raw[0]) ? raw[0] : null;
+			const rows = header ? raw.slice(1).filter(Array.isArray).map(row =>
+				Object.fromEntries(header.map((h, i) => [h, row[i]]))) : raw;
+			const valid = rows.filter(v => Number.isFinite(parseFloat(v?.LAT ?? v?.lat)) &&
+				Number.isFinite(parseFloat(v?.LON ?? v?.lon)));
+			return valid.length || (header && raw.length === 1 && header.some(h => /^lat$/i.test(h))) ? valid : null;
 		}
 
 		// Add the last known ships that lie inside tiles that failed this time.
@@ -455,7 +461,9 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				.bindTooltip(
 					esc`<b>${v.name}</b><br>MMSI: ${v.mmsi}<br>Speed: ${v.spdKts} kts Hdg: ${Math.round(v.hdg)}°` + stale,
 					{ className: "dw-marine-tip", sticky: true });
-			if (note) m._dwData = { color: STALE_COLOR_3D, label: `${v.name}: ${note}` };
+			// Mapbox draws `label` on every dot. Keep the detail in the hover text.
+			m._dwData = { name: note ? `${v.name}: ${note}` : v.name };
+			if (note) m._dwData.color = STALE_COLOR_3D;
 			m.addTo(group);
 		}
 
@@ -485,10 +493,8 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 					if (noMotion) map.setView([lat, lon], zoom, { animate: false });
 					else map.flyTo([lat, lon], zoom, { duration: 0.5 });
 				});
-			if (staleCount) {
-				m._dwData = { label: `${count} vessels, ${staleCount} not updated` };
-				if (staleCount === count) m._dwData.color = STALE_COLOR_3D;
-			}
+			m._dwData = { name: `${count} vessels` + (staleCount ? `, ${staleCount} not updated` : "") };
+			if (staleCount === count) m._dwData.color = STALE_COLOR_3D;
 			m.addTo(group);
 		}
 

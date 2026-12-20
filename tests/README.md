@@ -35,9 +35,10 @@ remote outages. Each runner exits with the sum of component exit codes
 
 ```bash
 node tests/unit.mjs
-node --test tests/polling-data-layer.mjs tests/viewport-layers.mjs tests/heatmaps.mjs tests/vexcel-capture.mjs tests/vexcel-control.mjs tests/vexcel-tile-batch.mjs tests/vexcel-http.mjs tests/vexcel-protocol-report.mjs tests/vexcel-cache.mjs tests/vexcel-csv.mjs tests/lightpoll-token.mjs tests/lidar-panel.mjs tests/history-bars.mjs tests/route-pois.mjs tests/route-profile.mjs tests/route-features.mjs tests/planner-toolbar.mjs tests/mode-3d-sync.mjs tests/aussie-bushwalking.mjs tests/hover-stack.mjs tests/pmtiles.mjs tests/userscript-menu.mjs tests/release-scripts.mjs
+node --test tests/polling-data-layer.mjs tests/viewport-layers.mjs tests/overlay-toggles.mjs tests/heatmaps.mjs tests/vexcel-capture.mjs tests/vexcel-control.mjs tests/vexcel-tile-batch.mjs tests/vexcel-http.mjs tests/vexcel-protocol-report.mjs tests/vexcel-cache.mjs tests/vexcel-csv.mjs tests/lightpoll-token.mjs tests/lidar-panel.mjs tests/history-bars.mjs tests/route-pois.mjs tests/route-profile.mjs tests/route-features.mjs tests/planner-toolbar.mjs tests/mode-3d-sync.mjs tests/aussie-bushwalking.mjs tests/hover-stack.mjs tests/pmtiles.mjs tests/userscript-menu.mjs tests/release-scripts.mjs
 node tests/check-secrets.mjs
 node tests/e2e/verify-vexcel-report.mjs
+LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-map-controls.mjs  # offline: retry, pinning and keyboard focus
 bash tests/smoke.sh        # live endpoint liveness
 node tests/shape.mjs       # live structural validation
 ```
@@ -66,7 +67,8 @@ pure code paths the script relies on every frame:
 ### Source-level regressions (no network)
 
 `polling-data-layer.mjs` tests mocked live-data responses across panning,
-zooming, polls, and layer removal; `viewport-layers.mjs` checks ArcGIS retries
+zooming, slow polls, failed vessel updates and layer removal. `overlay-toggles.mjs`
+checks Old Railways, Geocaching and INTVL during quick view changes. `viewport-layers.mjs` checks ArcGIS retries
 and vector-tile caps. `vexcel-capture.mjs`, `vexcel-control.mjs`, `vexcel-tile-batch.mjs`,
 `vexcel-http.mjs`, `vexcel-protocol-report.mjs`, `vexcel-cache.mjs` and
 `vexcel-csv.mjs` cover Vexcel capture, tile batching, HTTP handling, pruning,

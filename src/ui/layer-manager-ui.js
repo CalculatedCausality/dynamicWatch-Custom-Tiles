@@ -61,6 +61,9 @@ export class LayerManagerUI {
 
 	applyArchived() {
 		const archived = this.getArchived();
+		// Another tab can hide the base this map restored. Keep it accessible
+		// until the user switches away, without overwriting that preference.
+		archived.delete(this._getActiveLayerName());
 		for (const item of this._getBaseLayers()) {
 			const label = this._getLabelForName(item.name);
 			if (label) label.style.display = archived.has(item.name) ? "none" : "";
@@ -127,7 +130,7 @@ export class LayerManagerUI {
 				`<input type="checkbox" id="${_escHtml(chkId)}"` +
 				` data-name="${_escHtml(item.name)}"` +
 				(checked ? " checked" : "") +
-				(isActive
+				(isActive && checked
 					? ' disabled title="Switch to another layer before hiding this one"'
 					: "") +
 				`><span class="dw-manager-name">${_escHtml(displayName || item.name)}</span>` +
@@ -172,6 +175,7 @@ export class LayerManagerUI {
 				if (e.target.type !== "checkbox") return;
 				const name = e.target.getAttribute("data-name");
 				if (name) this.toggleArchived(name, !e.target.checked);
+				if (name === activeName && e.target.checked) e.target.disabled = true;
 			});
 
 		panel.querySelector(".dw-back-link").addEventListener("click", (e) => {

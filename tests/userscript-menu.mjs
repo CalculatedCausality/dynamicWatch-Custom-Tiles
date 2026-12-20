@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CFG } from '../src/config.js';
+import { LayerManagerUI } from '../src/ui/layer-manager-ui.js';
 import {
 	redact, buildDiagnostics, createLogBuffer, captureUserscriptLogs,
 	registerUserscriptMenu, LOCAL_PREFERENCE_KEYS, GM_PREFERENCE_DEFAULTS,
@@ -116,6 +117,7 @@ test('reset clears only script preferences, preserves credentials and offers rel
 	f.local.set('dynamicWatchData', 'preserved');
 	f.store.set(CFG.VEXCEL_PASS_KEY, 'preserved');
 	f.store.set(CFG.VEXCEL_TOKEN_KEY, 'preserved');
+	f.store.set(CFG.INTVL_PIN_KEY, 'pinned');
 	const reset = f.commands.get('Reset layer & panel preferences');
 	reset();
 	assert.equal(f.writes.length, 0);
@@ -127,10 +129,49 @@ test('reset clears only script preferences, preserves credentials and offers rel
 	assert.deepEqual([...f.local], [['dynamicWatchData', 'preserved']]);
 	assert.equal(f.store.get(CFG.VEXCEL_PASS_KEY), 'preserved');
 	assert.equal(f.store.get(CFG.VEXCEL_TOKEN_KEY), 'preserved');
+	assert.equal(f.store.get(CFG.INTVL_PIN_KEY), '');
 	assert.equal(f.reloads, 0);
 	f.answers.push(true, true);
 	reset();
 	assert.equal(f.reloads, 1);
+});
+
+test("a restored active base stays accessible even if another tab hid it", () => {
+	const items = ["A", "B", "C"].map(name => ({ name, layer: {}, label: { style: {} } }));
+	let active = items[0];
+	const manager = new LayerManagerUI({
+		_layers: items, _map: { hasLayer: layer => active.layer === layer }, getContainer: () => null,
+	});
+	manager.getArchived = () => new Set(["A", "B"]);
+	manager._getLabelForName = name => items.find(item => item.name === name).label;
+	const displays = () => items.map(i => i.label.style.display);
+	manager.applyArchived();
+	assert.deepEqual(displays(), ["", "none", ""]);
+	active = items[2];
+	manager.applyArchived();
+	assert.deepEqual(displays(), ["none", "none", ""]);
+});
+
+test("changing one overlay after a reset does not save all the old choices again", async t => {
+	globalThis.window = {};
+	const store = new Map([[CFG.OVERLAY_STATE_KEY, '["A","B"]']]);
+	globalThis.localStorage = { getItem: k => store.get(k), setItem: (k, v) => store.set(k, v) };
+	t.after(() => { delete globalThis.window; delete globalThis.localStorage; });
+	const { CustomTilesApp } = await import("../src/app/custom-tiles-app.js");
+	const layers = { A: {}, B: {}, C: {} };
+	const ctrl = { _layers: Object.entries(layers).map(([name, layer]) => ({ name, layer, overlay: true })) };
+	const visible = new Set();
+	let save;
+	const map = { hasLayer: l => visible.has(l), addLayer: l => visible.add(l), on: (_, fn) => { save = fn; } };
+	CustomTilesApp.prototype._restoreOverlays.call({ layers }, map, ctrl);
+	assert.equal(visible.size, 2);
+	store.clear(); // Preferences reset, page still open with an unsaved route.
+	map.addLayer(layers.C);
+	save({ name: "C", type: "overlayadd", layer: layers.C });
+	assert.equal(store.get(CFG.OVERLAY_STATE_KEY), '["C"]');
+	visible.delete(layers.C);
+	save({ name: "C", type: "overlayremove", layer: layers.C });
+	assert.equal(store.get(CFG.OVERLAY_STATE_KEY), "[]");
 });
 
 test('log buffer stores only the last 20 matching messages, redacted before storage', () => {
