@@ -590,15 +590,21 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 			minZoom: 6, pollMs: 20000,
 			attribution: 'Vessels © <a href="https://www.marinetraffic.com" target="_blank" rel="noreferrer">MarineTraffic</a>',
 			fetch: (map, group, _layer, isCurrent, done) => {
-				const tileZ = Math.max(4, Math.min(map.getZoom(), 8));
-				const apiZ = tileZ + 1;
+				let tileZ = Math.max(4, Math.min(map.getZoom(), 8));
 				const b = map.getBounds();
 				const center = map.getCenter();
-				const nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
-				const se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
+				let nw, se;
+				// A wide screen needs more tiles than the limit. Use coarser ones
+				// rather than leaving the bottom of the map without ships.
+				for (;; tileZ--) {
+					nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
+					se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
+					if ((se.x - nw.x + 1) * (se.y - nw.y + 1) <= MAX_TILES || tileZ <= 0) break;
+				}
+				const apiZ = tileZ + 1;
 				const tiles = [];
-				for (let y = nw.y; y <= se.y && tiles.length < MAX_TILES; y++) {
-					for (let x = nw.x; x <= se.x && tiles.length < MAX_TILES; x++) {
+				for (let y = nw.y; y <= se.y; y++) {
+					for (let x = nw.x; x <= se.x; x++) {
 						tiles.push({ x, y });
 					}
 				}

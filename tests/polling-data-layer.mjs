@@ -552,3 +552,35 @@ test("Marine drops unrefreshed ships after ten minutes and labels mixed clusters
 		remove(layer, map);
 	}
 });
+
+test("Marine covers the whole of a large view within its request limit", () => {
+	// 1920 x 1080 around Brisbane at each zoom Marine fetches at full detail.
+	for (const zoom of [6, 7, 8]) {
+		requests.length = 0;
+		const layer = new MarineTrafficLayerProvider().create(), map = mapAt(zoom);
+		const scale = 2 ** (8 - zoom);
+		Object.assign(map, { west: 153 - 5.3 * scale, east: 153 + 5.3 * scale,
+			south: -27 - 2.6 * scale, north: -27 + 2.6 * scale });
+		const group = add(layer, map);
+		try {
+			const inset = 0.1;
+			const ships = [["NW", map.north - inset, map.west + inset], ["NE", map.north - inset, map.east - inset],
+				["Middle", -27, 153],
+				["SW", map.south + inset, map.west + inset], ["SE", map.south + inset, map.east - inset]]
+				.map(([name, LAT, LON], i) => ({ LAT, LON, SHIPNAME: name, MMSI: String(i + 1) }));
+			assert.ok(requests.length <= 25, `zoom ${zoom}: ${requests.length} requests`);
+			for (const req of [...requests]) {
+				const [, apiZ, x, y] = req.url.match(/z:(\d+)\/X:(\d+)\/Y:(\d+)/).map(Number);
+				const n = 2 ** (apiZ - 1); // MarineTraffic numbers its tiles one zoom lower
+				const rows = ships.filter(({ LAT, LON }) =>
+					Math.floor((LON + 180) / 360 * n) === x &&
+					Math.floor((1 - Math.asinh(Math.tan(LAT * Math.PI / 180)) / Math.PI) / 2 * n) === y);
+				reply(req, { data: { rows } });
+			}
+			for (const { SHIPNAME } of ships) {
+				assert.ok(names(group).some(tip => tip.includes(`<b>${SHIPNAME}</b>`)),
+					`zoom ${zoom}: ship at ${SHIPNAME} is missing`);
+			}
+		} finally { remove(layer, map); }
+	}
+});
