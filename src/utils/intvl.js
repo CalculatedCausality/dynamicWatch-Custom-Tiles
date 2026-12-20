@@ -137,6 +137,8 @@ export function intvlTooltipHtml(props, opts) {
 // Runners ranked by territory area within `bounds` ({west,south,east,north})
 // across the loaded tiles. A territory counts when its own bounding box
 // meets the view; one crossing tile edges is counted once (by runId).
+// `rank` is the place among every runner in view, whatever the limit; runners
+// level on both area and count share one, in a steady order.
 export function intvlLeaderboard(tiles, bounds, limit) {
 	const b = bounds || {};
 	const seen = new Set();
@@ -159,17 +161,24 @@ export function intvlLeaderboard(tiles, bounds, limit) {
 		o.area += Number(p.currentArea) || 0;
 		if (typeof p.startTime === "number" && p.startTime > o.latest) o.latest = p.startTime;
 	}
-	return [...byOwner.values()].sort((a, b2) => b2.area - a.area || b2.count - a.count).slice(0, limit || 10);
+	const rows = [...byOwner.values()].sort((a, b2) =>
+		b2.area - a.area || b2.count - a.count || (a.key < b2.key ? -1 : 1));
+	rows.forEach((r, i) => {
+		const above = rows[i - 1];
+		r.rank = above && above.area === r.area && above.count === r.count ? above.rank : i + 1;
+	});
+	return rows.slice(0, limit || 10);
 }
 
-// The leaderboard panel's rows. `pinned` is the pinned runner's key.
+// The leaderboard panel's rows. `pinned` is the pinned runner's key. A pinned
+// runner added below the top ten keeps their own `rank`, not the row number.
 export function intvlLeaderboardHtml(rows, pinned) {
 	const clear = pinned && !rows.some(r => r.key === pinned)
 		? `<button type="button" class="dw-intvl-lb-row dw-intvl-lb-row--pinned" data-key="${_escHtml(pinned)}">Clear pinned runner</button>` : "";
 	if (!rows.length) return clear + `<div class="dw-intvl-lb-empty">No territories loaded here yet.</div>`;
 	return clear + rows.map((r, i) =>
 		`<button type="button" class="dw-intvl-lb-row${r.key === pinned ? " dw-intvl-lb-row--pinned" : ""}" aria-pressed="${r.key === pinned}" data-key="${_escHtml(r.key)}" title="${r.key === pinned ? "Unpin" : "Pin this runner's territory"}">` +
-		`<span class="dw-intvl-lb-n">${i + 1}</span>` +
+		`<span class="dw-intvl-lb-n" style="flex:none;width:auto;min-width:14px">${r.rank || i + 1}</span>` +
 		`<span class="dw-intvl-lb-sw" style="background:${_safeColor(r.colour, "#3b82f6")}"></span>` +
 		`<span class="dw-intvl-lb-name">${_escHtml(r.name || "Anonymous runner")}</span>` +
 		`<span class="dw-intvl-lb-fig">${_escHtml(intvlArea(r.area))} · ${r.count}</span>` +

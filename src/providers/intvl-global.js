@@ -310,15 +310,13 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 			_renderBoard() {
 				if (!this._lb || !this._map) return;
 				const b = this._map.getBounds();
-				const rows = intvlLeaderboard(this._tileFeatures ? this._tileFeatures.values() : [],
-					{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, 10);
-				// Keep a pinned runner who is off this list visible at the bottom.
-				if (this._pinned && !rows.some((r) => r.key === this._pinned)) {
-					const all = intvlLeaderboard(this._tileFeatures ? this._tileFeatures.values() : [],
-						{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, 1e6);
-					const mine = all.find((r) => r.key === this._pinned);
-					if (mine) rows.push(mine);
-				}
+				const all = intvlLeaderboard(this._tileFeatures ? this._tileFeatures.values() : [],
+					{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, Infinity);
+				// Keep a pinned runner below the top ten visible at the bottom, with
+				// their real place. One with nothing in view has no place to show.
+				const mine = this._pinned && all.slice(10).find((r) => r.key === this._pinned);
+				const rows = all.slice(0, 10);
+				if (mine) rows.push(mine);
 				const list = this._lb.querySelector(".dw-intvl-lb-rows");
 				const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
 				list.innerHTML = intvlLeaderboardHtml(rows, this._pinned);

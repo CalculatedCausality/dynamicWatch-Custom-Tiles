@@ -110,6 +110,7 @@ globalThis.L = {
 const { OldRailwaysLayerProvider, railTileBox } = await import("../src/providers/old-railways.js");
 const { GeocachingLayerProvider } = await import("../src/providers/geocaching.js");
 const { IntvlGlobalTilesLayerProvider } = await import("../src/providers/intvl-global.js");
+const { intvlLeaderboard } = await import("../src/utils/intvl.js");
 
 class TestMap extends Events {
 	constructor(zoom, box) { super(); this.zoom = zoom; this.box = box; this.panes = {}; this.container = { children: [] }; }
@@ -317,4 +318,62 @@ test("INTVL highlights the visible tile after a quick off and on", (t) => {
 	map.remove(layer);
 	assert.equal(layer._tileCtx.size, 0);
 	assert.equal(layer._tileFeatures.size, 0);
+});
+
+// Loaded territories: runner n holds (100 - n) m², so runner n is in place n.
+const boardView = { west: 153, south: -28, east: 154, north: -27 };
+const territory = (key, area, west = 153.1, runId = key) => ({ colour: "#123456", props: {
+	runId, userHash: key, username: key, currentArea: area, minLng: west, maxLng: west + 0.1, minLat: -27.5, maxLat: -27.4,
+} });
+const tileOf = (...features) => [{ features }];
+const runners = (n) => Array.from({ length: n }, (_, i) => territory(`runner${i + 1}`, 99 - i));
+
+function board(t, pinned, tiles) {
+	setUp(t);
+	const list = { innerHTML: "", contains: () => false };
+	const layer = new IntvlGlobalTilesLayerProvider().create();
+	globalThis.document = {};
+	t.after(() => { delete globalThis.document; });
+	layer._map = new TestMap(11, boardView);
+	layer._lb = { querySelector: () => list };
+	layer._pinned = pinned;
+	layer._tileFeatures = new Map(tiles.map((tile, i) => [String(i), tile]));
+	const places = () => {
+		layer._renderBoard();
+		return [...list.innerHTML.matchAll(/data-key="([^"]+)".*?dw-intvl-lb-n"[^>]*>(\d+)</g)].map((m) => [m[1], Number(m[2])]);
+	};
+	return { layer, list, places };
+}
+
+test("INTVL shows a pinned runner's real place below the top ten", (t) => {
+	const { layer, places } = board(t, "runner37", [tileOf(...runners(40))]);
+	assert.deepEqual(places().slice(-2), [["runner10", 10], ["runner37", 37]]);
+	assert.equal(places().length, 11);
+	layer._pinned = "runner11";
+	assert.deepEqual(places().at(-1), ["runner11", 11]);
+	layer._pinned = "runner4";
+	assert.deepEqual(places().map((p) => p[1]), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "listed once when in the top ten");
+});
+
+test("INTVL place counts only runners in view, and a territory in two tiles once", (t) => {
+	// Off screen, "far" would lead. Counted twice, runner20 would lead.
+	const { places } = board(t, "runner20", [
+		tileOf(...runners(20), territory("far", 5000, 160)), tileOf(territory("runner20", 80)),
+	]);
+	assert.deepEqual(places().at(-1), ["runner20", 20]);
+});
+
+test("INTVL gives no place to a pinned runner with nothing in view", (t) => {
+	const { list, places } = board(t, "far", [tileOf(...runners(12), territory("far", 5000, 160))]);
+	assert.equal(places().length, 10);
+	assert.match(list.innerHTML, /data-key="far">Clear pinned runner</);
+});
+
+test("INTVL runners level on area and count share a place in a steady order", () => {
+	const tied = [territory("a", 50), territory("c", 30), territory("b", 30), territory("d", 20)];
+	const order = (features) => intvlLeaderboard([tileOf(...features)], boardView, 10).map((r) => `${r.rank}${r.key}`);
+	assert.deepEqual(order(tied), ["1a", "2b", "2c", "4d"]);
+	assert.deepEqual(order([...tied].reverse()), ["1a", "2b", "2c", "4d"]);
+	const split = [territory("e", 15, 153.1, "e1"), territory("e", 15, 153.1, "e2")];
+	assert.deepEqual(order([...tied, ...split]), ["1a", "2e", "3b", "3c", "5d"], "more territories goes first");
 });
