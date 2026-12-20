@@ -8,7 +8,7 @@ import {
 	abbreviate, climbLabel, climbTopLabel, creekCrossings, findClimbs, trackSections,
 } from "../src/utils/route-features.js";
 import {
-	RoutePoiController, findRoutePois, looksGenerated, planUpAhead, thinClusters, waypointLabel, waypointPriority,
+	RoutePoiController, courseFeatures, findRoutePois, looksGenerated, planUpAhead, thinClusters, waypointLabel, waypointPriority,
 } from "../src/providers/route-pois.js";
 
 // Routes run north from the equator, so offsets in both axes are metric.
@@ -355,6 +355,25 @@ test("bulk adding spaces stops on every pass of an out-and-back or lapped route"
 		assert.equal(ctl._status.text, "Up Ahead already matches what's shown.");
 		assert.equal(plan.undoStack.length, undo, "no empty Undo step");
 	});
+});
+
+test("a repeated climb between sample points needs one pair of waypoints but keeps every climb in the list", () => {
+	// Three 4.02 km laps: the 50 m sample grid shifts between passes.
+	const lap = [at(0), at(1.005), at(1.005, 1005), at(0, 1005)];
+	const r = measureRoute([[...lap, ...lap, ...lap, at(0)]]);
+	const samples = resampleRoute(r);
+	const elevations = samples.map(p => Math.max(0, Math.min(60, (p.lat * 111195 - 200) / 10)));
+	const features = courseFeatures({ route: r, samples, elevations, lines: [] });
+	assert.equal(features.length, 6);
+	assert.ok(features.every(p => p.passes.length === 1 && p.passes[0].along === p.along));
+	assert.deepEqual(thinClusters(features).map(p => p.type), ["climb", "climb_top"]);
+
+	// A different path nearby is not another lap of this one.
+	const parallel = measureRoute([[at(0), at(1)], [at(0, 30), at(1, 30)]]);
+	const points = resampleRoute(parallel);
+	const hills = courseFeatures({ route: parallel, samples: points, lines: [],
+		elevations: points.map(p => p.lat * 111195 * 0.08) });
+	assert.equal(thinClusters(hills).length, 4);
 });
 
 test("generated names are recognised in either mode and at any distance", () => {

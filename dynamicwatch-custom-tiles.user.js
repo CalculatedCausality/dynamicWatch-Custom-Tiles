@@ -18936,6 +18936,13 @@
       items.push(item("climb", "climb", base, climbLabel(c, metric), [c.from], { climb: c, ele: Math.round(c.base) }));
       items.push(item("climb_top", "climbtop", top, climbTopLabel(c, metric), [c.to], { climb: c, ele: Math.round(c.top) }));
     }
+    if (items.length) {
+      const index = createRouteIndex(route, 1);
+      for (const poi of items) {
+        const visits = routePasses(index, poi.lng, poi.lat);
+        if (visits.length > 1) poi.spacingPasses = visits;
+      }
+    }
     return items;
   }
   function selectRoutePois(tiles, route, radius) {
@@ -19086,8 +19093,8 @@
   function sameStretch(a, b, windowM) {
     const apart = haversine([a.lng, a.lat], [b.lng, b.lat]);
     if (apart < SAME_SPOT_M) return true;
-    const passes = (poi) => poi.passes?.length ? poi.passes : [{ along: poi.along, offset: poi.offset ?? 0 }];
-    return passes(a).some((p) => passes(b).some((q) => Math.abs(p.along - q.along) <= windowM && apart <= (windowM + p.offset + q.offset) * 1.05));
+    const passes = (poi) => poi.spacingPasses || (poi.passes?.length ? poi.passes : [poi]);
+    return passes(a).some((p) => passes(b).some((q) => Math.abs(p.along - q.along) <= windowM && apart <= (windowM + (p.offset ?? 0) + (q.offset ?? 0)) * 1.05));
   }
   function thinClusters(candidates, taken = [], windowM = 100) {
     const pool = (candidates || []).map((poi, index) => ({ poi, index })).filter(({ poi }) => !taken.some((stop) => sameStretch(poi, stop, windowM))).sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) || a.poi.along - b.poi.along || a.index - b.index);

@@ -186,6 +186,16 @@ export function courseFeatures({ route, samples, elevations, lines, metric = tru
 		items.push(item("climb", "climb", base, climbLabel(c, metric), [c.from], { climb: c, ele: Math.round(c.base) }));
 		items.push(item("climb_top", "climbtop", top, climbTopLabel(c, metric), [c.to], { climb: c, ele: Math.round(c.top) }));
 	}
+	// A lap need not be a multiple of the sample step. The next climb
+	// marker may land a few samples away on the same path. Space waypoints
+	// on every traversal, but keep each climb's own distances in the list.
+	if (items.length) {
+		const index = createRouteIndex(route, 1);
+		for (const poi of items) {
+			const visits = routePasses(index, poi.lng, poi.lat);
+			if (visits.length > 1) poi.spacingPasses = visits;
+		}
+	}
 	return items;
 }
 
@@ -369,10 +379,10 @@ const SAME_SPOT_M = 15;
 function sameStretch(a, b, windowM) {
 	const apart = haversine([a.lng, a.lat], [b.lng, b.lat]);
 	if (apart < SAME_SPOT_M) return true;
-	const passes = (poi) => poi.passes?.length ? poi.passes : [{ along: poi.along, offset: poi.offset ?? 0 }];
+	const passes = (poi) => poi.spacingPasses || (poi.passes?.length ? poi.passes : [poi]);
 	// 5% slack: offsets are measured on a flat approximation.
 	return passes(a).some((p) => passes(b).some((q) => Math.abs(p.along - q.along) <= windowM &&
-		apart <= (windowM + p.offset + q.offset) * 1.05));
+		apart <= (windowM + (p.offset ?? 0) + (q.offset ?? 0)) * 1.05));
 }
 
 export function thinClusters(candidates, taken = [], windowM = 100) {
