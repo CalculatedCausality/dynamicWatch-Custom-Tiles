@@ -8,7 +8,7 @@ import { gmCancel, gmJsonGet } from "../utils/http.js";
  * Ageing, CC BY 3.0 AU; about 23,600
  * toilets), from its ArcGIS feature service on the NSW data portal.
  * The toilets in view are fetched from zoom 11 each time the map stops
- * moving and kept while the layer is on. Hover gives hours and what's
+ * moving and kept until zooming out below 11. Hover gives hours and what's
  * there; a click opens the toilet's page on toiletmap.gov.au.
  */
 
@@ -19,13 +19,17 @@ export const TOILET_FIELDS = ["objectid", "facilityid", "name", "facilitytype", 
 const yes = (v) => v === true || v === "TRUE" || v === "True" || v === "true" || v === 1;
 const clean = (v, max) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
 
-export function toiletQueryUrl(bounds) {
+const PAGE_SIZE = 2000;
+const MAX_PAGES = 16; // More than the national dataset; bound a stuck transfer flag.
+
+export function toiletQueryUrl(bounds, offset = 0) {
 	const q = new URLSearchParams({
 		where: "1=1",
 		geometry: [bounds.west, bounds.south, bounds.east, bounds.north].map((v) => v.toFixed(5)).join(","),
 		geometryType: "esriGeometryEnvelope", inSR: "4326", outSR: "4326",
 		spatialRel: "esriSpatialRelIntersects", outFields: TOILET_FIELDS.join(","),
-		returnGeometry: "true", resultRecordCount: "2000", f: "json",
+		returnGeometry: "true", orderByFields: "objectid",
+		resultOffset: String(offset), resultRecordCount: String(PAGE_SIZE), f: "json",
 	});
 	return CFG.TOILETS_SERVICE + "/query?" + q.toString();
 }
@@ -92,15 +96,22 @@ export class ToiletsLayerProvider extends LayerProvider {
 			_update() {
 				const map = this._map;
 				if (!map || !this._group) return;
-				if (map.getZoom() < CFG.TOILETS_MIN_ZOOM) return;
 				if (this._busy) { gmCancel(this._busy); this._busy = null; }
+				if (map.getZoom() < CFG.TOILETS_MIN_ZOOM) {
+					this._group.clearLayers();
+					this._seen.clear();
+					return;
+				}
 				const b = map.getBounds().pad(0.15);
-				this._busy = gmJsonGet(toiletQueryUrl({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }),
+				this._fetchPage({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, 0);
+			},
+			_fetchPage(bounds, page) {
+				this._busy = gmJsonGet(toiletQueryUrl(bounds, page * PAGE_SIZE),
 					{ timeout: 30000 }, (err, data) => {
 						this._busy = null;
-						if (err || !data || !Array.isArray(data.features) || !this._group) return;
-						// Keep the layer light: start again past 5,000 pins.
-						if (this._seen.size > 5000) { this._group.clearLayers(); this._seen.clear(); }
+						if (err || data?.error || !Array.isArray(data?.features) || !this._group) return;
+						// Never evict pins from an earlier page of this same view.
+						if (page === 0 && this._seen.size > 5000) { this._group.clearLayers(); this._seen.clear(); }
 						for (const f of data.features) {
 							const a = f.attributes || {}, g = f.geometry;
 							if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.y) || this._seen.has(a.objectid)) continue;
@@ -110,6 +121,8 @@ export class ToiletsLayerProvider extends LayerProvider {
 							this._seen.set(a.objectid, m);
 							m.addTo(this._group);
 						}
+						// ArcGIS spatial filtering can leave short or even empty intermediate pages.
+						if (data.exceededTransferLimit && page + 1 < MAX_PAGES) this._fetchPage(bounds, page + 1);
 					});
 			},
 			getAttribution() {

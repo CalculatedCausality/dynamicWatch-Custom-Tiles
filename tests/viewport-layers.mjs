@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { makeArcgisQueryLayer, qpwsEstateHtml } from "../src/providers/qld-environment.js";
 import { makeVectorTileLayer } from "../src/layers/vector-tile-layer.js";
 import { OldRailwaysLayerProvider } from "../src/providers/old-railways.js";
+import { ToiletsLayerProvider } from "../src/providers/toilets.js";
 
 test("QPWS identify aliases and raw fields give the same safe park details", () => {
 	const expected = "<b>Dularcha National Park</b><br>NP";
@@ -27,11 +28,17 @@ globalThis.L = {
 		constructor() { Object.assign(this, methods); this.initialize?.(); }
 	} },
 	layerGroup: () => new Group(),
+	divIcon: options => options,
+	marker: latlng => ({
+		latlng, bindTooltip() { return this; }, bindPopup() { return this; },
+		addTo(group) { group.addLayer(this); },
+	}),
 	geoJSON: (data) => ({ data, addTo(group) { group.addLayer(this); } }),
 };
 
 function bounds(west, south, east, north) {
 	return {
+		pad() { return this; },
 		getWest: () => west, getSouth: () => south,
 		getEast: () => east, getNorth: () => north,
 	};
@@ -57,6 +64,63 @@ const featureCollection = { type: "FeatureCollection", features: [] };
 const a = bounds(-170, 10, -100, 60); // z2 tile 0/1
 const b = bounds(-80, 10, -10, 60);   // z2 tile 1/1
 const tooWide = bounds(-170, 10, -10, 60); // two z2 tiles
+
+function toilets() {
+	const requests = [];
+	globalThis.GM_xmlhttpRequest = req => {
+		const handle = {
+			query: new URL(req.url).searchParams,
+			abort() { this.cancelled = true; },
+			reply(ids, more = false) {
+				const features = ids.map(objectid => ({ attributes: { objectid }, geometry: { x: 151, y: -34 } }));
+				req.onload({ status: 200, responseText: JSON.stringify({ features, exceededTransferLimit: more }) });
+			},
+		};
+		requests.push(handle);
+		return handle;
+	};
+	const map = mapAt(11, bounds(150, -35, 152, -33));
+	const layer = new ToiletsLayerProvider().create();
+	return { requests, map, layer, group: add(layer, map) };
+}
+
+test("Public Toilets follows transfer limits even across sparse pages and keeps one pin per record", () => {
+	const { requests, layer, group } = toilets();
+	requests[0].reply([1, 2], true);
+	assert.equal(requests.length, 2);
+	requests[1].reply([], true);
+	requests[2].reply([2, 3]);
+	assert.deepEqual(requests.map(r => r.query.get("resultOffset")), ["0", "2000", "4000"]);
+	assert.ok(requests.every(r => r.query.get("orderByFields") === "objectid"));
+	assert.deepEqual([...layer._seen.keys()], [1, 2, 3]);
+	assert.equal(group.layers.length, 3);
+});
+
+test("Public Toilets cancels paging on pan, zoom out or removal and ignores late replies", () => {
+	const { requests, layer, map, group } = toilets();
+	requests[0].reply([1], true);
+	map.view = bounds(144, -39, 146, -37);
+	layer._update();
+	assert.ok(requests[1].cancelled);
+	requests[1].reply([2], true);
+	assert.equal(requests.length, 3);
+	assert.equal(requests[2].query.get("resultOffset"), "0");
+	requests[2].reply([3], true);
+	map.zoom = 10;
+	layer._update();
+	assert.ok(requests[3].cancelled);
+	requests[3].reply([4], true);
+	assert.equal(group.layers.length, 0);
+	map.zoom = 11;
+	layer._update();
+	requests[4].reply([1], true);
+	assert.equal(group.layers.length, 1);
+	layer.onRemove(map);
+	assert.ok(requests[5].cancelled);
+	requests[5].reply([5], true);
+	assert.equal(requests.length, 6);
+	assert.equal(group.layers.length, 0);
+});
 
 test("ArcGIS retries a failed bbox and a transform failure, then caches success", () => {
 	const requests = [];
