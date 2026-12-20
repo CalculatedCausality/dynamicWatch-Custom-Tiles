@@ -391,6 +391,7 @@ bash tests/run.sh --ci   # plain text output
 
 - **Public Toilets** loads the rest of the pins when a busy view has more than 2,000 results. Zooming out below level 11 clears the pins.
 - **Public Toilets in 3D** uses blue dots, or grey for toilets listed as closed. Hover for hours and facilities, or click to open the National Public Toilet Map listing.
+- **3D Mode** no longer adds a route point when you click a marker to open a listing.
 - **Route POIs** keeps the height gain at the start and end of a route. Previously, smoothing could cut enough metres off a climb to leave it off the list.
 - **Map Type** now respects changes made in another tab. If you hide the map you’re using, it stays on the list until you switch maps.
 

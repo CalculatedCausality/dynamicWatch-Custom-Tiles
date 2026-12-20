@@ -1965,6 +1965,7 @@
             mbMap.on("click", id, (e) => {
               const url = e.features?.[0]?.properties?.url;
               if (url && /^https:\/\//i.test(url)) {
+                e.originalEvent?.stopPropagation();
                 window.open(url, "_blank", "noopener,noreferrer");
               }
             });

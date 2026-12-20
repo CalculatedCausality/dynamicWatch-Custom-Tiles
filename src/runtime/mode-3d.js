@@ -920,6 +920,9 @@ export class Mode3DController {
 						// non-https scheme (javascript:/data:) must never
 						// reach window.open.
 						if (url && /^https:\/\//i.test(url)) {
+							// The Mapbox canvas sits inside Leaflet. A listing click
+							// must not also reach the planner and add a route point.
+							e.originalEvent?.stopPropagation();
 							window.open(url, "_blank", "noopener,noreferrer");
 						}
 					});

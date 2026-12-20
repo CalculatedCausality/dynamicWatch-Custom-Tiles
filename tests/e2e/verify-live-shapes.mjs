@@ -87,11 +87,19 @@ try {
 		};
 		window.checkToilets = () => {
 			const features = shapes("point-dwToiletPane");
-			let clicked;
+			let clicked, routeClicks = 0;
 			window.open = url => { clicked = url; };
-			handlers.get("click:dw-shapes-point-dwToiletPane")({ features });
+			const target = document.createElement("div");
+			map.getContainer().appendChild(target);
+			map.on("click", () => routeClicks++);
+			target.addEventListener("click", originalEvent =>
+				handlers.get("click:dw-shapes-point-dwToiletPane")({ features, originalEvent }));
+			target.click();
 			handlers.get("mousemove:dw-shapes-point-dwToiletPane")?.({ features });
-			return { clicked, tip, colors: features.map(f => f.properties.color) };
+			const listingClicks = routeClicks;
+			map.getContainer().click();
+			target.remove();
+			return { clicked, listingClicks, routeClicks, tip, colors: features.map(f => f.properties.color) };
 		};
 		answer(153);
 	});
@@ -127,6 +135,8 @@ try {
 	const wc = await page.evaluate(() => checkToilets());
 	assert.deepEqual(wc.colors, ["#9ca3af", "#0369a1"]);
 	assert.equal(wc.clicked, "https://toiletmap.gov.au/facility/4546");
+	assert.equal(wc.listingClicks, 0, "opening a listing must not place a route point");
+	assert.equal(wc.routeClicks, 1, "an ordinary map click still reaches the planner");
 	assert.match(wc.tip, /WC &amp; &lt;test&gt;.*Currently closed.*accessible/);
 	await page.evaluate(() => toilets.remove());
 	await page.clock.runFor(100);
