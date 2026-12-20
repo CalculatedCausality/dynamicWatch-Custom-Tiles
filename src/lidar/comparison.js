@@ -1,7 +1,21 @@
 import { loadAerial } from "./aerial.js";
-import { hasGround } from "./relief.js";
 import { loadRoadMask } from "./roads.js";
 import { loadSheet } from "./sheet.js";
+import { TERRAIN_PAD as PAD, TERRAIN_WIDTH as WIDTH } from "./source.js";
+
+const SIZE = WIDTH - 2 * PAD;
+
+// Whether any terrain drawn in the tile has no comparison over it. Such ground
+// looks like plain terrain, so even a small gap must not pass for "no change".
+function hasGap(name, data, ground) {
+	for (let y = 0; y < SIZE; y++) {
+		for (let x = 0, i = (y + PAD) * WIDTH + PAD; x < SIZE; x++, i++) {
+			if (ground && !Number.isFinite(ground.heights[i])) continue;
+			if (name === "photo" ? !data[(y * (SIZE + 1) + x) * 4 + 3] : !Number.isFinite(data.heights[i])) return true;
+		}
+	}
+	return false;
+}
 
 export function referenceSurvey({ comparison, survey, reference }) {
 	return comparison === "difference" && reference && survey !== "latest" && survey !== reference ? reference : null;
@@ -19,11 +33,15 @@ export function syncComparison(map, source, tile, settings, repaint) {
 		if (!key) return;
 		const controller = new AbortController();
 		const item = resources[name] = { key, controller, pending: true };
-		Promise.resolve().then(() => load(controller.signal)).then(data => {
+		// 3D tiles do not carry their heights. The caller has just loaded them,
+		// so ask now, while they are still cached.
+		const ground = name === "roads" ? null : tile.data ??
+			source.load(tile, settings.survey, controller.signal).catch(() => null);
+		Promise.resolve().then(() => load(controller.signal)).then(async data => {
+			const terrain = await ground;
 			if (controller.signal.aborted) return;
 			item.data = data;
-			item.missing = name === "photo" ? !data.some((v, i) => i % 4 === 3 && v)
-				: name === "reference" && !hasGround(data);
+			item.missing = name !== "roads" && hasGap(name, data, terrain);
 		}).catch(() => {
 			item.failed = true;
 		}).finally(() => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { aerialsAt, loadAerial } from "../src/lidar/aerial.js";
+import { clearComparison, comparisonStatus, syncComparison } from "../src/lidar/comparison.js";
 
 const tile = { x: 121195, y: 75600, z: 17 };
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
@@ -245,4 +246,38 @@ test("a shared failure reaches every caller and the next load tries again", asyn
 	assert.equal(sent.length, 3);
 	sent[2].onload({ status: 200, response: png });
 	assert.deepEqual(await Promise.all(retry), [pixels, pixels]);
+});
+
+test("a photo or survey covering only part of a tile's terrain is reported in 2D and 3D", async () => {
+	const PARTIAL = "Partial coverage · gaps show terrain only";
+	globalThis.GM_xmlhttpRequest = req => req.onload({ status: 200, response: png });
+	const heights = gap => {
+		const data = { width: 288, step: 1, heights: new Float32Array(288 * 288).fill(100) };
+		for (let i = 0; i < data.heights.length; i++) if (gap(i % 288 - 16, Math.floor(i / 288) - 16)) data.heights[i] = NaN;
+		return data;
+	};
+	const none = () => false, one = (x, y) => x === 255 && y === 255, margin = (x, y) => x < 0 || y > 255;
+	let id = 0;
+	async function status(comparison, terrain, gap, flat) {
+		for (let i = 0; i < 257 * 257; i++) pixels[i * 4 + 3] = gap(i % 257, Math.floor(i / 257)) ? 0 : 255;
+		const ground = heights(terrain), old = heights(gap);
+		const source = { load: async (_, survey) => survey === "old" ? old : ground };
+		const at = flat ? { ...tile, data: ground } : { ...tile };
+		await new Promise(resolve => syncComparison(null, source, at,
+			{ comparison, survey: "new", reference: "old", aerial: "Edge " + id++ }, resolve));
+		const text = comparisonStatus([at]);
+		clearComparison(at);
+		return text;
+	}
+	try {
+		for (const comparison of ["aerial", "difference"]) for (const flat of [true, false]) {
+			const why = `${comparison} ${flat ? "2D" : "3D"}`;
+			assert.equal(await status(comparison, none, none, flat), "", why + " complete");
+			assert.equal(await status(comparison, none, (x) => x > 100, flat), PARTIAL, why + " half covered");
+			assert.equal(await status(comparison, none, one, flat), PARTIAL, why + " last drawn pixel");
+			assert.equal(await status(comparison, none, () => true, flat), PARTIAL, why + " uncovered");
+			assert.equal(await status(comparison, none, margin, flat), "", why + " gap outside the drawn tile");
+			assert.equal(await status(comparison, one, one, flat), "", why + " no terrain there either");
+		}
+	} finally { pixels.fill(0); }
 });
