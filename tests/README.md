@@ -78,8 +78,9 @@ pure code paths the script relies on every frame:
 `polling-data-layer.mjs` tests mocked live-data responses across panning,
 zooming, slow polls, failed vessel updates and layer removal. `overlay-toggles.mjs`
 checks Old Railways, Geocaching and INTVL during quick view changes, plus hover and click order
-for overlapping 3D pins. `viewport-layers.mjs` checks ArcGIS retries,
-Public Toilets pagination and cancellation, and vector-tile caps. `vexcel-capture.mjs`, `vexcel-control.mjs`, `vexcel-tile-batch.mjs`,
+for overlapping 3D pins. `hover-stack.mjs` checks exact polygon queries and stale replies
+after pointer moves. `viewport-layers.mjs` checks ArcGIS retries, Public Toilets pagination
+and cancellation, vector-tile caps and panning with a full cache. `vexcel-capture.mjs`, `vexcel-control.mjs`, `vexcel-tile-batch.mjs`,
 `vexcel-http.mjs`, `vexcel-protocol-report.mjs`, `vexcel-cache.mjs` and
 `vexcel-csv.mjs` cover Vexcel capture, tile batching, HTTP handling, pruning,
 batch input and report/protocol behavior against synthetic
@@ -96,7 +97,7 @@ creeks the route wanders along, repeat passes), named track sections (junction
 side roads, unmapped gaps, returning names), ClimbPro-style climb detection
 (minimum gain and gradient, route ends, dips, level stretches, missing elevations), name
 shortening, a full search with a synthetic tile and elevation profile, and
-keeping one waypoint per 100 m when adding in bulk, recognising names the
+keeping one waypoint per 100 m on each pass when adding in bulk, recognising names the
 script wrote, and Build Up Ahead (which waypoints it adds, keeps and removes,
 that yours are never removed, and that a build is one undo step).
 `planner-toolbar.mjs` covers how the script's toolbar buttons are inserted so

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.9
+// @version      7.42.10
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -752,7 +752,7 @@
       spatialReference: { wkid: 4326 }
     }));
     const url = `${opts.baseUrl}/identify?geometry=${geometry}&geometryType=esriGeometryPoint&sr=4326&layers=${opts.layers}` + // Limits a sublayer to the features an overlay actually draws.
-    (opts.layerDefs ? `&layerDefs=${encodeURIComponent(JSON.stringify(opts.layerDefs))}` : "") + `&tolerance=${opts.tolerance || 3}&mapExtent=${mapExtent}&imageDisplay=${imageDisplay}` + // Dates as epoch ms, not text: the text form follows the request's
+    (opts.layerDefs ? `&layerDefs=${encodeURIComponent(JSON.stringify(opts.layerDefs))}` : "") + `&tolerance=${opts.tolerance ?? 3}&mapExtent=${mapExtent}&imageDisplay=${imageDisplay}` + // Dates as epoch ms, not text: the text form follows the request's
     // language (11/5 in en-US is 5/11 in en-AU).
     (opts.unformatted ? `&returnUnformattedValues=true` : "") + `&returnGeometry=false&f=json`;
     return gmJsonGet(url, (err, data) => {
@@ -786,62 +786,48 @@
     const debounceMs = opts.debounceMs || 200;
     return function install(layer, map) {
       const tooltip = hoverSlot({ className: opts.tipClass, order: opts.hoverOrder });
-      let lastOid = null;
-      let lastAttrs = null;
+      let point = null;
       let debounce = null;
       let request = null;
       let moving = false;
       let gen = 0;
-      const clearTip = () => {
-        if (tooltip._map) tooltip.remove();
-        lastOid = null;
-        lastAttrs = null;
-      };
       const identify = (latlng) => {
-        const myGen = ++gen;
-        gmCancel(request);
+        const myGen = gen;
         request = arcgisIdentify(map, latlng, opts, (err, feat) => {
           if (myGen !== gen) return;
           request = null;
-          if (err) return;
-          if (!feat) {
-            clearTip();
+          if (err || !feat) {
+            point = null;
             return;
           }
           const attrs = feat.attributes || {};
-          const oid = (feat.layerId ?? "") + ":" + (attrs["Object ID"] || attrs.OBJECTID || JSON.stringify(attrs));
-          if (oid === lastOid && tooltip._map) {
-            tooltip.setLatLng(latlng);
-            return;
-          }
-          lastOid = oid;
-          lastAttrs = attrs;
-          tooltip.setLatLng(latlng).setContent(opts.formatTooltip(attrs, feat));
-          if (!tooltip._map) tooltip.addTo(map);
+          tooltip.setLatLng(latlng).setContent(opts.formatTooltip(attrs, feat)).addTo(map);
           if (opts.afterRender) {
             opts.afterRender(attrs, {
-              isCurrent: () => myGen === gen && !!tooltip._map && lastAttrs === attrs,
+              isCurrent: () => myGen === gen && !!tooltip._map,
               setContent: (html) => tooltip.setContent(html)
             });
           }
         });
-      };
-      const onMove = (e) => {
-        if (moving) return;
-        if (map.getZoom() < opts.minZoom) {
-          onLeave();
-          return;
-        }
-        clearTimeout(debounce);
-        const latlng = e.latlng;
-        debounce = setTimeout(() => identify(latlng), debounceMs);
       };
       const onLeave = () => {
         clearTimeout(debounce);
         gen++;
         gmCancel(request);
         request = null;
-        clearTip();
+        point = null;
+        tooltip.remove();
+      };
+      const onMove = ({ latlng }) => {
+        if (moving) return;
+        if (!latlng || map.getZoom() < opts.minZoom) {
+          onLeave();
+          return;
+        }
+        if (point && point.lat === latlng.lat && point.lng === latlng.lng) return;
+        onLeave();
+        point = latlng;
+        debounce = setTimeout(() => identify(latlng), debounceMs);
       };
       const onMoveStart = () => {
         moving = true;
@@ -15305,7 +15291,13 @@
         const need = [];
         for (const [x, y] of coords) {
           const tk = `${tz}/${x}/${y}`;
-          if (!this._tileEls.has(tk)) need.push([x, y, tk]);
+          const cached = this._tileEls.get(tk);
+          if (!cached) {
+            need.push([x, y, tk]);
+            continue;
+          }
+          this._tileEls.delete(tk);
+          this._tileEls.set(tk, cached);
         }
         this._cancel(new Set(need.map(([, , tk]) => tk)));
         let pending = need.length;
@@ -19036,10 +19028,10 @@
     return !!shape && shape.test(String(name || "").trim().replace(DISTANCE_PREFIX, "$2"));
   }
   function poiForWaypoint(wp, pois, opts) {
-    let best = null, nearest = 15, suited = false;
+    let best = null, nearest = SAME_SPOT_M, suited = false;
     for (const poi of pois || []) {
       const d = haversine([wp.lng, wp.lat], [poi.lng, poi.lat]);
-      if (d >= 15) continue;
+      if (d >= SAME_SPOT_M) continue;
       const suits = !!wp.mine && nameSuits(wp.name, poi, opts);
       if (suits === suited ? d < nearest : suits) {
         best = poi;
@@ -19090,10 +19082,12 @@
   function waypointPriority(poi) {
     return TYPE_PRIORITY[poi.type] ?? CATEGORY_PRIORITY[poi.category] ?? 7;
   }
+  var SAME_SPOT_M = 15;
   function sameStretch(a, b, windowM) {
-    if (Math.abs(a.along - b.along) > windowM) return false;
-    const off = (poi) => poi.passes?.[0]?.offset ?? poi.offset ?? 0;
-    return haversine([a.lng, a.lat], [b.lng, b.lat]) <= (windowM + off(a) + off(b)) * 1.05;
+    const apart = haversine([a.lng, a.lat], [b.lng, b.lat]);
+    if (apart < SAME_SPOT_M) return true;
+    const passes = (poi) => poi.passes?.length ? poi.passes : [{ along: poi.along, offset: poi.offset ?? 0 }];
+    return passes(a).some((p) => passes(b).some((q) => Math.abs(p.along - q.along) <= windowM && apart <= (windowM + p.offset + q.offset) * 1.05));
   }
   function thinClusters(candidates, taken = [], windowM = 100) {
     const pool = (candidates || []).map((poi, index) => ({ poi, index })).filter(({ poi }) => !taken.some((stop) => sameStretch(poi, stop, windowM))).sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) || a.poi.along - b.poi.along || a.index - b.index);
@@ -20141,7 +20135,7 @@
     _waypointAt(poi) {
       const plan = this._plan();
       const waypoints = plan && Array.isArray(plan.waypoints) ? plan.waypoints : [];
-      let found = null, nearest = 15;
+      let found = null, nearest = SAME_SPOT_M;
       for (const wp of waypoints) {
         const ll = wp && wp.marker && typeof wp.marker.getLatLng === "function" ? wp.marker.getLatLng() : null;
         const d = ll ? haversine([ll.lng, ll.lat], [poi.lng, poi.lat]) : Infinity;

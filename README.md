@@ -387,6 +387,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.10
+
+- **Postcodes, suburbs and geology** now look up the point you choose. Near a boundary, you could get details for the area next door.
+- **Hover details** clear when you move to a new spot, even if the next lookup is slow or fails.
+- **Build Up Ahead** checks the spacing between stops on every lap and on the return leg. Rebuilding the same set of stops no longer adds an empty Undo step for a repeated climb.
+- **Trail and infrastructure layers** keep features in view when you pan after a long session. Loading new tiles could make part of the map go blank.
+
 ### Release notes — 7.42.9
 
 - **3D Mode** now shows details only for the top pin when markers overlap. Clicking it no longer opens a listing hidden underneath, even after you switch a layer off and back on.
