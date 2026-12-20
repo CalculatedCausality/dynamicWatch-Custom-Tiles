@@ -242,6 +242,7 @@ export class Mode3DController {
 		// `_popup` + `_hoverBound` reference the destroyed mbMap;
 		// drop them so the next enable() creates fresh ones.
 		this._popup = null;
+		this._hover = null;
 		this._hoverBound = null;
 		// Cancel any pending getter-retry timer that was scheduled
 		// while 3D was active (would otherwise fire after we've
@@ -317,6 +318,11 @@ export class Mode3DController {
 				.dw-3d-active .leaflet-tooltip-pane,
 				.dw-3d-active [class*="leaflet-pane"][class*="dw"] {
 					opacity: 0 !important;
+				}
+				/* A transparent 2D icon can still intercept the pointer
+				   directly over its projected 3D dot. */
+				.dw-3d-active [class*="leaflet-pane"][class*="dw"] {
+					visibility: hidden !important;
 				}
 			`;
 			document.head.appendChild(css);
@@ -750,7 +756,7 @@ export class Mode3DController {
 				const p = lyr.getLatLng?.();
 				if (!p) return;
 				bucket(pane).points.push({
-					type: "Feature",
+					type: "Feature", id: L.stamp(lyr),
 					geometry: { type: "Point", coordinates: [p.lng, p.lat] },
 					properties: {
 						color:  opts.fillColor || opts.color || "#888",
@@ -779,7 +785,7 @@ export class Mode3DController {
 					dwWaterPane:      "#0EA5E9",
 				}[pane] || "#888";
 				bucket(pane).points.push({
-					type: "Feature",
+					type: "Feature", id: L.stamp(lyr),
 					geometry: { type: "Point", coordinates: [p.lng, p.lat] },
 					properties: {
 						color:  dwData?.color || paneColor,
@@ -821,7 +827,10 @@ export class Mode3DController {
 			const data = { type: "FeatureCollection", features };
 			const src = mbMap.getSource(id);
 			if (!src) mbMap.addSource(id, { type: "geojson", data });
-			else if (sources.get(id) !== sig && src.setData) src.setData(data);
+			else if (sources.get(id) !== sig && src.setData) {
+				src.setData(data);
+				if (this._hover?.layerId === id) this._refreshPointHover(mbMap, features);
+			}
 			sources.set(id, sig);
 			liveSources.add(id);
 		};
@@ -927,6 +936,7 @@ export class Mode3DController {
 		const keepLayers = new Set(layerIds);
 		for (const id of this._shapeIds || []) {
 			if (keepLayers.has(id)) continue;
+			this._clearHover(mbMap, id);
 			try { if (mbMap.getLayer(id)) mbMap.removeLayer(id); } catch (_) {}
 		}
 		for (const id of [...sources.keys()]) {
@@ -940,10 +950,29 @@ export class Mode3DController {
 		if (this._mapboxgl) this._wireHoverPopups(this._mapboxgl, mbMap);
 	}
 
-	// Add Mapbox sources + layers for the route + waypoints. Idempotent
-	// — safe to call multiple times; existing layers/sources are
-	// dropped first. Uses `*-emissive-strength: 1` so the line and
-	// points stay vivid against the 3D-lit terrain.
+	_clearHover(mbMap, layerId) {
+		if (this._hover?.layerId !== layerId) return;
+		this._hover = null;
+		this._popup.remove();
+		mbMap.getCanvas().style.cursor = "";
+	}
+
+	// Mapbox emits no mouseleave when a live marker moves under a still
+	// pointer. Keep its details current only while that dot is still there.
+	_refreshPointHover(mbMap, features) {
+		const { layerId, id, point, fmt } = this._hover;
+		const feature = features.find(f => f.id === id);
+		if (feature && point) {
+			const p = mbMap.project(feature.geometry.coordinates);
+			const radius = feature.properties.radius + 1; // include the stroke
+			if (Math.hypot(point.x - p.x, point.y - p.y) <= radius) {
+				const html = fmt(feature);
+				if (html) { this._popup.setHTML(html); return; }
+			}
+		}
+		this._clearHover(mbMap, layerId);
+	}
+
 	// Mapbox-side hover popups for the feature layers we render —
 	// INTVL territories (vector fill), geocaches / flights /
 	// vessels (point circles). Wires `mousemove`/`mouseleave` per
@@ -969,13 +998,11 @@ export class Mode3DController {
 				if (!e.features?.length) return;
 				const html = fmt(e.features[0]);
 				if (!html) return;
+				this._hover = { layerId, id: e.features[0].id, point: e.point, fmt };
 				popup.setLngLat(e.lngLat).setHTML(html).addTo(mbMap);
 				mbMap.getCanvas().style.cursor = "pointer";
 			});
-			mbMap.on("mouseleave", layerId, () => {
-				popup.remove();
-				mbMap.getCanvas().style.cursor = "";
-			});
+			mbMap.on("mouseleave", layerId, () => this._clearHover(mbMap, layerId));
 		};
 
 		bind("dw-cust-0-fill", f => intvlTooltipHtml(f.properties));
@@ -1396,6 +1423,7 @@ export class Mode3DController {
 			(mbMap.getLayer("sky") ? "sky" : undefined);
 		const drop = (layerIds, sourceIds) => {
 			for (const id of layerIds) {
+				this._clearHover(mbMap, id);
 				try { if (mbMap.getLayer(id)) mbMap.removeLayer(id); } catch (_) {}
 			}
 			for (const id of sourceIds) {

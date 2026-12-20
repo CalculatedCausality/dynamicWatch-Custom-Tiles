@@ -34,9 +34,26 @@ try {
 		const map = L.map("map").setView([-27, 153], 10);
 		const sources = new Map(), layers = new Set();
 		const ctrl = new probe.Mode3DController({});
+		window.hit = () => {
+			const el = document.querySelector(".dw-flight-icon"), r = el.getBoundingClientRect();
+			return el.contains(document.elementFromPoint(r.x + 10, r.y + 10));
+		};
+		window.hideFlat = () => ctrl._hideHiddenable(map);
+		window.showFlat = () => ctrl._unmount(map);
+		const handlers = new Map(), canvas = { style: {} };
+		window.tip = null;
+		ctrl._mapboxgl = { Popup: class {
+			setLngLat() { return this; }
+			setHTML(html) { window.tip = html; return this; }
+			addTo() {}
+			remove() { window.tip = null; }
+		} };
 		ctrl._active = true;
 		ctrl._mbMap = {
-			getStyle: () => ({}), isStyleLoaded: () => true, on() {},
+			getStyle: () => ({}), isStyleLoaded: () => true,
+			on(type, id, fn) { handlers.set(`${type}:${id}`, fn); },
+			getCanvas: () => canvas,
+			project: ([lng, lat]) => map.latLngToContainerPoint([lat, lng]),
 			getLayer: id => layers.has(id), addLayer: layer => layers.add(layer.id),
 			removeLayer: id => layers.delete(id),
 			getSource: id => sources.get(id), removeSource: id => sources.delete(id),
@@ -52,24 +69,41 @@ try {
 		line.addTo(group);
 		const flights = new probe.FlightsLayerProvider().create().addTo(map);
 		window.shapes = id => sources.get(`dw-shapes-${id}`)?.data.features || [];
+		window.hoverAircraft = () => {
+			const features = shapes("point-dwFlightsPane");
+			const point = ctrl._mbMap.project(features[0].geometry.coordinates);
+			handlers.get("mousemove:dw-shapes-point-dwFlightsPane")({ features, point });
+		};
 		window.stopOverlays = () => { flights.remove(); group.remove(); };
 		answer(153);
 	});
 	const points = () => page.evaluate(() => shapes("point-dwFlightsPane"));
 	await page.clock.runFor(100);
 	const initial = await points();
+	// The 3D tracker hid the custom pane as soon as the marker was added.
+	assert.equal(await page.evaluate(() => hit()), false, "invisible 2D aircraft must not intercept 3D hover");
+	await page.evaluate(() => showFlat());
+	assert.ok(await page.evaluate(() => hit()), "returning to 2D restores hover");
+	await page.evaluate(() => hideFlat());
+	assert.equal(await page.evaluate(() => hit()), false, "re-entering 3D hides the original marker");
 	const lines = await page.evaluate(() => shapes("line-dwTestPane").map(f => f.geometry));
+	await page.evaluate(() => hoverAircraft());
+	assert.equal(await page.evaluate(() => tip), "ABC");
 	await page.clock.runFor(10000);
 	await page.evaluate(() => answer(153.01));
 	await page.clock.runFor(100);
 	const moved = await points();
+	assert.equal(await page.evaluate(() => tip), null, "no popup at the old aircraft position");
+	await page.evaluate(() => hoverAircraft());
 	await page.clock.runFor(10000);
 	await page.evaluate(() => answer(null));
 	await page.clock.runFor(100);
 	const stale = await points();
+	assert.match(await page.evaluate(() => tip), /Not updated since/, "stationary hover follows a failed poll");
 	const faded = await page.locator(".dw-flight-icon").evaluate(el => el.style.opacity);
 	await page.evaluate(() => stopOverlays());
 	await page.clock.runFor(100);
+	assert.equal(await page.evaluate(() => tip), null, "removing the layer closes its popup");
 	assert.deepEqual(errors, []);
 	assert.equal(faded, "0.5");
 	assert.deepEqual({ first: initial.length, moved: moved.map(f => f.geometry.coordinates[0]),

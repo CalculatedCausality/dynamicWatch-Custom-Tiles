@@ -44,7 +44,9 @@ bash tests/smoke.sh        # live endpoint liveness
 node tests/shape.mjs       # live structural validation
 ```
 
-`verify-live-shapes.mjs` checks the GeoJSON passed to the 3D renderer with real Leaflet events.
+`verify-live-shapes.mjs` checks the GeoJSON passed to the 3D renderer with real Leaflet events,
+hit-tests hidden icons and exercises popups while the pointer stays still. `verify-map-controls.mjs`
+also checks that switching units refreshes an open route popup without losing keyboard focus.
 Set `MAPLIBRE_GL_JS` to a local MapLibre GL JS 5.6.2 file to also check the INTVL pin
 colours over a white background at 45° pitch. This offline check uses synthetic GeoJSON
 and omits Mapbox-specific lighting. Set `SHOTS` to a directory to save screenshots.
