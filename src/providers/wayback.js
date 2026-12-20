@@ -24,7 +24,7 @@ export class WaybackLayerProvider extends LayerProvider {
 	_fetchCatalog() {
 		if (this._fetching || this._releases) return;
 		this._fetching = true;
-		this._failed = false;
+		if (this._failed) this._layerRef?.fire("histchange"); // show the retry running
 		cachedFetch(
 			"wayback_catalog",
 			24 * 3600 * 1000,
@@ -82,7 +82,11 @@ export class WaybackLayerProvider extends LayerProvider {
 			provider._releases ? provider._releases.length : 0;
 		layer.getHistState = () =>
 			provider._releases ? (provider._releases.length ? "ready" : "empty") :
-				(provider._failed ? "empty" : "loading");
+				(provider._failed && !provider._fetching ? "empty" : "loading");
+		layer.canRetryHist = () => provider._failed;
+		layer.retryHist = () => {
+			if (layer._map && provider._failed) provider._fetchCatalog();
+		};
 		layer.getHistIdx = () => provider._idx;
 		layer.getHistLabel = (i) => {
 			if (!provider._releases) return null;

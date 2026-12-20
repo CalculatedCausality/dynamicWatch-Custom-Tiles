@@ -283,6 +283,10 @@ export class CustomTilesApp {
 				setIdx:   (i) => vexCtl.setCapture(i),
 				getLabel: (i) => vexCtl.getCaptureDate(i),
 				getState: () => vexCtl.getCaptureState(),
+				// Until a new place answers, the bar still holds the last one's dates.
+				isUnchecked: () => vexCtl.getCaptureState() === "loading",
+				canRetry: vexCtl.canRetryCaptures,
+				retry: vexCtl.retryCaptures,
 			});
 			// The flat Vexcel base is itself date-aware now (scrubbing swaps
 			// the ortho collection), so the date bar shows whenever the base
@@ -295,6 +299,8 @@ export class CustomTilesApp {
 				setIdx:   (i) => wayLyr.setHistIdx(i),
 				getLabel: (i) => wayLyr.getHistLabel(i),
 				getState: () => wayLyr.getHistState(),
+				canRetry: wayLyr.canRetryHist,
+				retry: wayLyr.retryHist,
 			});
 
 			addBase(CFG.LAYER_QLD, new QldGlobeLayerProvider(this.qldToken));
@@ -1086,6 +1092,7 @@ export class CustomTilesApp {
 			const s = lab ? String(lab) : "?";
 			const trimmed =
 				s.length > 10 && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
+			if (adapter.isUnchecked?.()) return `Checking ${trimmed}…`;
 			return count > 1 ? `${trimmed}  ${idx + 1}/${count}` : trimmed;
 		};
 

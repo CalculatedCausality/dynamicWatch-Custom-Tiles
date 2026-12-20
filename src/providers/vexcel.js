@@ -374,6 +374,7 @@ let _vexLayer = null; // the base tile layer, so the control can drive date/band
 // Flat-ortho capture dates at a point, newest-first — drives the date slider.
 // Uses /v2/ortho/collections (final-ortho product), which lists every
 // collection covering the point; the year is derived from the collection id.
+// cb gets [] when the service confirms there is nothing, null when it failed.
 export function fetchVexcelOrthoDates(lat, lng, cb) {
 	_ensureQueryAuth((token, session) => {
 		if (!token) { cb(null); return; }
@@ -396,7 +397,7 @@ export function fetchVexcelOrthoDates(lat, lng, cb) {
 				}
 				// Newest first (year desc); the slider's index 0 = current-best.
 				caps.sort((a, b) => String(b.year).localeCompare(String(a.year)));
-				cb(caps.length ? caps : null);
+				cb(caps);
 			},
 		);
 	});
@@ -442,6 +443,8 @@ export function createVexcelControl() {
 		lat: 0, lng: 0, atKey: "",
 		captures: [],
 		capIdx: 0,
+		lastChoice: null, // capture chosen before the list was lost
+		captureFailed: false,
 		band: "rgb",
 		frameBand: "rgb",
 		obModel: null,
@@ -474,13 +477,15 @@ export function createVexcelControl() {
 	const irBtn   = el.querySelector(".dw-vex-ir");
 	const flatBtn = el.querySelector(".dw-vex-flat");
 
+	// With no list here, the last choice still applies to the imagery shown.
+	const curCapture = () => ctl.captures[ctl.capIdx] || ctl.lastChoice;
 	const curCollection = () => {
-		const cap = ctl.captures[ctl.capIdx];
+		const cap = curCapture();
 		return cap ? cap.collection : "";
 	};
 	const obliqueCollection = () => {
 		if (!ctl.obModel) return curCollection();
-		const cap = ctl.captures[ctl.capIdx];
+		const cap = curCapture();
 		const exact = ctl.obModel.captures.find((c) => c.collection === curCollection());
 		if (exact) return exact.collection;
 		const sameYear = cap && ctl.obModel.captures.find((c) => c.year === cap.year);
@@ -754,6 +759,12 @@ export function createVexcelControl() {
 	ctl.getCaptureCount = () => ctl.captures.length;
 	ctl.getCaptureIdx   = () => ctl.capIdx;
 	ctl.getCaptureState = () => !ctl.queried ? "loading" : (ctl.captures.length ? "ready" : "empty");
+	ctl.canRetryCaptures = () => ctl.captureFailed;
+	ctl.retryCaptures = () => {
+		if (!ctl._map || !ctl.captureFailed || !ctl.queried) return;
+		ctl.atKey = "";
+		refreshCaptures();
+	};
 	ctl.getCaptureDate  = (i) => (ctl.captures[i] ? ctl.captures[i].year : "");
 	const applyCaptureSelection = (reloadOblique) => {
 		const cap = ctl.captures[ctl.capIdx];
@@ -782,6 +793,20 @@ export function createVexcelControl() {
 	};
 
 	let refreshTimer = null, frameTimer = null, modelTimer = null;
+	// No dates to offer here. Keep the chosen capture for the next place that
+	// has one, and leave the tiles alone: they already fall back by themselves.
+	const clearCaptures = (failed) => {
+		const older = !!_vexLayer?._dwVexColl;
+		const cap = curCapture();
+		ctl.captureFailed = failed;
+		// Across a confirmed gap, "newest" means the newest at the next place.
+		ctl.lastChoice = failed || older ? cap : null;
+		ctl.captures = [];
+		ctl.capIdx = 0;
+		ctl.queried = true;
+		ctl._fire("capturechange");
+		markActiveDir();
+	};
 	const refreshCaptures = () => {
 		if (!ctl._map) return;
 		const c = ctl._map.getCenter();
@@ -799,7 +824,7 @@ export function createVexcelControl() {
 		}
 		if (!_vexcelTokenValid(_getStoredToken()) && !_hasCreds()) {
 			ctl.atKey = key;
-			ctl.captures = []; ctl.queried = true; ctl._fire("capturechange"); return;
+			clearCaptures(true); return;
 		}
 		ctl.queried = false; ctl._fire("capturechange");
 		const previous = curCollection();
@@ -814,10 +839,13 @@ export function createVexcelControl() {
 			}
 			ctl.capturePendingKey = "";
 			ctl.atKey = key;
-			const previousCaps = ctl.captures, previousIdx = ctl.capIdx;
-			ctl.captures = caps || [];
+			if (!caps || !caps.length) { clearCaptures(!caps); return; }
+			const chosen = curCapture();
+			ctl.captures = caps;
+			ctl.captureFailed = false;
 			ctl.queried = true;
-			ctl.capIdx = selectCaptureIndex(previousCaps, previousIdx, ctl.captures);
+			ctl.capIdx = selectCaptureIndex([chosen], 0, caps);
+			ctl.lastChoice = null;
 			const changed = curCollection() !== previous;
 			applyCaptureSelection(changed);
 		});

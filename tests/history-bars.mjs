@@ -90,6 +90,60 @@ test("Wayback shows loading while a failed catalog is retried", () => {
 	});
 });
 
+test("Wayback retries in place, once at a time, and only while it is on the map", () => {
+	const requests = [];
+	withGlobals({
+		L: { tileLayer: () => Object.assign(events(), { options: {}, setUrl(url) { this.url = url; } }) },
+		GM_getValue: () => null,
+		GM_setValue: () => {},
+		GM_xmlhttpRequest: (req) => { requests.push(req); return { abort() {} }; },
+	}, () => {
+		const layer = new WaybackLayerProvider().create();
+		layer._map = {};
+		layer.fire("add");
+		assert.equal(layer.canRetryHist(), false, "the first load is not a retry");
+		requests.pop().onload({ status: 500, responseText: "" });
+		assert.equal(layer.canRetryHist(), true);
+
+		const states = [];
+		// A 3D resync reads the layer on every change; it must not fetch.
+		layer.on("histchange", () => states.push(layer.getHistState()));
+		layer.fire("histchange");
+		assert.equal(requests.length, 0);
+		layer._map = null;
+		layer.retryHist();
+		assert.equal(requests.length, 0, "a hidden layer does not retry");
+		layer._map = {};
+		layer.retryHist();
+		layer.retryHist();
+		assert.equal(requests.length, 1);
+		assert.equal(states.at(-1), "loading");
+		assert.equal(layer.canRetryHist(), true, "Retry stays in place while it runs");
+		requests.pop().onerror();
+		assert.equal(states.at(-1), "empty");
+		assert.equal(requests.length, 0, "a failed retry waits for the user");
+
+		layer.retryHist();
+		layer._map = null;
+		layer.fire("remove");
+		layer._map = {};
+		layer.fire("add");
+		assert.equal(requests.length, 1, "re-adding joins the retry already running");
+		requests.pop().onload({ status: 200, responseText:
+			'{"9":{"itemTitle":"World Imagery (Wayback 2024-01-01)"}}' });
+		assert.equal(layer.getHistState(), "ready");
+		assert.match(layer.url, /\/9\/\{z\}/);
+		assert.equal(layer.canRetryHist(), false);
+
+		const empty = new WaybackLayerProvider().create();
+		empty._map = {};
+		empty.fire("add");
+		requests.pop().onload({ status: 200, responseText: "{}" });
+		assert.equal(empty.getHistState(), "empty");
+		assert.equal(empty.canRetryHist(), false, "a real empty list has nothing to retry");
+	});
+});
+
 test("Wayback's late catalog and date changes reach the 3D base", async (t) => {
 	const requests = [];
 	class TileLayer {
