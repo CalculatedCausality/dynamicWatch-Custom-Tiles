@@ -91,6 +91,29 @@ test("one pass that strays outside the corridor stays one; separate lines don't 
 	assert.equal(lines.length, 2, "each unconnected line passes separately");
 });
 
+test("a single turn beside a POI is one pass, but coming back past it is two", () => {
+	const alongs = (path, x, y, radius = 100) =>
+		passesOf([path], radius, x, y).passes.map((p) => Math.round(p.along));
+	const corner = [[-1000, 0], [0, 0], [0, 1000]];
+	assert.deepEqual(alongs(corner, 20, -20), [1000], "outside a right-angle corner");
+	assert.deepEqual(alongs(corner, 0, 10), [1010], "just past a corner");
+	assert.deepEqual(alongs([[-1000, 0], [0, 0], [-500, 866]], 20, 0), [1000], "outside a sharp bend");
+	assert.deepEqual(alongs([[-1000, 0], [0, 0], [-1000, 0]], 20, 0), [1000], "turning around short of the POI");
+	assert.deepEqual(alongs([[-1000, 0], [0, 0], [-1000, 0]], -30, 20), [970, 1030], "turning around past the POI");
+	// Passing the POI, then swinging back towards it: the second corner is
+	// nearer than the road on either side of it, so it stays.
+	assert.deepEqual(alongs([[-300, 0], [100, 0], [150, 200], [160, 50], [100, 300]], 0, 0, 250), [300, 756],
+		"a corner that comes back towards the POI");
+	// Around a block whose nearest point is a corner: still one pass a lap.
+	const block = [[0, 0], [80, 0], [80, 80], [0, 80]];
+	const laps = [...Array(5).fill(block).flat(), block[0]];
+	for (const radius of [100, 250, 500]) {
+		const passes = passesOf([laps], radius, -20, -20).passes;
+		const atCorner = passes.filter((p) => p.offset < 30).map((p) => Math.round(p.along));
+		assert.deepEqual(atCorner, [0, 320, 640, 960, 1280, 1600], `radius ${radius}`);
+	}
+});
+
 test("corridor tiles include points a full radius from the route", () => {
 	const route = measureRoute(routeParts([[[153.0, -26.7], [153.03, -26.7]]]));
 	const tiles = routeTiles(route, 250, 14);
