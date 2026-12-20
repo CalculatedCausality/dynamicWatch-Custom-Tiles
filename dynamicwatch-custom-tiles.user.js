@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.8
+// @version      7.42.9
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -1354,7 +1354,6 @@
       ensureMapboxLoaded().then((mapboxgl) => {
         if (myGen !== this._gen) return;
         this._loading = false;
-        this._mapboxgl = mapboxgl;
         try {
           this._mount(map);
           this._initMbMap(map, mapboxgl);
@@ -1425,7 +1424,6 @@
       }
       this._popup = null;
       this._hover = null;
-      this._hoverBound = null;
       if (this._pendingRetry) {
         clearTimeout(this._pendingRetry);
         this._pendingRetry = null;
@@ -1608,7 +1606,6 @@
         this._wireRoutePathObserver(map, mbMap);
       });
       this._mbMap = mbMap;
-      this._wiredClick = /* @__PURE__ */ new Set();
       this._lastRouteSig = null;
       this._baseKey = base ? rasterKey({ url: base.tiles[0], maxzoom: base.maxzoom }) : "";
       this._overlayRasters = /* @__PURE__ */ new Map();
@@ -1959,23 +1956,6 @@
               "text-emissive-strength": 1
             }
           });
-          if (!this._wiredClick) this._wiredClick = /* @__PURE__ */ new Set();
-          if (!this._wiredClick.has(id)) {
-            this._wiredClick.add(id);
-            mbMap.on("click", id, (e) => {
-              const url = e.features?.[0]?.properties?.url;
-              if (url && /^https:\/\//i.test(url)) {
-                e.originalEvent?.stopPropagation();
-                window.open(url, "_blank", "noopener,noreferrer");
-              }
-            });
-            mbMap.on("mouseenter", id, () => {
-              mbMap.getCanvas().style.cursor = "pointer";
-            });
-            mbMap.on("mouseleave", id, () => {
-              mbMap.getCanvas().style.cursor = "";
-            });
-          }
         }
       }
       const keepLayers = new Set(layerIds);
@@ -1996,10 +1976,9 @@
         sources.delete(id);
       }
       this._shapeIds = layerIds;
-      if (this._mapboxgl) this._wireHoverPopups(this._mapboxgl, mbMap);
     }
     _clearHover(mbMap, layerId) {
-      if (this._hover?.layerId !== layerId) return;
+      if (!this._hover || this._hover.layerId !== layerId) return;
       this._hover = null;
       this._popup.remove();
       mbMap.getCanvas().style.cursor = "";
@@ -2022,39 +2001,19 @@
       }
       this._clearHover(mbMap, layerId);
     }
-    // Mapbox-side hover popups for the feature layers we render —
-    // INTVL territories (vector fill), geocaches / flights /
-    // vessels (point circles). Wires `mousemove`/`mouseleave` per
-    // layer ID; each layer's formatter pulls the right fields out
-    // of the feature properties. Idempotent — if popups are
-    // already set up, just rebinds the formatters.
+    // A separate listener per layer would open every overlapping listing
+    // and show whichever tooltip happened to be registered last.
     _wireHoverPopups(mapboxgl, mbMap) {
-      if (!this._popup) {
-        this._popup = new mapboxgl.Popup({
-          closeButton: false,
-          closeOnClick: false,
-          className: "dw-mb-popup",
-          offset: 12
-        });
-      }
-      const popup = this._popup;
-      const bind = (layerId, fmt) => {
-        if (!mbMap.getLayer(layerId)) return;
-        if (!this._hoverBound) this._hoverBound = /* @__PURE__ */ new Set();
-        if (this._hoverBound.has(layerId)) return;
-        this._hoverBound.add(layerId);
-        mbMap.on("mousemove", layerId, (e) => {
-          if (!e.features?.length) return;
-          const html = fmt(e.features[0]);
-          if (!html) return;
-          this._hover = { layerId, id: e.features[0].id, point: e.point, fmt };
-          popup.setLngLat(e.lngLat).setHTML(html).addTo(mbMap);
-          mbMap.getCanvas().style.cursor = "pointer";
-        });
-        mbMap.on("mouseleave", layerId, () => this._clearHover(mbMap, layerId));
-      };
-      bind("dw-cust-0-fill", (f) => intvlTooltipHtml(f.properties));
-      bind("dw-shapes-point-dwGeocachingPane", (f) => {
+      if (this._popup) return;
+      const popup = this._popup = new mapboxgl.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        className: "dw-mb-popup",
+        offset: 12
+      });
+      const formats = /* @__PURE__ */ new Map();
+      formats.set("dw-cust-0-fill", (f) => intvlTooltipHtml(f.properties));
+      formats.set("dw-shapes-point-dwGeocachingPane", (f) => {
         const p = f.properties || {};
         if (!p.name && !p.code) return "";
         const lines = [`<b>${_escHtml(p.name || p.code)}</b>` + (p.found ? " ✓" : p.dnf ? " ✗" : "")];
@@ -2071,22 +2030,53 @@
         );
         return lines.join("<br>");
       });
-      bind("dw-shapes-point-dwFlightsPane", (f) => {
+      formats.set("dw-shapes-point-dwFlightsPane", (f) => {
         const p = f.properties || {};
         return _escHtml(p.label || p.name || "Aircraft");
       });
-      bind("dw-shapes-point-dwMarinePane", (f) => {
+      formats.set("dw-shapes-point-dwMarinePane", (f) => {
         const p = f.properties || {};
         return _escHtml(p.label || p.name || "Vessel");
       });
-      bind("dw-shapes-point-dwAbwPane", (f) => {
+      formats.set("dw-shapes-point-dwAbwPane", (f) => {
         const p = f.properties || {};
         return _escHtml(p.name || "Walk");
       });
-      bind("dw-shapes-point-dwToiletPane", (f) => _escHtml(f.properties?.name || "Public toilet"));
-      bind("dw-shapes-point-dwWazePane", (f) => {
+      formats.set("dw-shapes-point-dwToiletPane", (f) => _escHtml(f.properties?.name || "Public toilet"));
+      formats.set("dw-shapes-point-dwWazePane", (f) => {
         const p = f.properties || {};
         return _escHtml(p.name || p.label || "Waze report");
+      });
+      const ids = [...formats.keys()];
+      const hit = (point) => {
+        const layers = ids.filter((id) => mbMap.getLayer(id));
+        return layers.length ? mbMap.queryRenderedFeatures(point, { layers })[0] : null;
+      };
+      const leave = () => this._clearHover(mbMap, this._hover?.layerId);
+      const show = (feature, point, lngLat) => {
+        const layerId = feature?.layer.id, fmt = formats.get(layerId);
+        const html = fmt?.(feature);
+        if (!html) return leave();
+        this._hover = { layerId, id: feature.id, point, fmt };
+        popup.setLngLat(lngLat).setHTML(html).addTo(mbMap);
+        mbMap.getCanvas().style.cursor = "pointer";
+      };
+      mbMap.on("mouseout", leave);
+      mbMap.on("mousemove", (e) => show(hit(e.point), e.point, e.lngLat));
+      mbMap.on("idle", () => {
+        const hover = this._hover;
+        if (!hover) return;
+        const feature = hit(hover.point);
+        if (feature?.layer.id === hover.layerId && feature.id === hover.id) return;
+        show(feature, hover.point, mbMap.unproject(hover.point));
+      });
+      mbMap.on("click", (e) => {
+        const feature = hit(e.point);
+        if (!feature?.layer.id.startsWith("dw-shapes-point-")) return;
+        const url = feature.properties?.url;
+        if (!url || !/^https:\/\//i.test(url)) return;
+        e.originalEvent?.stopPropagation();
+        window.open(url, "_blank", "noopener,noreferrer");
       });
     }
     _renderRoute(map, mbMap) {
@@ -2513,7 +2503,6 @@
       this._overlayCustoms = customs;
       this._overlayIds = [...rasterIds2, ...customs.flatMap((c) => c.layerIds)];
       this._orderLayers(mbMap);
-      if (this._mapboxgl) this._wireHoverPopups(this._mapboxgl, mbMap);
       if (!this._hadPendingGetter) {
         this._pendingRetryCount = 0;
       } else if (!this._pendingRetry) {

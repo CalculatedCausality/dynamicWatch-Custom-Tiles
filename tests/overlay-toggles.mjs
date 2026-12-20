@@ -360,20 +360,85 @@ test("INTVL 3D uses the saved pin and changes the fill without replacing the vec
 	map.remove(layer);
 });
 
+test("overlapping 3D markers show details for the top dot, regardless of listener order", async (t) => {
+	const { Mode3DController } = await import("../src/runtime/mode-3d.js");
+	const ctrl = new Mode3DController({});
+	const dot = (pane, name) => ({
+		layer: { id: "dw-shapes-point-" + pane }, properties: { name, url: `https://example.org/${name}` },
+	});
+	const walk = dot("dwAbwPane", "Walk"), wc = dot("dwToiletPane", "WC");
+	let hits = [walk, walk, wc], html;
+	const calls = [], listeners = [], canvas = { style: {} };
+	window.open = url => calls.push(url);
+	t.after(() => { delete window.open; });
+	const mb = {
+		getLayer: id => hits.some(f => f.layer.id === id), getCanvas: () => canvas,
+		unproject: () => ({ lng: 153, lat: -27 }),
+		queryRenderedFeatures: (_, { layers }) => hits.filter(f => layers.includes(f.layer.id)),
+		on(type, fn) { listeners.push({ type, fn }); },
+	};
+	const emit = type => {
+		for (const listener of listeners) if (listener.type === type) listener.fn({ point: { x: 10, y: 20 } });
+	};
+	const gl = { Popup: class {
+		setLngLat() { return this; }
+		setHTML(text) { html = text; return this; }
+		addTo() {}
+		remove() { html = null; }
+	} };
+	ctrl._wireHoverPopups(gl, mb);
+	ctrl._wireHoverPopups(gl, mb);
+	for (const order of [[walk, walk, wc], [wc, walk], [walk, wc]]) {
+		hits = order;
+		emit("mousemove");
+		assert.equal(html, hits[0].properties.name);
+		emit("click");
+		assert.deepEqual(calls.splice(0), [hits[0].properties.url]);
+	}
+	hits = [wc, walk];
+	emit("idle");
+	assert.equal(html, "WC", "a newly drawn pin covers the previous one under a still pointer");
+	hits = [dot("dwFlightsPane", "Flight"), wc];
+	delete hits[0].properties.url;
+	emit("mousemove");
+	assert.equal(html, "Flight");
+	emit("click");
+	assert.deepEqual(calls, [], "do not open the listing underneath a flight");
+	hits = [walk];
+	emit("click");
+	assert.deepEqual(calls.splice(0), [walk.properties.url], "a tap needs no preceding mouse move");
+	walk.properties.url = "http://example.org/Walk";
+	emit("click");
+	assert.deepEqual(calls, [], "only HTTPS listings can be opened");
+	emit("mouseout");
+	assert.equal(html, null);
+	emit("mousemove");
+	assert.equal(html, "Walk");
+	hits = [];
+	emit("mousemove");
+	assert.equal(html, null);
+	assert.equal(canvas.style.cursor, "");
+});
+
 test("INTVL 3D hover checks an activity ID against the capture day", async () => {
 	const { Mode3DController } = await import("../src/runtime/mode-3d.js");
 	const { CFG } = await import("../src/config.js");
 	const ctrl = new Mode3DController({});
 	let hover, html;
-	ctrl._popup = { setLngLat() { return this; }, setHTML(s) { html = s; return this; }, addTo() {} };
-	ctrl._wireHoverPopups({}, {
+	const gl = { Popup: class {
+		setLngLat() { return this; }
+		setHTML(s) { html = s; return this; }
+		addTo() {}
+	} };
+	ctrl._wireHoverPopups(gl, {
 		getLayer: id => id === "dw-cust-0-fill", getCanvas: () => ({ style: {} }),
-		on(type, id, fn) { if (type === "mousemove") hover = fn; },
+		queryRenderedFeatures: () => [{ layer: { id: "dw-cust-0-fill" }, properties }],
+		on(type, fn) { if (type === "mousemove") hover = fn; },
 	});
 	const properties = { activityId: "c" + Date.UTC(2023, 1, 1).toString(36),
 		startTime: Date.UTC(2025, 3, 20) / 864e5 - CFG.INTVL_START_TIME_EPOCH_OFFSET_DAYS,
 		currentArea: 20, username: "a & b" };
-	hover({ features: [{ properties }] });
+	hover({ point: { x: 5, y: 10 } });
 	assert.match(html, /Captured .*2025/);
 	assert.match(html, /a &amp; b/);
 });

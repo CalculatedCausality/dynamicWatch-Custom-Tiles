@@ -77,7 +77,8 @@ pure code paths the script relies on every frame:
 
 `polling-data-layer.mjs` tests mocked live-data responses across panning,
 zooming, slow polls, failed vessel updates and layer removal. `overlay-toggles.mjs`
-checks Old Railways, Geocaching and INTVL during quick view changes. `viewport-layers.mjs` checks ArcGIS retries,
+checks Old Railways, Geocaching and INTVL during quick view changes, plus hover and click order
+for overlapping 3D pins. `viewport-layers.mjs` checks ArcGIS retries,
 Public Toilets pagination and cancellation, and vector-tile caps. `vexcel-capture.mjs`, `vexcel-control.mjs`, `vexcel-tile-batch.mjs`,
 `vexcel-http.mjs`, `vexcel-protocol-report.mjs`, `vexcel-cache.mjs` and
 `vexcel-csv.mjs` cover Vexcel capture, tile batching, HTTP handling, pruning,

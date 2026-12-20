@@ -160,7 +160,6 @@ export class Mode3DController {
 		ensureMapboxLoaded().then((mapboxgl) => {
 			if (myGen !== this._gen) return;  // superseded
 			this._loading = false;
-			this._mapboxgl = mapboxgl;
 			try {
 				this._mount(map);
 				this._initMbMap(map, mapboxgl);
@@ -239,11 +238,9 @@ export class Mode3DController {
 			} catch (_) {}
 			try { mb.remove(); } catch (_) {}
 		}
-		// `_popup` + `_hoverBound` reference the destroyed mbMap;
-		// drop them so the next enable() creates fresh ones.
+		// The next Mapbox instance needs its own popup and event handlers.
 		this._popup = null;
 		this._hover = null;
-		this._hoverBound = null;
 		// Cancel any pending getter-retry timer that was scheduled
 		// while 3D was active (would otherwise fire after we've
 		// already torn the controller down and call into a null
@@ -524,7 +521,6 @@ export class Mode3DController {
 		// Reset per-session caches: a fresh Mapbox instance has
 		// no layers yet, so any "skip if signature matches" path
 		// MUST run on its first call.
-		this._wiredClick   = new Set();
 		this._lastRouteSig = null;
 		this._baseKey        = base ? rasterKey({ url: base.tiles[0], maxzoom: base.maxzoom }) : "";
 		this._overlayRasters = new Map();
@@ -907,32 +903,6 @@ export class Mode3DController {
 						"text-emissive-strength": 1,
 					},
 				});
-				// One click handler per circle layer that opens
-				// whatever URL the source feature carries. Wired once
-				// per layer id; Mapbox keeps it across re-adds.
-				if (!this._wiredClick) this._wiredClick = new Set();
-				if (!this._wiredClick.has(id)) {
-					this._wiredClick.add(id);
-					mbMap.on("click", id, (e) => {
-						const url = e.features?.[0]?.properties?.url;
-						// Only open https — the url comes from serialised
-						// feature properties (external _dwData); a
-						// non-https scheme (javascript:/data:) must never
-						// reach window.open.
-						if (url && /^https:\/\//i.test(url)) {
-							// The Mapbox canvas sits inside Leaflet. A listing click
-							// must not also reach the planner and add a route point.
-							e.originalEvent?.stopPropagation();
-							window.open(url, "_blank", "noopener,noreferrer");
-						}
-					});
-					mbMap.on("mouseenter", id, () => {
-						mbMap.getCanvas().style.cursor = "pointer";
-					});
-					mbMap.on("mouseleave", id, () => {
-						mbMap.getCanvas().style.cursor = "";
-					});
-				}
 			}
 		}
 		// Drop what's gone: layers first, then the sources they used.
@@ -948,13 +918,10 @@ export class Mode3DController {
 			sources.delete(id);
 		}
 		this._shapeIds = layerIds;
-		// Layers that first appear after 3D was switched on still need
-		// their hover pop-ups.
-		if (this._mapboxgl) this._wireHoverPopups(this._mapboxgl, mbMap);
 	}
 
 	_clearHover(mbMap, layerId) {
-		if (this._hover?.layerId !== layerId) return;
+		if (!this._hover || this._hover.layerId !== layerId) return;
 		this._hover = null;
 		this._popup.remove();
 		mbMap.getCanvas().style.cursor = "";
@@ -976,42 +943,21 @@ export class Mode3DController {
 		this._clearHover(mbMap, layerId);
 	}
 
-	// Mapbox-side hover popups for the feature layers we render —
-	// INTVL territories (vector fill), geocaches / flights /
-	// vessels (point circles). Wires `mousemove`/`mouseleave` per
-	// layer ID; each layer's formatter pulls the right fields out
-	// of the feature properties. Idempotent — if popups are
-	// already set up, just rebinds the formatters.
+	// A separate listener per layer would open every overlapping listing
+	// and show whichever tooltip happened to be registered last.
 	_wireHoverPopups(mapboxgl, mbMap) {
-		if (!this._popup) {
-			this._popup = new mapboxgl.Popup({
-				closeButton:  false,
-				closeOnClick: false,
-				className:    "dw-mb-popup",
-				offset:       12,
-			});
-		}
-		const popup = this._popup;
-		const bind = (layerId, fmt) => {
-			if (!mbMap.getLayer(layerId)) return;
-			if (!this._hoverBound) this._hoverBound = new Set();
-			if (this._hoverBound.has(layerId)) return;
-			this._hoverBound.add(layerId);
-			mbMap.on("mousemove", layerId, (e) => {
-				if (!e.features?.length) return;
-				const html = fmt(e.features[0]);
-				if (!html) return;
-				this._hover = { layerId, id: e.features[0].id, point: e.point, fmt };
-				popup.setLngLat(e.lngLat).setHTML(html).addTo(mbMap);
-				mbMap.getCanvas().style.cursor = "pointer";
-			});
-			mbMap.on("mouseleave", layerId, () => this._clearHover(mbMap, layerId));
-		};
-
-		bind("dw-cust-0-fill", f => intvlTooltipHtml(f.properties));
+		if (this._popup) return;
+		const popup = this._popup = new mapboxgl.Popup({
+			closeButton:  false,
+			closeOnClick: false,
+			className:    "dw-mb-popup",
+			offset:       12,
+		});
+		const formats = new Map();
+		formats.set("dw-cust-0-fill", f => intvlTooltipHtml(f.properties));
 
 		// Geocaches — name, code, D/T, size, favs, owner.
-		bind("dw-shapes-point-dwGeocachingPane", (f) => {
+		formats.set("dw-shapes-point-dwGeocachingPane", (f) => {
 			const p = f.properties || {};
 			if (!p.name && !p.code) return "";
 			const lines = [`<b>${_escHtml(p.name || p.code)}</b>` +
@@ -1029,30 +975,67 @@ export class Mode3DController {
 		});
 
 		// The callsign and last successful refresh belong in the popup.
-		bind("dw-shapes-point-dwFlightsPane", (f) => {
+		formats.set("dw-shapes-point-dwFlightsPane", (f) => {
 			const p = f.properties || {};
 			return _escHtml(p.label || p.name || "Aircraft");
 		});
 
 		// Marine vessel or cluster.
-		bind("dw-shapes-point-dwMarinePane", (f) => {
+		formats.set("dw-shapes-point-dwMarinePane", (f) => {
 			const p = f.properties || {};
 			return _escHtml(p.label || p.name || "Vessel");
 		});
 
 		// Aussie Bushwalking walks — the click opens the walk's page.
-		bind("dw-shapes-point-dwAbwPane", (f) => {
+		formats.set("dw-shapes-point-dwAbwPane", (f) => {
 			const p = f.properties || {};
 			return _escHtml(p.name || "Walk");
 		});
 
 		// Public Toilets — hours and facilities on hover, national listing on click.
-		bind("dw-shapes-point-dwToiletPane", f => _escHtml(f.properties?.name || "Public toilet"));
+		formats.set("dw-shapes-point-dwToiletPane", f => _escHtml(f.properties?.name || "Public toilet"));
 
 		// Waze alerts — provider attaches _dwData.name (type + street).
-		bind("dw-shapes-point-dwWazePane", (f) => {
+		formats.set("dw-shapes-point-dwWazePane", (f) => {
 			const p = f.properties || {};
 			return _escHtml(p.name || p.label || "Waze report");
+		});
+
+		// Mapbox returns the topmost hit first, even when a tile boundary
+		// produces multiple hits for the same dot. Layers can change at any
+		// time; a tap also needs a fresh hit test without a previous hover.
+		const ids = [...formats.keys()];
+		const hit = point => {
+			const layers = ids.filter(id => mbMap.getLayer(id));
+			return layers.length ? mbMap.queryRenderedFeatures(point, { layers })[0] : null;
+		};
+		const leave = () => this._clearHover(mbMap, this._hover?.layerId);
+		const show = (feature, point, lngLat) => {
+			const layerId = feature?.layer.id, fmt = formats.get(layerId);
+			const html = fmt?.(feature);
+			if (!html) return leave();
+			this._hover = { layerId, id: feature.id, point, fmt };
+			popup.setLngLat(lngLat).setHTML(html).addTo(mbMap);
+			mbMap.getCanvas().style.cursor = "pointer";
+		};
+		mbMap.on("mouseout", leave);
+		mbMap.on("mousemove", e => show(hit(e.point), e.point, e.lngLat));
+		// A layer can finish loading over a pin without another mousemove.
+		mbMap.on("idle", () => {
+			const hover = this._hover;
+			if (!hover) return;
+			const feature = hit(hover.point);
+			if (feature?.layer.id === hover.layerId && feature.id === hover.id) return;
+			show(feature, hover.point, mbMap.unproject(hover.point));
+		});
+		mbMap.on("click", e => {
+			const feature = hit(e.point);
+			if (!feature?.layer.id.startsWith("dw-shapes-point-")) return;
+			const url = feature.properties?.url;
+			if (!url || !/^https:\/\//i.test(url)) return;
+			// Don't let a listing click add a route point in Leaflet.
+			e.originalEvent?.stopPropagation();
+			window.open(url, "_blank", "noopener,noreferrer");
 		});
 	}
 
@@ -1545,7 +1528,6 @@ export class Mode3DController {
 		// Bottom-up layer ids, for the stacking pass.
 		this._overlayIds = [...rasterIds, ...customs.flatMap((c) => c.layerIds)];
 		this._orderLayers(mbMap);
-		if (this._mapboxgl) this._wireHoverPopups(this._mapboxgl, mbMap);
 		// One-shot retry if any token-aware getter returned null
 		// — gives the QLD CSRF/token bootstrap time to complete on
 		// its async path. Must be a FULL resync, not _syncOverlays:

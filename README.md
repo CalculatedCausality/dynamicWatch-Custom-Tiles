@@ -387,6 +387,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.9
+
+- **3D Mode** now shows details for the top pin when markers overlap. Clicking it opens just its listing, even after you switch a layer off and back on.
+
 ### Release notes — 7.42.8
 
 - **Public Toilets** loads the rest of the pins when a busy view has more than 2,000 results. Zooming out below level 11 clears the pins.

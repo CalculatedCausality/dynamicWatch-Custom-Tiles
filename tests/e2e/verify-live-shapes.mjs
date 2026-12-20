@@ -43,7 +43,7 @@ try {
 		window.showFlat = () => ctrl._unmount(map);
 		const handlers = new Map(), canvas = { style: {} };
 		window.tip = null;
-		ctrl._mapboxgl = { Popup: class {
+		const gl = { Popup: class {
 			setLngLat() { return this; }
 			setHTML(html) { window.tip = html; return this; }
 			addTo() {}
@@ -52,7 +52,9 @@ try {
 		ctrl._active = true;
 		ctrl._mbMap = {
 			getStyle: () => ({}), isStyleLoaded: () => true,
-			on(type, id, fn) { handlers.set(`${type}:${id}`, fn); },
+			on(type, fn) { handlers.set(type, fn); },
+			queryRenderedFeatures: (_, { layers }) => layers.flatMap(id =>
+				(sources.get(id)?.data.features || []).map(f => ({ ...f, layer: { id } }))),
 			getCanvas: () => canvas,
 			project: ([lng, lat]) => map.latLngToContainerPoint([lat, lng]),
 			getLayer: id => layers.has(id), addLayer: layer => layers.add(layer.id),
@@ -60,6 +62,7 @@ try {
 			getSource: id => sources.get(id), removeSource: id => sources.delete(id),
 			addSource: (id, { data }) => sources.set(id, { data, setData(d) { this.data = d; } }),
 		};
+		ctrl._wireHoverPopups(gl, ctrl._mbMap);
 		ctrl._renderRoute = () => {};
 		ctrl._fullResync = () => { throw new Error("live changes reloaded the basemap"); };
 		ctrl._wireBasemapTracker(map);
@@ -73,7 +76,7 @@ try {
 		window.hoverAircraft = () => {
 			const features = shapes("point-dwFlightsPane");
 			const point = ctrl._mbMap.project(features[0].geometry.coordinates);
-			handlers.get("mousemove:dw-shapes-point-dwFlightsPane")({ features, point });
+			handlers.get("mousemove")({ point });
 		};
 		window.stopOverlays = () => { flights.remove(); group.remove(); };
 		window.addToilets = () => {
@@ -92,10 +95,10 @@ try {
 			const target = document.createElement("div");
 			map.getContainer().appendChild(target);
 			map.on("click", () => routeClicks++);
-			target.addEventListener("click", originalEvent =>
-				handlers.get("click:dw-shapes-point-dwToiletPane")({ features, originalEvent }));
+			const point = ctrl._mbMap.project(features[0].geometry.coordinates);
+			target.addEventListener("click", originalEvent => handlers.get("click")({ point, originalEvent }));
 			target.click();
-			handlers.get("mousemove:dw-shapes-point-dwToiletPane")?.({ features });
+			handlers.get("mousemove")({ point });
 			const listingClicks = routeClicks;
 			map.getContainer().click();
 			target.remove();
