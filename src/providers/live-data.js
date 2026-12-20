@@ -4,9 +4,26 @@ import { gmJsonGet } from "../utils/http.js";
 import { _escHtml, esc } from "../utils/html.js";
 import { getWazeToken } from "./waze-token.js";
 
+const validPosition = (x, y) => Number.isFinite(x) && Math.abs(x) <= 180 &&
+	Number.isFinite(y) && Math.abs(y) <= 90;
+const STALE_COLOR_3D = "#9E9E9E"; // 3D dots ignore marker opacity
+const STALE_OPACITY = 0.5;
+
 export class FlightsLayerProvider extends LayerProvider {
 	create() {
 		const OPENSKY = "https://opensky-network.org/api/states/all";
+		const markStale = group => {
+			if (!group._dwFlights?.size || group._dwStale) return;
+			group._dwStale = true;
+			const note = "Not updated since " + new Date(group._dwReceived).toLocaleTimeString();
+			for (const m of group._dwFlights.values()) {
+				if (!group.hasLayer(m)) continue;
+				m.setOpacity(STALE_OPACITY);
+				m.setTooltipContent(m._dwTip + esc`<br><i>${note}</i>`);
+				m._dwData = { name: `${m._dwData.name}: ${note}`, color: STALE_COLOR_3D };
+			}
+			group._map.fire("dw:shapeschange");
+		};
 		const renderStates = (group, states) => {
 			// Delta update keyed by ICAO24 (s[0], stable per aircraft):
 			// reuse existing markers so minor 10s poll moves don't rebuild DOM.
@@ -16,11 +33,10 @@ export class FlightsLayerProvider extends LayerProvider {
 			for (const s of states) {
 				const lon = s[5],
 					lat = s[6];
-				if (lon == null || lat == null) continue;
 				const id = s[0];
-				if (!id || next.has(id)) continue;
-				const callsign = (s[1] || "").trim() || s[0];
-				const track = s[10] || 0;
+				if (next.has(id)) continue;
+				const callsign = String(s[1] || "").trim() || id;
+				const track = Number.isFinite(s[10]) ? s[10] : 0;
 				const onGround = s[8];
 				const altM = s[7];
 				const speedMs = s[9];
@@ -50,6 +66,7 @@ export class FlightsLayerProvider extends LayerProvider {
 				let m = prev.get(id);
 				if (m && group.hasLayer(m)) {
 					m.setLatLng([lat, lon]);
+					if (group._dwStale) m.setOpacity(1);
 					if (m._dwIconKey !== plane) { m.setIcon(icon); m._dwIconKey = plane; }
 					m.setTooltipContent(tip);
 					prev.delete(id);
@@ -62,12 +79,25 @@ export class FlightsLayerProvider extends LayerProvider {
 						.addTo(group);
 					m._dwIconKey = plane;
 				}
+				m._dwTip = tip;
+				m._dwData = { name: callsign };
 				next.set(id, m);
 			}
 			for (const m of prev.values()) {
 				if (group.hasLayer(m)) group.removeLayer(m);
 			}
+			if (!group._dwFlights) group.once("remove", () => clearTimeout(group._dwExpiry));
 			group._dwFlights = next;
+			group._dwStale = false;
+			group._dwReceived = Date.now();
+			// Bound the lifetime even if the next poll hangs or the tab is hidden.
+			clearTimeout(group._dwExpiry);
+			if (next.size) group._dwExpiry = setTimeout(() => {
+				group.clearLayers();
+				next.clear();
+			}, 60000);
+			// Moving existing markers doesn't generate layeradd/layerremove.
+			group._map.fire("dw:shapeschange");
 		};
 
 		const FlightsLayer = pollingDataLayer({
@@ -83,8 +113,15 @@ export class FlightsLayerProvider extends LayerProvider {
 					"&lomax=" + b.getEast().toFixed(3);
 				gmJsonGet(url, (err, data) => {
 					done();
-					if (err || !data || !isCurrent()) return;
-					renderStates(group, data.states || []);
+					if (!isCurrent()) return;
+					// OpenSky uses null for no aircraft. An error body or unreadable
+					// list is not evidence that every aircraft has left.
+					if (err || !(data?.states === null || Array.isArray(data?.states))) return markStale(group);
+					const states = data.states || [];
+					const valid = states.filter(s => Array.isArray(s) && typeof s[0] === "string" &&
+						s[0] && validPosition(s[5], s[6]));
+					if (states.length && !valid.length) return markStale(group);
+					renderStates(group, valid);
 				});
 			},
 		});
@@ -212,8 +249,8 @@ export class WazeLayerProvider extends LayerProvider {
 			};
 
 			for (const a of data.alerts || []) {
-				const loc = a.location;
-				if (!a.id || !loc || loc.x == null || loc.y == null) continue;
+				const loc = a?.location;
+				if (!a?.id || !loc || !validPosition(loc.x, loc.y)) continue;
 				const style = ALERT_STYLE[a.type] || DEFAULT_STYLE;
 				const title = alertTitle(a);
 				const meta = [placeStr(a), agoStr(a.pubMillis)]
@@ -232,28 +269,31 @@ export class WazeLayerProvider extends LayerProvider {
 					? esc`<br><span class="dw-cad-sub">${meta}${thumbStr}</span>` : "";
 				const tip = esc`<b>${style.glyph} ${title}</b>` +
 					descStr + metaStr + byStr;
+				const details = { color: style.color, name: title + (a.street ? " — " + a.street : "") };
+				const alertIcon = () => L.divIcon({
+					className: "dw-waze-icon",
+					html: `<div style="background:${style.color};width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,.6);">${style.glyph}</div>`,
+					iconSize: [22, 22], iconAnchor: [11, 11],
+				});
 				keep("a:" + a.id, () => {
-					const icon = L.divIcon({
-						className: "dw-waze-icon",
-						html: `<div style="background:${style.color};width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,.6);">${style.glyph}</div>`,
-						iconSize: [22, 22], iconAnchor: [11, 11],
-					});
 					const m = L.marker([loc.y, loc.x], {
-						icon, pane: "dwWazePane", interactive: true,
+						icon: alertIcon(), pane: "dwWazePane", interactive: true,
 					}).bindTooltip(tip, { className: "dw-waze-tip", sticky: true });
-					m._dwData = {
-						color: style.color,
-						name: title + (a.street ? " — " + a.street : ""),
-					};
+					m._dwData = details;
 					return m;
-				}, (m) => m.setTooltipContent(tip));
+				}, m => {
+					m.setLatLng([loc.y, loc.x]);
+					if (m._dwData.color !== details.color) m.setIcon(alertIcon());
+					m._dwData = details;
+					m.setTooltipContent(tip);
+				});
 			}
 
 			for (const j of data.jams || []) {
-				if (j.id == null || !Array.isArray(j.line) || j.line.length < 2)
+				if (j?.id == null || !Array.isArray(j.line) || j.line.length < 2)
 					continue;
 				const pts = j.line
-					.filter((p) => p && p.x != null && p.y != null)
+					.filter((p) => p && validPosition(p.x, p.y))
 					.map((p) => [p.y, p.x]);
 				if (pts.length < 2) continue;
 				const level = Math.max(0, Math.min(5, j.level || 0));
@@ -298,8 +338,8 @@ export class WazeLayerProvider extends LayerProvider {
 			}
 
 			for (const u of data.users || []) {
-				const loc = u.location;
-				if (u.id == null || loc == null || loc.x == null || loc.y == null)
+				const loc = u?.location;
+				if (u?.id == null || !loc || !validPosition(loc.x, loc.y))
 					continue;
 				// The public georss anonymises wazers: userName is "guest"
 				// for everyone but you/your friends, and there's no heading
@@ -325,6 +365,7 @@ export class WazeLayerProvider extends LayerProvider {
 					return m;
 				}, (m) => {
 					m.setLatLng([loc.y, loc.x]);
+					m._dwData.name = title;
 					if (m._dwEmoji !== emoji) { m.setIcon(wazerIcon(emoji)); m._dwEmoji = emoji; }
 					m.setTooltipContent(tip);
 				});
@@ -334,6 +375,7 @@ export class WazeLayerProvider extends LayerProvider {
 				if (group.hasLayer(lyr)) group.removeLayer(lyr);
 			}
 			group._dwWaze = next;
+			group._map.fire("dw:shapeschange");
 		};
 
 		const WazeLayer = pollingDataLayer({
@@ -376,8 +418,6 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 		const MAX_TILES = 25;
 		// How long a ship may stay on the map while its tile keeps failing.
 		const MAX_STALE_MS = 10 * 60 * 1000;
-		const STALE_OPACITY = 0.5;
-		const STALE_COLOR_3D = "#9E9E9E"; // 3D dots ignore marker opacity
 		const MT_BASE = "https://www.marinetraffic.com/getData/get_data_json_4";
 
 		function latLonToTile(lat, lon, z) {

@@ -19,7 +19,8 @@ class TestGroup {
 	removeLayer(layer) { this.layers.delete(layer); return this; }
 	hasLayer(layer) { return this.layers.has(layer); }
 	clearLayers() { this.layers.clear(); return this; }
-	remove() { this._map = null; this.clearLayers(); }
+	once(type, handler) { if (type === "remove") this.cleanup = handler; }
+	remove() { this._map = null; this.clearLayers(); this.cleanup?.(); }
 }
 
 class TestMarker {
@@ -28,6 +29,7 @@ class TestMarker {
 	setTooltipContent(tip) { this.tip = tip; return this; }
 	setLatLng(latlng) { this.latlng = latlng; return this; }
 	setIcon(icon) { this.icon = icon; return this; }
+	setOpacity(opacity) { this.options.opacity = opacity; return this; }
 	addTo(group) { group.addLayer(this); return this; }
 	on() { return this; }
 }
@@ -66,7 +68,7 @@ function mapAt(zoom = 10) {
 		},
 		getCenter() { return { lat: 0.15, lng: 0.15 }; },
 		project([lat, lon]) { return { x: lon * 1000, y: lat * 1000 }; },
-		on() {}, off() {},
+		on() {}, off() {}, fire() {},
 	};
 }
 
@@ -300,6 +302,83 @@ test("interval polls let a slow Flights request finish, then resume", (t) => {
 	} finally {
 		remove(layer, map);
 	}
+});
+
+test("Flights marks failed refreshes, recovers on the same marker and expires without another reply", t => {
+	const timers = useTimers(t);
+	requests.length = 0;
+	const layer = new FlightsLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		const state = flight("ABC");
+		reply(requests.shift(), { states: [state] });
+		const [marker] = group.layers;
+		timers.tick(10000);
+		fail(requests.shift());
+		assert.match(marker.tip, /Not updated since/);
+		assert.match(marker._dwData.name, /ABC: Not updated since/);
+		assert.equal(marker._dwData.label, undefined);
+		assert.ok(marker.options.opacity < 1);
+		const note = marker.tip;
+		timers.tick(10000);
+		reply(requests.shift(), { error: "rate limited" });
+		assert.equal(marker.tip, note);
+		state[5] = 0;
+		timers.tick(10000);
+		reply(requests.shift(), { states: [state] });
+		assert.equal([...group.layers][0], marker);
+		assert.deepEqual(marker.latlng, [2, 0]);
+		assert.equal(marker.options.opacity, 1);
+		assert.equal(marker._dwData.name, "ABC");
+		assert.doesNotMatch(marker.tip, /Not updated/);
+		timers.tick(59999);
+		assert.equal(group.layers.size, 1, "old expiry was cancelled");
+		timers.tick(1);
+		assert.equal(group.layers.size, 0, "even a hung poll cannot keep a minute-old position");
+	} finally { remove(layer, map); }
+});
+
+test("Flights skips malformed rows, keeps valid zero coordinates and honours an empty sky", () => {
+	requests.length = 0;
+	const layer = new FlightsLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	try {
+		const invalid = flight("bad"), valid = flight("valid");
+		invalid[6] = 91;
+		valid[6] = 0;
+		reply(requests.shift(), { states: [invalid, null, valid] });
+		assert.equal(group.layers.size, 1);
+		assert.match(names(group)[0], /valid/);
+		layer._fetchGuarded();
+		reply(requests.shift(), { states: [null, invalid] });
+		assert.match(names(group)[0], /valid.*Not updated/);
+		layer._fetchGuarded();
+		reply(requests.shift(), { states: null });
+		assert.equal(group.layers.size, 0);
+	} finally { remove(layer, map); }
+});
+
+test("Waze refreshes a changed alert and driver, including their 3D details", async () => {
+	requests.length = 0;
+	const layer = new WazeLayerProvider().create(), map = mapAt();
+	const group = add(layer, map);
+	const send = async (x, type, street, userName) => {
+		await Promise.resolve();
+		const location = { x, y: 1 };
+		reply(requests.shift(), { alerts: [{ id: 1, type, street, location }],
+			users: [{ id: 2, userName, location }] });
+	};
+	try {
+		await send(2, "HAZARD", "A", "driver");
+		layer._fetchGuarded();
+		await send(0, "ROAD_CLOSED", "B", "guest");
+		const [alert, driver] = group.layers;
+		assert.deepEqual(alert.latlng, [1, 0]);
+		assert.match(alert.tip, /Road Closed/);
+		assert.match((alert.icon || alert.options.icon).html, /⛔/);
+		assert.equal(alert._dwData.name, "Road Closed — B");
+		assert.equal(driver._dwData.name, "Active Waze driver");
+	} finally { remove(layer, map); }
 });
 
 test("a view change or tab return refreshes at once despite a pending request", (t) => {

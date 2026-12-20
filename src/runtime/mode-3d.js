@@ -641,10 +641,8 @@ export class Mode3DController {
 	// render each group as one or more Mapbox GeoJSON layers. This
 	// is how Geocaches, Live Flights, Marine Vessels, National
 	// Parks, OIM Power / Telecoms / Water all get into 3D —
-	// they're all Leaflet shapes underneath. Live-data panes
-	// (Flights/Vessels) refresh by replacing their child layers,
-	// which fires layeradd/layerremove → our debounced _fullResync
-	// picks it up within 40 ms.
+	// they're all Leaflet shapes underneath. Providers that move existing
+	// markers without adding/removing layers also fire dw:shapeschange.
 	_renderLeafletShapes(map, mbMap) {
 		if (!mbMap.isStyleLoaded || !mbMap.isStyleLoaded()) {
 			// Style isn't ready (e.g. _syncOverlays just added raster
@@ -666,14 +664,12 @@ export class Mode3DController {
 			if (!b) { b = { lines: [], polygons: [], points: [] }; byPane.set(pane, b); }
 			return b;
 		};
-		// Recursive walker — `map.eachLayer` only iterates direct
-		// children of the map, NOT the contents of L.LayerGroup /
-		// L.FeatureGroup containers. Power / Telecoms / Water all
-		// wrap their per-feature L.Polyline/Polygon/Marker
-		// instances inside a feature group, so without the
-		// recursion we'd see only the (empty-shaped) wrapper and
-		// miss every actual feature.
+		// Leaflet lists a group's children on the map too. A layer shared
+		// by multiple nested groups must still produce only one feature.
+		const seen = new Set();
 		const visit = (lyr) => {
+			if (seen.has(lyr)) return;
+			seen.add(lyr);
 			if (lyr instanceof L.LayerGroup) {
 				lyr.eachLayer(visit);
 				return;
@@ -734,18 +730,22 @@ export class Mode3DController {
 			} else if (lyr instanceof L.Polyline) {
 				const ll = lyr.getLatLngs();
 				if (!ll || !ll.length) return;
-				const flat = (Array.isArray(ll[0]) ? ll.flat(Infinity) : ll)
-					.filter(p => p && typeof p.lat === "number");
-				if (flat.length < 2) return;
-				bucket(pane).lines.push({
-					type: "Feature",
-					geometry: { type: "LineString", coordinates: flat.map(p => [p.lng, p.lat]) },
-					properties: {
-						color:   opts.color   || "#888",
-						opacity: opts.opacity != null ? opts.opacity : 1,
-						weight:  opts.weight  || 2,
-					},
-				});
+				// A multipart line may have real gaps. Never draw a connector
+				// from the end of one part to the start of the next.
+				const addPart = part => {
+					if (Array.isArray(part[0])) return part.forEach(addPart);
+					if (part.length < 2) return;
+					bucket(pane).lines.push({
+						type: "Feature",
+						geometry: { type: "LineString", coordinates: part.map(p => [p.lng, p.lat]) },
+						properties: {
+							color:   opts.color   || "#888",
+							opacity: opts.opacity != null ? opts.opacity : 1,
+							weight:  opts.weight  || 2,
+						},
+					});
+				};
+				addPart(ll);
 			} else if (lyr instanceof L.CircleMarker || lyr instanceof L.Circle) {
 				const p = lyr.getLatLng?.();
 				if (!p) return;
@@ -1010,14 +1010,13 @@ export class Mode3DController {
 			return lines.join("<br>");
 		});
 
-		// Flights — currently just a placeholder dot; richer data
-		// would come from the layer provider attaching _dwData.
+		// The callsign and last successful refresh belong in the popup.
 		bind("dw-shapes-point-dwFlightsPane", (f) => {
 			const p = f.properties || {};
 			return _escHtml(p.label || p.name || "Aircraft");
 		});
 
-		// Marine vessels — same placeholder.
+		// Marine vessel or cluster.
 		bind("dw-shapes-point-dwMarinePane", (f) => {
 			const p = f.properties || {};
 			return _escHtml(p.label || p.name || "Vessel");
@@ -2056,7 +2055,7 @@ export class Mode3DController {
 			clearTimeout(heavyDebounce);
 			clearTimeout(lightDebounce);
 		};
-		map.on("baselayerchange layeradd layerremove", this._baseTracker);
+		map.on("baselayerchange layeradd layerremove dw:shapeschange", this._baseTracker);
 	}
 
 	// Swap the active base + re-mirror all overlays + redraw the
@@ -2112,7 +2111,7 @@ export class Mode3DController {
 
 	_unwireBasemapTracker(map) {
 		if (this._baseTracker) {
-			map.off("baselayerchange layeradd layerremove", this._baseTracker);
+			map.off("baselayerchange layeradd layerremove dw:shapeschange", this._baseTracker);
 			this._baseTracker = null;
 		}
 		if (this._baseTrackerTimers) {
