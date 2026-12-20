@@ -387,6 +387,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.8
+
+- **Public Toilets** loads the rest of the pins when a busy view has more than 2,000 results. Zooming out below level 11 clears the pins.
+- **Public Toilets in 3D** uses blue dots, or grey for toilets listed as closed. Hover for hours and facilities, or click to open the National Public Toilet Map listing.
+- **Route POIs** keeps the height gain at the start and end of a route. Previously, smoothing could cut enough metres off a climb to leave it off the list.
+- **Map Type** now respects changes made in another tab. If you hide the map you’re using, it stays on the list until you switch maps.
+
 ### Release notes — 7.42.7
 
 - **3D Mode** lets you hover over aircraft even when a hidden 2D icon sits directly above the dot. If an aircraft moves away, its popup closes. If the update fails, the open popup shows when the position was last updated. Switching off the layer closes its popup too.

@@ -45,8 +45,9 @@ node tests/shape.mjs       # live structural validation
 ```
 
 `verify-live-shapes.mjs` checks the GeoJSON passed to the 3D renderer with real Leaflet events,
-hit-tests hidden icons and exercises popups while the pointer stays still. `verify-map-controls.mjs`
-also checks that switching units refreshes an open route popup without losing keyboard focus.
+hit-tests hidden icons, exercises popups while the pointer stays still and checks toilet colours,
+details and links. `verify-map-controls.mjs` also checks that switching units refreshes an open
+route popup without losing keyboard focus and switching maps reapplies saved visibility.
 Set `MAPLIBRE_GL_JS` to a local MapLibre GL JS 5.6.2 file to also check the INTVL pin
 colours over a white background at 45° pitch. This offline check uses synthetic GeoJSON
 and omits Mapbox-specific lighting. Set `SHOTS` to a directory to save screenshots.
@@ -76,8 +77,8 @@ pure code paths the script relies on every frame:
 
 `polling-data-layer.mjs` tests mocked live-data responses across panning,
 zooming, slow polls, failed vessel updates and layer removal. `overlay-toggles.mjs`
-checks Old Railways, Geocaching and INTVL during quick view changes. `viewport-layers.mjs` checks ArcGIS retries
-and vector-tile caps. `vexcel-capture.mjs`, `vexcel-control.mjs`, `vexcel-tile-batch.mjs`,
+checks Old Railways, Geocaching and INTVL during quick view changes. `viewport-layers.mjs` checks ArcGIS retries,
+Public Toilets pagination and cancellation, and vector-tile caps. `vexcel-capture.mjs`, `vexcel-control.mjs`, `vexcel-tile-batch.mjs`,
 `vexcel-http.mjs`, `vexcel-protocol-report.mjs`, `vexcel-cache.mjs` and
 `vexcel-csv.mjs` cover Vexcel capture, tile batching, HTTP handling, pruning,
 batch input and report/protocol behavior against synthetic
@@ -92,7 +93,7 @@ fetching with stubbed requests, and the waypoint name modes.
 `route-features.mjs` covers course points: creek crossings (tile duplicates,
 creeks the route wanders along, repeat passes), named track sections (junction
 side roads, unmapped gaps, returning names), ClimbPro-style climb detection
-(minimum gain and gradient, dips, level stretches, missing elevations), name
+(minimum gain and gradient, route ends, dips, level stretches, missing elevations), name
 shortening, a full search with a synthetic tile and elevation profile, and
 keeping one waypoint per 100 m when adding in bulk, recognising names the
 script wrote, and Build Up Ahead (which waypoints it adds, keeps and removes,

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.7
+// @version      7.42.8
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -2082,6 +2082,7 @@
         const p = f.properties || {};
         return _escHtml(p.name || "Walk");
       });
+      bind("dw-shapes-point-dwToiletPane", (f) => _escHtml(f.properties?.name || "Public toilet"));
       bind("dw-shapes-point-dwWazePane", (f) => {
         const p = f.properties || {};
         return _escHtml(p.name || p.label || "Waze report");
@@ -5350,11 +5351,12 @@
     }
     return samples;
   }
-  function smoothElevations(values, window2 = 5) {
+  function smoothElevations(values, window2 = 5, { symmetric = false } = {}) {
     const half = Math.floor(window2 / 2), out = new Float64Array(values.length);
     for (let i = 0; i < values.length; i++) {
       let sum = 0, n = 0;
-      for (let k = i - half; k <= i + half; k++) {
+      const radius = symmetric ? Math.min(half, i, values.length - 1 - i) : half;
+      for (let k = i - radius; k <= i + radius; k++) {
         if (k >= 0 && k < values.length && Number.isFinite(values[k])) {
           sum += values[k];
           n++;
@@ -6651,6 +6653,7 @@
         this._setupMenuHeader();
         this._ready = true;
         this.refresh();
+        this._ctrl._map?.on("baselayerchange", () => this.applyArchived());
       }, 0);
     }
   };
@@ -17816,7 +17819,9 @@
   ];
   var yes = (v2) => v2 === true || v2 === "TRUE" || v2 === "True" || v2 === "true" || v2 === 1;
   var clean2 = (v2, max) => String(v2 == null ? "" : v2).replace(/\s+/g, " ").trim().slice(0, max);
-  function toiletQueryUrl(bounds) {
+  var PAGE_SIZE = 2e3;
+  var MAX_PAGES2 = 16;
+  function toiletQueryUrl(bounds, offset = 0) {
     const q = new URLSearchParams({
       where: "1=1",
       geometry: [bounds.west, bounds.south, bounds.east, bounds.north].map((v2) => v2.toFixed(5)).join(","),
@@ -17826,7 +17831,9 @@
       spatialRel: "esriSpatialRelIntersects",
       outFields: TOILET_FIELDS.join(","),
       returnGeometry: "true",
-      resultRecordCount: "2000",
+      orderByFields: "objectid",
+      resultOffset: String(offset),
+      resultRecordCount: String(PAGE_SIZE),
       f: "json"
     });
     return CFG.TOILETS_SERVICE + "/query?" + q.toString();
@@ -17904,29 +17911,43 @@
         _update() {
           const map = this._map;
           if (!map || !this._group) return;
-          if (map.getZoom() < CFG.TOILETS_MIN_ZOOM) return;
           if (this._busy) {
             gmCancel(this._busy);
             this._busy = null;
           }
+          if (map.getZoom() < CFG.TOILETS_MIN_ZOOM) {
+            this._group.clearLayers();
+            this._seen.clear();
+            return;
+          }
           const b = map.getBounds().pad(0.15);
+          this._fetchPage({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, 0);
+        },
+        _fetchPage(bounds, page) {
           this._busy = gmJsonGet(
-            toiletQueryUrl({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }),
+            toiletQueryUrl(bounds, page * PAGE_SIZE),
             { timeout: 3e4 },
             (err, data) => {
               this._busy = null;
-              if (err || !data || !Array.isArray(data.features) || !this._group) return;
-              if (this._seen.size > 5e3) {
+              if (err || data?.error || !Array.isArray(data?.features) || !this._group) return;
+              if (page === 0 && this._seen.size > 5e3) {
                 this._group.clearLayers();
                 this._seen.clear();
               }
               for (const f of data.features) {
                 const a = f.attributes || {}, g = f.geometry;
                 if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.y) || this._seen.has(a.objectid)) continue;
-                const m = L.marker([g.y, g.x], { icon: icon(toiletClosed(a)), pane: PANE2, keyboard: false }).bindTooltip(_formatToilet(a, false), { className: "dw-abw-tip", direction: "top" }).bindPopup(() => _formatToilet(a, true), { className: "dw-abw-popup", maxWidth: 280, autoPan: false });
+                const closed = toiletClosed(a);
+                const m = L.marker([g.y, g.x], { icon: icon(closed), pane: PANE2, keyboard: false }).bindTooltip(_formatToilet(a, false), { className: "dw-abw-tip", direction: "top" }).bindPopup(() => _formatToilet(a, true), { className: "dw-abw-popup", maxWidth: 280, autoPan: false });
+                m._dwData = {
+                  name: [clean2(a.name, 120) || "Public toilet", toiletHours(a.openinghours), ...toiletFacts(a)].filter(Boolean).join(" · "),
+                  color: closed ? "#9ca3af" : "#0369a1",
+                  url: toiletPageUrl(a.facilityid)
+                };
                 this._seen.set(a.objectid, m);
                 m.addTo(this._group);
               }
+              if (data.exceededTransferLimit && page + 1 < MAX_PAGES2) this._fetchPage(bounds, page + 1);
             }
           );
         },
@@ -18615,28 +18636,18 @@
     return pieces;
   }
   function smoothProfile(elevations, samples) {
-    const out = new Float64Array(samples.length);
-    let start = 0;
-    const finish = (end) => {
-      const values = elevations.slice(start, end);
-      const part = smoothElevations(values, 5);
-      for (let i = 0; i < values.length; ) {
-        if (Number.isFinite(values[i])) {
-          i++;
-          continue;
-        }
-        let j = i + 1;
-        while (j < values.length && !Number.isFinite(values[j])) j++;
-        if (j - i > 1) for (let k = i; k < j; k++) part[k] = NaN;
-        i = j;
+    const out = new Float64Array(samples.length).fill(NaN);
+    let from = -1, to = -1;
+    for (let i = 0; i <= samples.length; i++) {
+      if (from >= 0 && (i === samples.length || samples[i].partStart || i - to > 2)) {
+        const run = elevations.slice(from, to + 1);
+        out.set(smoothElevations(run, 5, { symmetric: true }), from);
+        from = -1;
       }
-      out.set(part, start);
-    };
-    for (let i = 1; i <= samples.length; i++)
-      if (i === samples.length || samples[i].partStart) {
-        finish(i);
-        start = i;
-      }
+      if (!Number.isFinite(elevations[i])) continue;
+      if (from < 0) from = i;
+      to = i;
+    }
     return out;
   }
   function findClimbs(samples, elevations, {
