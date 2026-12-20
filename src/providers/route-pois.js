@@ -304,10 +304,10 @@ function nameSuits(name, poi, opts) {
 // share one spot (a climb starting where a track does), so for the script's
 // own waypoints a POI that suits the name comes first.
 function poiForWaypoint(wp, pois, opts) {
-	let best = null, nearest = 15, suited = false;
+	let best = null, nearest = SAME_SPOT_M, suited = false;
 	for (const poi of pois || []) {
 		const d = haversine([wp.lng, wp.lat], [poi.lng, poi.lat]);
-		if (d >= 15) continue;
+		if (d >= SAME_SPOT_M) continue;
 		const suits = !!wp.mine && nameSuits(wp.name, poi, opts);
 		if (suits === suited ? d < nearest : suits) { best = poi; nearest = d; suited = suits; }
 	}
@@ -358,15 +358,21 @@ export function waypointPriority(poi) {
 	return TYPE_PRIORITY[poi.type] ?? CATEGORY_PRIORITY[poi.category] ?? 7;
 }
 
-// Whether two stops share a stretch of `windowM` metres. Distance along the
-// route runs on from one separate line to the next, so stops either side of
-// that jump can be kilometres apart: on one line they are never farther apart
-// than the stretch plus their own distances off the route.
+// A POI this close to a waypoint counts as having one; a second isn't added.
+const SAME_SPOT_M = 15;
+
+// Whether two stops share a stretch of `windowM` metres on any pass: an
+// out-and-back route or a lap goes by the same place again much further along.
+// Distance along the route runs on from one separate line to the next, so
+// stops either side of that jump can be kilometres apart: on one line they are
+// never farther apart than the stretch plus their own distances off the route.
 function sameStretch(a, b, windowM) {
-	if (Math.abs(a.along - b.along) > windowM) return false;
-	const off = (poi) => poi.passes?.[0]?.offset ?? poi.offset ?? 0;
+	const apart = haversine([a.lng, a.lat], [b.lng, b.lat]);
+	if (apart < SAME_SPOT_M) return true;
+	const passes = (poi) => poi.passes?.length ? poi.passes : [{ along: poi.along, offset: poi.offset ?? 0 }];
 	// 5% slack: offsets are measured on a flat approximation.
-	return haversine([a.lng, a.lat], [b.lng, b.lat]) <= (windowM + off(a) + off(b)) * 1.05;
+	return passes(a).some((p) => passes(b).some((q) => Math.abs(p.along - q.along) <= windowM &&
+		apart <= (windowM + p.offset + q.offset) * 1.05));
 }
 
 export function thinClusters(candidates, taken = [], windowM = 100) {
@@ -1457,7 +1463,7 @@ export class RoutePoiController {
 	_waypointAt(poi) {
 		const plan = this._plan();
 		const waypoints = plan && Array.isArray(plan.waypoints) ? plan.waypoints : [];
-		let found = null, nearest = 15;
+		let found = null, nearest = SAME_SPOT_M;
 		for (const wp of waypoints) {
 			const ll = wp && wp.marker && typeof wp.marker.getLatLng === "function" ? wp.marker.getLatLng() : null;
 			const d = ll ? haversine([ll.lng, ll.lat], [poi.lng, poi.lat]) : Infinity;

@@ -324,6 +324,39 @@ test("Build Up Ahead skips clustered items and says how many it left out", () =>
 	} finally { delete globalThis.window; }
 });
 
+test("bulk adding spaces stops on every pass of an out-and-back or lapped route", () => {
+	// 10 km out and back: what is beside the road at 2 km is passed again at 18.
+	const both = (id, category, type, km) => ({ ...item(id, category, type, km * 1000),
+		passes: [{ along: km * 1000, offset: 0 }, { along: 20000 - km * 1000, offset: 0 }] });
+	const tap = both("tap", "water", "drinking_water", 2);
+	const returnClimb = item("climb", "climb", "climb", 17960, 2.04);
+	assert.deepEqual(thinClusters([tap, returnClimb]).map((p) => p.id), ["tap"], "a climb on the way back, 40 m from the tap");
+	assert.deepEqual(thinClusters([returnClimb], [tap]), [], "nor beside your own waypoint");
+	const clear = item("clear", "climb", "climb", 17850, 2.15);
+	assert.deepEqual(thinClusters([tap, clear]).map((p) => p.id), ["tap", "clear"], "150 m away stays");
+
+	// Only one waypoint is added per spot, so the more useful one must go there.
+	withPlanner("return-leg", (ctl, plan) => {
+		ctl._pois = [{ ...both("creek", "creek", "creek_crossing", 2), name: "Creek" },
+			{ ...item("climb", "climb", "climb", 18000, 2), name: "Climb 90m" }];
+		ctl._buildUpAhead();
+		assert.deepEqual(plan.waypoints.map((w) => w.name), ["Climb 90m"]);
+		ctl._buildUpAhead();
+		assert.equal(ctl._status.text, "Up Ahead already matches what's shown.");
+	});
+
+	// The same climb on each of three laps is one spot.
+	withPlanner("laps", (ctl, plan) => {
+		ctl._pois = [1000, 6000, 11000].map((along, i) => ({ ...item("lap" + i, "climb", "climb", along, 1), name: "Climb 90m" }));
+		ctl._buildUpAhead();
+		assert.equal(plan.waypoints.length, 1);
+		const undo = plan.undoStack.length;
+		ctl._buildUpAhead();
+		assert.equal(ctl._status.text, "Up Ahead already matches what's shown.");
+		assert.equal(plan.undoStack.length, undo, "no empty Undo step");
+	});
+});
+
 test("generated names are recognised in either mode and at any distance", () => {
 	const kiosk = { name: "Kiosk", type: "cafe", category: "food", along: 4200 };
 	assert.equal(looksGenerated("Kiosk", kiosk), true);
