@@ -99,7 +99,8 @@ side roads, unmapped gaps, returning names), ClimbPro-style climb detection
 shortening, a full search with a synthetic tile and elevation profile, and
 keeping one waypoint per 100 m on each pass when adding in bulk, recognising names the
 script wrote, and Build Up Ahead (which waypoints it adds, keeps and removes,
-that yours are never removed, and that a build is one undo step).
+and that a build is one Undo step). It also checks rebuilding after Undo with
+recreated markers, manually replaced stops, shared locations and changes of route.
 `planner-toolbar.mjs` covers how the script's toolbar buttons are inserted so
 they are spaced like dynamic.watch's own, and how they get the site's hover
 label (with a plain title where that isn't available). `mode-3d-sync.mjs` covers how 3D Mode

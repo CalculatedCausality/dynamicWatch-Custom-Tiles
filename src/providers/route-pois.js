@@ -746,6 +746,10 @@ export function loadPrefs() {
 
 const MAX_REMEMBERED_ROUTES = 40;
 
+function waypointEntry(lat, lng, name) {
+	return [Number(lat.toFixed(6)), Number(lng.toFixed(6)), name];
+}
+
 // The waypoints the script added, per route, as [lat, lng, name]. The planner
 // saves only a waypoint's position and name, so this is how a later visit
 // tells its own waypoints from yours. "new" holds an unsaved route's.
@@ -808,8 +812,7 @@ export class RoutePoiController {
 		this._metricShown = null;
 		this._onTerrain = () => this._checkTerrain();
 		this._ledger = null;
-		// Names this session's renames replaced or wrote: { key, lat, lng, name }.
-		this._renames = [];
+		this._waypointUndo = [];
 		// Undo, deleting a waypoint or reloading the plan swaps planner markers;
 		// re-derive which POIs are waypoints after any marker change.
 		this._onMapLayers = () => {
@@ -1295,7 +1298,6 @@ export class RoutePoiController {
 				all[key] = list;
 				delete all.new;
 				saveAddedLedger(all);
-				for (const r of this._renames) if (r.key === "new") r.key = key;
 			}
 		}
 		this._ledger = { key, list: list.filter((e) => Array.isArray(e) && e.length === 3) };
@@ -1316,25 +1318,12 @@ export class RoutePoiController {
 
 	_recordMine(lat, lng, name) {
 		const list = this._mine().filter((e) => haversine([e[1], e[0]], [lng, lat]) >= 3);
-		list.push([Number(lat.toFixed(6)), Number(lng.toFixed(6)), name]);
+		list.push(waypointEntry(lat, lng, name));
 		this._ledger.list = list;
 		this._saveMine();
 	}
 
-	_rememberName(lat, lng, name) {
-		if (!this._wroteName({ lat, lng, name })) this._renames.push({ key: this._routeKey(), lat, lng, name });
-	}
-
-	// Whether a rename this session replaced or wrote exactly this name here.
-	_wroteName(rec) {
-		const key = this._routeKey();
-		return this._renames.some((r) => r.key === key && r.name === rec.name &&
-			haversine([r.lng, r.lat], [rec.lng, rec.lat]) < 3);
-	}
-
 	_forgetMine(lat, lng) {
-		const key = this._routeKey();
-		this._renames = this._renames.filter((r) => r.key !== key || haversine([r.lng, r.lat], [lng, lat]) >= 3);
 		const list = this._mine();
 		const kept = list.filter((e) => haversine([e[1], e[0]], [lng, lat]) >= 3);
 		if (kept.length === list.length) return;
@@ -1356,21 +1345,14 @@ export class RoutePoiController {
 	// The planner's waypoints as plain records; `mine` when the script added
 	// it and it hasn't been renamed or moved since.
 	_waypointRecords() {
-		const mine = this._mine(), here = this._waypointList();
-		let dirty = false;
-		const renamed = this._renames.length ? here.filter(rec => this._wroteName(rec)) : [];
+		const here = this._waypointList();
+		this._syncWaypointUndo(here);
 		for (const rec of here) rec.mine = false;
-		for (const entry of mine) {
-			let matches = here.filter(rec => this._sameWaypoint(entry, rec));
-			// Undo may restore an exact name previously written at this spot.
+		for (const entry of this._mine()) {
 			// Never guess which of two identical waypoints is ours.
-			if (!matches.length) {
-				matches = renamed.filter(rec => haversine([entry[1], entry[0]], [rec.lng, rec.lat]) < 3);
-				if (matches.length === 1) { entry[2] = matches[0].name; dirty = true; }
-			}
+			const matches = here.filter(rec => this._sameWaypoint(entry, rec));
 			if (matches.length === 1) matches[0].mine = true;
 		}
-		if (dirty) this._saveMine();
 		return here;
 	}
 
@@ -1407,23 +1389,56 @@ export class RoutePoiController {
 			console.warn("[CustomTiles] Route POIs: rename failed", e);
 			return false;
 		}
-		if (rec.mine) {
-			this._rememberName(rec.lat, rec.lng, rec.name);
-			this._rememberName(rec.lat, rec.lng, name);
-			this._recordMine(rec.lat, rec.lng, name);
-		}
+		if (rec.mine) this._recordMine(rec.lat, rec.lng, name);
 		return true;
 	}
 
-	// Run several waypoint changes as one Undo step. The planner records an
-	// undo point for each change it makes; keep only the first.
-	_oneUndoStep(fn) {
+	// The planner recreates the markers on Undo. Restore ownership only when
+	// it popped our step and brought back the whole previous set of stops.
+	// A familiar name or a new marker at the same spot isn't evidence of Undo.
+	_syncWaypointUndo(here) {
+		const history = this._waypointUndo;
+		if (!history.length) return;
+		const stack = this._plan()?.undoStack;
+		const last = history[history.length - 1];
+		if (last.stack !== stack || last.key !== this._routeKey()) {
+			history.length = 0;
+			return;
+		}
+		let step;
+		while (history.length) {
+			const top = history[history.length - 1];
+			if (stack[top.base] === top.point) break;
+			step = history.pop();
+		}
+		if (!step) return;
+		here ??= this._waypointList();
+		const restored = stack.length === step.base && stack[step.base - 1] === step.previous &&
+			here.length === step.before.length && here.every((rec, i) => this._sameWaypoint(step.before[i], rec));
+		// A different edit can follow Undo before the next marker refresh.
+		// In that case discard undone additions, but don't claim any new stops.
+		const current = this._mine();
+		this._ledger.list = restored ? step.mine : current.filter(entry =>
+			step.mine.some(old => this._sameWaypoint(old, { lat: entry[0], lng: entry[1], name: entry[2] })));
+		this._saveMine();
+	}
+
+	// Single adds and removals already push an Undo point. For a batch keep
+	// just the first one, including when a later change fails.
+	_oneUndoStep(fn, batch = true) {
 		const plan = this._plan();
 		const stack = plan && Array.isArray(plan.undoStack) ? plan.undoStack : null;
+		const records = stack ? this._waypointRecords() : [];
 		const base = stack ? stack.length : 0;
-		try { if (plan && typeof plan.setUndoPoint === "function") plan.setUndoPoint(); } catch (_) {}
+		const previous = stack?.[base - 1];
+		try { if (batch && typeof plan?.setUndoPoint === "function") plan.setUndoPoint(); } catch (_) {}
 		try { return fn(); } finally {
 			try { if (stack && stack.length > base + 1) stack.splice(base + 1); } catch (_) {}
+			if (stack && stack.length === base + 1) {
+				const before = records.map(r => waypointEntry(r.lat, r.lng, r.name));
+				const mine = before.filter((_, i) => records[i].mine);
+				this._waypointUndo.push({ stack, key: this._routeKey(), base, previous, point: stack[base], before, mine });
+			}
 		}
 	}
 
@@ -1456,7 +1471,8 @@ export class RoutePoiController {
 			maxLength: Number(plan.waypointNameLength) || 16,
 		});
 		let added = null;
-		try { added = plan.addWaypoint(toPage([poi.lat, poi.lng]), name, false); } catch (e) {
+		const add = () => plan.addWaypoint(toPage([poi.lat, poi.lng]), name, false);
+		try { added = quiet ? add() : this._oneUndoStep(add, false); } catch (e) {
 			console.warn("[CustomTiles] Route POIs: addWaypoint failed", e);
 		}
 		if (!added) {
@@ -1504,7 +1520,7 @@ export class RoutePoiController {
 		}
 		const name = String(wp.name || "").trim() || poi.name || poiTypeLabel(poi);
 		const spot = wp.marker.getLatLng();
-		try { plan.removeWaypoint(wp.markerId); } catch (e) {
+		try { this._oneUndoStep(() => plan.removeWaypoint(wp.markerId), false); } catch (e) {
 			console.warn("[CustomTiles] Route POIs: removeWaypoint failed", e);
 		}
 		if (plan.waypoints.some((w) => w && w.markerId === wp.markerId)) {
@@ -1526,6 +1542,7 @@ export class RoutePoiController {
 	}
 
 	_syncAdded() {
+		this._syncWaypointUndo();
 		if (!this._refreshAdded()) return;
 		for (const poi of this._pois) {
 			const marker = this._markers.get(poi.id);

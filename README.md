@@ -202,7 +202,7 @@ Each kind has its own chip, so you can hide the ones you don't want before addin
 - It adds one item per 100 m stretch of the route: the most useful one. The order is water, toilets, food and shops, medical, climbs, creek crossings, track sections, then picnic areas and car parks. The panel says how many it left out; add any of those with its **+** button.
 - Press it again after editing the route or hiding a kind, and it replaces only the waypoints the script added before: ones no longer wanted are removed, missing ones are added, and names are refreshed.
 - Waypoints you added yourself are never removed, and neither is one of the script's that you have renamed or moved. A stretch that has one of yours gets nothing more.
-- The whole build is a single Undo step.
+- The whole build is a single Undo step. If you undo a build and press **Build Up Ahead** again, it can still update the stops it added before.
 
 The script remembers which waypoints it added for each saved route in your userscript manager's storage, on this browser only.
 
@@ -386,6 +386,11 @@ bash tests/run.sh --ci   # plain text output
 - **`e2e/verify-vexcel-report.mjs`** — checks that offline Vexcel reports decode embedded JPEGs in all four directions, auto-open the result modal, switch photos, and support native 1:1 and fit controls (synthetic local imagery; no Vexcel login required). Run with `npm run e2e:vexcel-report`.
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
+
+### Release notes — 7.42.11
+
+- **Build Up Ahead** recognises its own waypoints when Undo brings them back. Previously, hiding a category and rebuilding could leave those stops behind.
+- If you undo a waypoint addition and put your own stop in the same place with the same name, **Build Up Ahead** leaves it alone. Typing an earlier name yourself no longer counts as Undo.
 
 ### Release notes — 7.42.10
 

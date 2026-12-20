@@ -433,10 +433,16 @@ function fakePlanner(routeId) {
 	let seq = 0;
 	const plan = {
 		routeId, waypoints: [], undoStack: [], waypointNameLength: 16, waypointCountMax: 999999, unitsMetric: true,
-		setUndoPoint() { this.undoStack.push(this.waypoints.map((w) => w.name)); },
-		addWaypoint(latLng, name) {
+		setUndoPoint() {
+			this.undoStack.push(this.waypoints.map(w => ({ name: w.name, ...w.marker.getLatLng() })));
+		},
+		undo() {
+			this.waypoints = this.undoStack.pop().map(({ name, lat, lng }) =>
+				this.makeWaypoint([+lat.toFixed(5), +lng.toFixed(5)], name));
+		},
+		makeWaypoint(latLng, name) {
 			let tip = name;
-			const w = {
+			return {
 				markerId: "m" + (++seq), name,
 				marker: {
 					getLatLng: () => ({ lat: latLng[0], lng: latLng[1] }),
@@ -444,6 +450,9 @@ function fakePlanner(routeId) {
 				},
 				tooltip: () => tip,
 			};
+		},
+		addWaypoint(latLng, name) {
+			const w = this.makeWaypoint(latLng, name);
 			this.setUndoPoint();
 			this.waypoints.push(w);
 			return w;
@@ -496,7 +505,7 @@ test("names follow the route, and a rebuilt Up Ahead is one Undo step", () => {
 		assert.deepEqual(plan.waypoints.map((w) => w.name), ["My own spot", "5.5k Tap", "12k Toilets"]);
 		assert.equal(later._status.text, "Up Ahead built: 1 added, 1 removed — one Undo reverts it; save the route to keep it.");
 		assert.equal(plan.undoStack.length, undoAt + 1, "one undo point for the whole rebuild");
-		assert.deepEqual(plan.undoStack.at(-1), ["My own spot", "5.5k Tap", "10k Kiosk"], "and it is the state before the rebuild");
+		assert.deepEqual(plan.undoStack.at(-1).map(w => w.name), ["My own spot", "5.5k Tap", "10k Kiosk"], "and it is the state before the rebuild");
 
 		// A waypoint you renamed is yours from then on.
 		plan.waypoints[1].name = "Tap (slow)";
@@ -524,6 +533,109 @@ function withPlanner(routeId, fn) {
 	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
 }
 
+test("Undo of a rebuild restores which stops belong to Up Ahead, including after reopening", () => {
+	withPlanner("rebuild", (ctl, plan) => {
+		const tap = { ...item("tap", "water", "drinking_water", 4200), name: "Tap" };
+		plan.addWaypoint([north(1)[1], 0], "Tap");
+		ctl._pois = [tap, item("wc", "toilets", "toilets", 9000)];
+		ctl._buildUpAhead();
+		const before = plan.undoStack.length;
+		ctl._prefs.hidden = ["water"];
+		ctl._buildUpAhead();
+		assert.deepEqual(plan.waypoints.map(w => w.name), ["Tap", "Toilets"]);
+		plan.undo();
+		assert.equal(plan.undoStack.length, before);
+		assert.deepEqual(ctl._waypointRecords().map(w => w.mine), [false, true, true]);
+		const later = new RoutePoiController({});
+		later._renderPanel = () => {};
+		later._prefs.hidden = ["water"];
+		later._pois = ctl._pois;
+		later._buildUpAhead();
+		assert.deepEqual(plan.waypoints.map(w => w.name), ["Tap", "Toilets"]);
+		near(plan.waypoints[0].marker.getLatLng().lat * 111195, 1000, 1, "personal stop");
+		assert.equal(plan.undoStack.length, before + 1);
+	});
+});
+
+test("Undo of an addition leaves a new identical waypoint alone, even before marker refresh", () => {
+	for (const bulk of [true, false]) for (const refresh of [true, false]) withPlanner("replace", (ctl, plan) => {
+		const wc = item("wc", "toilets", "toilets", 4200);
+		ctl._pois = [wc, item("park", "parking", "parking", 9000)];
+		if (bulk) ctl._buildUpAhead();
+		else ctl._addWaypoint(wc);
+		plan.undo();
+		if (refresh) ctl._syncAdded();
+		plan.addWaypoint([wc.lat, wc.lng], "Toilets");
+		ctl._prefs.hidden = ["toilets"];
+		ctl._buildUpAhead();
+		assert.equal(plan.waypoints.length, 2);
+		assert.equal(plan.waypoints[0].name, "Toilets");
+	});
+});
+
+test("Undo of a row removal restores the original stop, but not a hand-made replacement", () => {
+	withPlanner("row", (ctl, plan) => {
+		const wc = item("wc", "toilets", "toilets", 1000);
+		ctl._pois = [wc];
+		ctl._addWaypoint(wc);
+		ctl._removeWaypoint(wc);
+		plan.undo();
+		assert.equal(ctl._waypointRecords()[0].mine, true);
+		ctl._removeWaypoint(wc);
+		plan.addWaypoint([wc.lat, wc.lng], "Toilets");
+		assert.equal(ctl._waypointRecords()[0].mine, false);
+	});
+});
+
+test("Undo cannot transfer ownership to a different route or to a renamed stop", () => {
+	for (const change of ["route", "name", "stack", "position"]) withPlanner("first", (ctl, plan) => {
+		ctl._pois = [item("wc", "toilets", "toilets", 1000)];
+		ctl._buildUpAhead();
+		ctl._prefs.hidden = ["toilets"];
+		ctl._buildUpAhead();
+		plan.undo();
+		if (change === "route") plan.routeId = "second";
+		if (change === "name") plan.waypoints[0].name = "My stop";
+		if (change === "stack") plan.undoStack = plan.undoStack.slice();
+		if (change === "position") plan.waypoints[0].marker.getLatLng = () => ({ lat: 0, lng: 0 });
+		ctl._buildUpAhead();
+		assert.deepEqual(plan.waypoints.map(w => w.name), [change === "name" ? "My stop" : "Toilets"]);
+		assert.deepEqual(ctl._mine(), []);
+	});
+});
+
+test("two Undos at a shared spot restore the earlier choice without claiming a personal stop", () => {
+	withPlanner("swap", (ctl, plan) => {
+		plan.addWaypoint([0, 0], "Toilets");
+		ctl._pois = [item("wc", "toilets", "toilets", 1000), item("park", "parking", "parking", 1000)];
+		ctl._buildUpAhead();
+		ctl._prefs.hidden = ["toilets"];
+		ctl._buildUpAhead();
+		assert.notEqual(plan.waypoints[1].name, "Toilets");
+		ctl._pois = [item("park", "parking", "parking", 1000), item("tap", "water", "drinking_water", 3000)];
+		ctl._buildUpAhead();
+		assert.equal(plan.waypoints.length, 3);
+		plan.undo();
+		plan.undo();
+		assert.deepEqual(ctl._waypointRecords().map(w => [w.name, w.mine]), [["Toilets", false], ["Toilets", true]]);
+	});
+});
+
+test("Undo after a waypoint limit interrupts a rebuild restores the original ownership", () => {
+	withPlanner("limit", (ctl, plan) => {
+		const wc = item("wc", "toilets", "toilets", 1000);
+		plan.waypointCountMax = 1;
+		ctl._pois = [wc];
+		ctl._buildUpAhead();
+		ctl._pois = [item("tap", "water", "drinking_water", 2000), item("park", "parking", "parking", 3000)];
+		ctl._buildUpAhead();
+		assert.match(ctl._status.text, /maximum of 1 waypoint/);
+		plan.undo();
+		ctl._syncAdded();
+		assert.deepEqual(ctl._waypointRecords().map(w => [w.name, w.mine]), [["Toilets", true]]);
+	});
+});
+
 test("a name you typed is yours even when it looks like one of the script's", () => {
 	for (const typed of ["Tap", "5.0k Tap"]) withPlanner("typed", (ctl, plan, store) => {
 		ctl._prefs.nameMode = "km";
@@ -541,7 +653,7 @@ test("a name you typed is yours even when it looks like one of the script's", ()
 	});
 });
 
-test("after Update names, only the exact names it replaced or wrote stay the script's", () => {
+test("Undo of Update names restores the old name, but typing it by hand does not give up ownership", () => {
 	withPlanner("undo-names", (first, plan) => {
 		const tap = { ...item("tap", "water", "drinking_water", 4200), name: "Tap" };
 		first._pois = [tap];
@@ -555,8 +667,13 @@ test("after Update names, only the exact names it replaced or wrote stay the scr
 		const mineAs = (name) => { plan.waypoints[0].name = name; return ctl._waypointRecords()[0].mine; };
 		assert.equal(mineAs("4.2k Tap"), true);
 		assert.equal(mineAs("9.9k Tap"), false, "typed, never written");
-		assert.equal(mineAs("Tap"), true, "Undo");
-		assert.equal(mineAs("4.2k Tap"), true, "renamed again");
+		assert.equal(mineAs("Tap"), false, "typed the earlier name without Undo");
+		plan.undo();
+		assert.equal(plan.waypoints[0].name, "Tap");
+		assert.equal(ctl._waypointRecords()[0].mine, true, "Undo");
+		ctl._updateNames();
+		assert.equal(plan.waypoints[0].name, "4.2k Tap");
+		assert.equal(ctl._waypointRecords()[0].mine, true, "renamed again");
 		// Your own second waypoint there isn't adopted while the script's remains.
 		plan.addWaypoint([tap.lat, tap.lng], "Tap");
 		assert.deepEqual(ctl._waypointRecords().map((r) => r.mine), [true, false]);
@@ -634,8 +751,8 @@ test("planner Undo of a renamed waypoint keeps script ownership and the refresh 
 		assert.equal(plan.waypoints[0].name, "1.2k Tap");
 		assert.equal(ctl._staleNames().length, 0);
 
-		// Planner Undo restores the old generated name, but the ledger still has the new one.
-		plan.waypoints[0].name = "Tap";
+		plan.undo();
+		assert.equal(plan.waypoints[0].name, "Tap");
 		assert.equal(ctl._waypointRecords()[0].mine, true, "still the script's waypoint");
 		assert.deepEqual(ctl._mine()[0], [Number(poi.lat.toFixed(6)), 0, "Tap"], "ledger follows the undone name");
 		assert.deepEqual(ctl._staleNames().map((s) => s.name), ["1.2k Tap"], "Update names is offered again");
