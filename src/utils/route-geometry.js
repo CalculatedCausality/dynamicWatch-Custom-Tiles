@@ -132,6 +132,9 @@ export function routePasses(index, lng, lat) {
 	// merely strays outside re-enters further on and stays the same pass.
 	const lapped = (group, hit) => hit.enter.along - group.exit.along > 1 &&
 		distance(hit.enter, group.enter) < distance(hit.enter, group.exit);
+	const same = (a, b) => Math.abs(a - b) < 0.01;
+	const atStart = (hit, g) => same(hit.along, g.enter.along);
+	const atEnd = (hit, g) => same(hit.along, g.exit.along);
 	const passes = [];
 	let group = null;
 	for (const hit of hits) {
@@ -139,27 +142,27 @@ export function routePasses(index, lng, lat) {
 			hit.nx * group.nx + hit.ny * group.ny > 0 && !lapped(group, hit);
 		if (!samePass) {
 			group = { best: hit, last: hit.along, nx: hit.nx, ny: hit.ny, part: hit.part,
-				enter: hit.enter, exit: hit.exit, head: hit, tail: hit };
+				enter: hit.enter, exit: hit.exit, firstLow: hit, lastLow: hit };
 			passes.push(group);
 		} else {
 			group.last = hit.along;
 			group.exit = hit.exit;
-			group.tail = hit;
+			// The first and last closest approaches within this pass.
+			if (atEnd(group.firstLow, group.firstLow) && !atStart(hit, hit)) group.firstLow = hit;
+			if (!atStart(hit, hit)) group.lastLow = hit;
 			if (hit.offset < group.best.offset) group.best = hit;
 		}
 	}
 	// A turn within the corridor splits the route there, but it is only a
 	// second pass if the route approaches the point again. A side whose closest
-	// point is the turn itself goes when the other side gets nearer still, or
-	// when both share that point.
-	const same = (a, b) => Math.abs(a - b) < 0.01;
-	const atStart = (hit, g) => same(hit.along, g.enter.along);
-	const atEnd = (hit, g) => same(hit.along, g.exit.along);
+	// point is the turn itself goes when the other side's closest point is that
+	// same point, or is reached from the turn without first moving away.
 	const joined = (a, b) => a && b && a.part === b.part && same(a.exit.along, b.enter.along);
 	return passes.filter((g, i) => {
 		const prev = passes[i - 1], next = passes[i + 1];
-		if (joined(prev, g) && atStart(g.best, g) && (atEnd(prev.best, prev) || !atEnd(prev.tail, prev))) return false;
-		return !(joined(g, next) && atEnd(g.best, g) && !atStart(next.head, next));
+		if (joined(prev, g) && atStart(g.best, g) && same(prev.lastLow.along, prev.best.along)) return false;
+		return !(joined(g, next) && atEnd(g.best, g) && !atStart(next.best, next) &&
+			same(next.firstLow.along, next.best.along));
 	}).map(({ best }) => ({ along: best.along, offset: best.offset }));
 }
 

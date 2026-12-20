@@ -104,6 +104,11 @@ test("a single turn beside a POI is one pass, but coming back past it is two", (
 	// nearer than the road on either side of it, so it stays.
 	assert.deepEqual(alongs([[-300, 0], [100, 0], [150, 200], [160, 50], [100, 300]], 0, 0, 250), [300, 756],
 		"a corner that comes back towards the POI");
+	// Passing the POI just after a sharp turn, moving away, then coming nearer.
+	assert.deepEqual(alongs([[-400, 140], [1, 80], [-60, 80], [-80, -300]], 0, 0), [405, 543],
+		"an approach just after the turn");
+	assert.deepEqual(alongs([[-1500, 700], [1, 400], [-290, 400], [-390, -1500]], 0, 0, 500), [1531, 2206],
+		"the same within a wide corridor");
 	// Around a block whose nearest point is a corner: still one pass a lap.
 	const block = [[0, 0], [80, 0], [80, 80], [0, 80]];
 	const laps = [...Array(5).fill(block).flat(), block[0]];
