@@ -10,7 +10,7 @@ const { outputFiles: [bundle] } = await build({
 		contents: `export { Mode3DController } from "./runtime/mode-3d.js";
 			export { IntvlGlobalTilesLayerProvider } from "./providers/intvl-global.js";
 			export { ToiletsLayerProvider } from "./providers/toilets.js";
-			export { FlightsLayerProvider } from "./providers/live-data.js";`,
+			export { FlightsLayerProvider, WazeLayerProvider } from "./providers/live-data.js";`,
 		resolveDir: new URL("../../src/", import.meta.url).pathname,
 	},
 	bundle: true, globalName: "probe", write: false,
@@ -104,6 +104,30 @@ try {
 			target.remove();
 			return { clicked, listingClicks, routeClicks, tip, colors: features.map(f => f.properties.color) };
 		};
+		window.addWaze = () => {
+			requests.length = 0;
+			// A manual token skips the broker frame and reCAPTCHA.
+			window.GM_getValue = (key, fallback) =>
+				key === "dw_waze_token_manual" ? "test-token" : fallback;
+			new probe.WazeLayerProvider().create().addTo(map);
+		};
+		window.pendingWaze = () => requests.map(r => new URL(r.url).pathname);
+		window.answerWaze = ok => requests.shift().onload(ok ? { status: 200, responseText: JSON.stringify({
+			alerts: [{ id: 1, type: "HAZARD", street: "Test Road", location: { x: 153, y: -27 } }],
+			users: [{ id: 2, userName: "guest", location: { x: 153.02, y: -27 } }],
+			jams: [{ id: 3, level: 3, line: [{ x: 153.04, y: -27 }, { x: 153.06, y: -27.01 }] }],
+		}) } : { status: 403, responseText: "" });
+		window.hoverWaze = () => handlers.get("mousemove")({
+			point: ctrl._mbMap.project(shapes("point-dwWazePane")[0].geometry.coordinates) });
+		window.wazeView = () => {
+			const path = map.getPane("dwWazePane").querySelector("path");
+			return {
+				dots: shapes("point-dwWazePane").map(({ properties: p }) => ({ name: p.name, color: p.color })),
+				lines: shapes("line-dwWazePane").map(f => f.properties),
+				flat: path && { color: path.getAttribute("stroke"), opacity: +path.getAttribute("stroke-opacity") },
+				tip,
+			};
+		};
 		answer(153);
 	});
 	const points = () => page.evaluate(() => shapes("point-dwFlightsPane"));
@@ -144,13 +168,54 @@ try {
 	await page.evaluate(() => toilets.remove());
 	await page.clock.runFor(100);
 	assert.equal(await page.evaluate(() => tip), null);
+	// Waze: a failed refresh greys what is on the map, the next good one restores it.
+	const waze = async ok => {
+		assert.deepEqual(await page.evaluate(() => pendingWaze()), ["/live-map/api/georss"]);
+		await page.evaluate(x => answerWaze(x), ok);
+		await page.clock.runFor(100);
+		return page.evaluate(() => wazeView());
+	};
+	const isGrey = c => /^#([0-9a-f]{2})\1\1$/i.test(c);
+	await page.evaluate(() => addWaze());
+	const fresh = await waze(true);
+	assert.deepEqual(fresh, {
+		dots: [{ name: "Hazard — Test Road", color: "#F0A500" }, { name: "Active Waze driver", color: "#33ccff" }],
+		lines: [{ color: "#E67E22", opacity: 0.8, weight: 5 }],
+		flat: { color: "#E67E22", opacity: 0.8 }, tip: null,
+	});
+	await page.evaluate(() => hoverWaze());
+	assert.equal(await page.evaluate(() => tip), "Hazard — Test Road");
+	await page.clock.runFor(30000);
+	const old = await waze(false);
+	assert.equal(old.dots.length, 2, "a failed refresh keeps the Waze dots");
+	for (const [i, dot] of old.dots.entries()) {
+		assert.ok(isGrey(dot.color), `stale Waze dot is ${dot.color}`);
+		assert.ok(dot.name.startsWith(fresh.dots[i].name), dot.name);
+		assert.match(dot.name, /Not updated since/);
+	}
+	assert.equal(old.lines.length, 1, "a failed refresh keeps the traffic line");
+	for (const line of [old.lines[0], old.flat]) {
+		assert.ok(isGrey(line.color), `stale traffic line is ${line.color}`);
+		assert.ok(line.opacity > 0 && line.opacity < 0.8, `stale traffic line opacity is ${line.opacity}`);
+	}
+	assert.match(old.tip, /Hazard — Test Road.*Not updated since/, "stationary hover follows a failed Waze poll");
+	await page.clock.runFor(30000);
+	assert.deepEqual(await waze(true), { ...fresh, tip: "Hazard — Test Road" }, "a valid reply restores names, colours and line style");
+	// 100 ms have passed since that reply. Leave every later poll unanswered.
+	await page.clock.runFor(88900);
+	const kept = await page.evaluate(() => wazeView());
+	assert.deepEqual([kept.dots.length, kept.lines.length], [2, 1], "Waze data is kept for 89 s");
+	await page.clock.runFor(1200);
+	assert.ok((await page.evaluate(() => pendingWaze())).length, "expiry must not depend on a reply");
+	assert.deepEqual(await page.evaluate(() => wazeView()), { dots: [], lines: [], flat: null, tip: null },
+		"Waze data expires 90 s after the last valid reply");
 	assert.deepEqual(errors, []);
 	assert.equal(faded, "0.5");
 	assert.deepEqual({ first: initial.length, moved: moved.map(f => f.geometry.coordinates[0]),
 		stale: stale[0]?.properties.name.includes("Not updated"), removed: (await points()).length,
 		lines: lines.map(l => l.coordinates.length) },
 		{ first: 1, moved: [153.01], stale: true, removed: 0, lines: [2, 2] });
-	console.log("Leaflet → 3D: one feature per marker, separate paths, flight move, stale status, removal and toilet details passed");
+	console.log("Leaflet → 3D: one feature per marker, separate paths, flight move, stale status, removal, toilet details and Waze stale, recovery and expiry passed");
 	if (process.env.MAPLIBRE_GL_JS) {
 		// Local MapLibre GL JS and two synthetic territories, no remote style,
 		// terrain or tiles. Inspect the composited colours over a white base.
