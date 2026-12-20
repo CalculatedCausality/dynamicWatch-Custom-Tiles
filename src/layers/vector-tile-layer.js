@@ -1,6 +1,11 @@
 import { gmCancel, gmGet } from "../utils/http.js";
 import { decodeGeometry, mvtDecode } from "../utils/mvt.js";
 
+// Waits before asking again for tiles that failed while the map stays still.
+const RETRY_MS = [3000, 10000, 30000];
+// Dropped connections, timeouts and busy servers pass; refusals do not.
+const isTemporary = (err, r) => !!err || r?.status === 408 || r?.status === 429 || r?.status >= 500;
+
 // Vector-tile overlay: fetches visible MVT tiles, decodes them, projects each
 // feature into lat/lon, and passes OSM/Overpass-shaped elements to opts.render.
 export function makeVectorTileLayer(opts) {
@@ -14,6 +19,7 @@ export function makeVectorTileLayer(opts) {
 		initialize() {
 			this._group = null;
 			this._debounce = null;
+			this._retryTimer = null;
 			this._lastKey = null;
 			this._gen = 0;
 			this._inflight = new Map();
@@ -54,6 +60,7 @@ export function makeVectorTileLayer(opts) {
 
 		_onViewChange() {
 			clearTimeout(this._debounce);
+			clearTimeout(this._retryTimer);
 			if (this._map && this._map.getZoom() < opts.minZoom) {
 				this._fetch();
 				return;
@@ -69,6 +76,7 @@ export function makeVectorTileLayer(opts) {
 		},
 
 		_cancel(keep) {
+			clearTimeout(this._retryTimer);
 			for (const [key, request] of this._inflight) {
 				if (keep?.has(key)) continue;
 				this._inflight.delete(key);
@@ -76,7 +84,7 @@ export function makeVectorTileLayer(opts) {
 			}
 		},
 
-		_fetch() {
+		_fetch(retries = 0) {
 			const map = this._map;
 			if (!map || !this._group) return;
 			// A source that needs something first (a key) asks for it in
@@ -136,10 +144,16 @@ export function makeVectorTileLayer(opts) {
 			}
 			this._cancel(new Set(need.map(([, , tk]) => tk)));
 			let pending = need.length;
-			let failedAny = false;
+			let failedCount = 0;
+			let retryable = false;
 
 			const finish = () => {
 				if (myGen !== this._gen || !this._group) return;
+				if (failedCount) this._lastKey = null;
+				if (retryable && retries < RETRY_MS.length)
+					this._retryTimer = setTimeout(() => this._fetch(retries + 1), RETRY_MS[retries]);
+				// Nothing new arrived, so keep the drawing and any open popup.
+				if (retries && failedCount === need.length) return;
 				const elements = [];
 				for (const [x, y] of coords) {
 					const arr = this._tileEls.get(`${tz}/${x}/${y}`);
@@ -158,13 +172,13 @@ export function makeVectorTileLayer(opts) {
 				});
 				this._group.clearLayers();
 				opts.render(this._group, out, tz);
-				if (failedAny) this._lastKey = null;
 			};
 
 			if (!pending) { finish(); return; }
 
-			const complete = (failed) => {
-				if (failed) failedAny = true;
+			const complete = (failed, temporary) => {
+				if (failed) failedCount++;
+				if (temporary) retryable = true;
 				if (--pending === 0) finish();
 			};
 			for (const [x, y, tk] of need) {
@@ -219,7 +233,7 @@ export function makeVectorTileLayer(opts) {
 							failed = true;
 							if (opts.onTileError && !err && r) opts.onTileError(r.status);
 						}
-						request.complete(failed);
+						request.complete(failed, failed && isTemporary(err, r));
 					});
 			}
 		},

@@ -221,6 +221,82 @@ test("loading new vector tiles never evicts older cached tiles still in view", (
 	assert.ok(!layer._tileEls.has("9/0/0"), "the least recently viewed tile goes instead");
 });
 
+function failingTiles(t) {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const requests = [];
+	globalThis.GM_xmlhttpRequest = (req) => { requests.push(req); return { abort() {} }; };
+	return requests;
+}
+
+test("a vector tile that fails is asked for again while the map stays still", (t) => {
+	const requests = failingTiles(t);
+	const layer = vectorLayer(2);
+	const map = mapAt(2, tooWide);
+	const group = add(layer, map);
+	requests[0].onload({ status: 200, response: new ArrayBuffer(0) });
+	layer._tileEls.set("2/0/1", [{ type: "node", _id: "A" }]);
+	requests[1].ontimeout();
+	const firstDrawing = group.layers[0];
+	assert.deepEqual(firstDrawing, ["A"]);
+	t.mock.timers.tick(3000);
+	assert.deepEqual(requests.map(r => r.url), ["2/0/1", "2/1/1", "2/1/1"], "only the missing tile is asked for");
+	requests[2].onload({ status: 503 });
+	assert.equal(group.layers[0], firstDrawing, "another failure leaves the drawing and its popups alone");
+	t.mock.timers.tick(10000);
+	assert.equal(requests.length, 4);
+	requests[3].onload({ status: 200, response: new ArrayBuffer(0) });
+	assert.notEqual(group.layers[0], firstDrawing, "the recovered tile is drawn");
+	assert.ok(layer._tileEls.has("2/1/1"));
+	t.mock.timers.tick(120000);
+	assert.equal(requests.length, 4);
+});
+
+test("vector tile retries are limited and skip refused or missing tiles", (t) => {
+	const requests = failingTiles(t);
+	add(vectorLayer(), mapAt(2, a));
+	for (let i = 0; i < 4; i++) {
+		assert.equal(requests.length, i + 1);
+		requests[i].onerror();
+		t.mock.timers.tick(30000);
+	}
+	t.mock.timers.tick(300000);
+	assert.equal(requests.length, 4, "three retries, then wait for the map to move");
+	for (const status of [403, 404]) {
+		requests.length = 0;
+		add(vectorLayer(), mapAt(2, a));
+		requests[0].onload({ status });
+		t.mock.timers.tick(300000);
+		assert.equal(requests.length, 1);
+	}
+});
+
+test("moving, zooming out or removing a vector layer drops its waiting retry", (t) => {
+	const requests = failingTiles(t);
+	const map = mapAt(2, a);
+	const layer = vectorLayer();
+	add(layer, map);
+	requests[0].onerror();
+	t.mock.timers.tick(2900);
+	map.view = b;
+	layer._onViewChange();
+	t.mock.timers.tick(200);
+	assert.equal(requests.length, 1, "the move's own request replaces the retry");
+	t.mock.timers.tick(200);
+	assert.deepEqual(requests.map(r => r.url), ["2/0/1", "2/1/1"]);
+	requests[1].onerror();
+	map.zoom = 1;
+	layer._onViewChange();
+	t.mock.timers.tick(60000);
+	assert.equal(requests.length, 2);
+	map.zoom = 2;
+	layer._fetch();
+	requests[2].onerror();
+	layer.onRemove(map);
+	add(layer, map);
+	t.mock.timers.tick(60000);
+	assert.equal(requests.length, 4, "re-adding asks once, with no retry left over");
+});
+
 test("over-cap vector views clear old features and do not freeze the previous key", () => {
 	const map = mapAt(2, a);
 	const layer = vectorLayer();
