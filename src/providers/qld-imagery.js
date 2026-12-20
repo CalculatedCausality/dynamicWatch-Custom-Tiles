@@ -100,6 +100,14 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		return true;
 	}
 
+	// "No coverage" only holds for the point that was asked about. Failed
+	// lookups wait for Retry instead.
+	_emptyElsewhere(map) {
+		if (!map || !this._lastCenter || this._captures.length || this._failedServices.size) return false;
+		const c = map.getCenter();
+		return c.lng !== this._lastCenter.lng || c.lat !== this._lastCenter.lat;
+	}
+
 	_queryCatalog(map, cb) {
 		if (this._currentOid !== null) {
 			cb(this._currentOid);
@@ -172,6 +180,12 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 			// An earlier lookup here found nothing, so its tiles were left blank.
 			const wasEmpty = this._queryDone && !this._captures.length;
 			this._fetching = false;
+			// The map moved while we waited: ask again for the waiting tiles.
+			const shownOn = this._gridLayerRef?._map;
+			if (!all.length && this._emptyElsewhere(shownOn)) {
+				this._loadCatalog(shownOn);
+				return;
+			}
 			this._queryDone = true;
 			all.sort((a, b) => {
 				const da = a.captureDate || "";
@@ -426,7 +440,11 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		gridLayer.on("add", function () {
 			const m = this._map;
 			const onMoveEnd = () => {
-				if (!provider._resetIfMoved(m)) return;
+				if (!provider._resetIfMoved(m)) {
+					// A short pan may need no new tiles to prompt a lookup.
+					if (provider._queryDone && provider._emptyElsewhere(m)) provider._loadCatalog(m);
+					return;
+				}
 				gridLayer.fire("capturechange");
 				gridLayer.redraw();
 			};

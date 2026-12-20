@@ -407,6 +407,53 @@ test("Queensland repaints its blank tiles once when a later lookup succeeds", (t
 	});
 });
 
+test("Queensland checks the current view when an empty answer is for where the map was", (t) => {
+	qldHarness(t, ({ layer, map, reply, take }) => {
+		map.add(layer);
+		const old = take();
+		map.move(150.05);
+		layer.addTile();
+		assert.equal(take().length, 0, "one lookup at a time");
+		for (const req of old) dates(req);
+		const current = take();
+		assert.equal(current.length, 2, "the old centre's answer must not settle the new view");
+		assert.match(decodeURIComponent(current[0].url), /"x":150\.05/);
+		assert.equal(layer.getCaptureState(), "loading");
+		reply(current, 10);
+		assert.deepEqual(rasterIds(layer), [10, 10, 10]);
+		assert.equal(layer.redraws, 0, "the waiting tiles are filled in place");
+	});
+});
+
+test("Queensland rechecks an empty place after a pan too short to need new tiles", (t) => {
+	qldHarness(t, ({ layer, map, reply, take }) => {
+		map.add(layer);
+		for (const req of take()) dates(req);
+		assert.equal(layer.getCaptureState(), "empty");
+		map.fire("moveend");
+		assert.equal(take().length, 0, "a still map has its answer");
+		map.move(150.01);
+		for (const req of take()) dates(req);
+		assert.equal(layer.getCaptureState(), "empty");
+		assert.equal(take().length, 0, "a second empty answer settles");
+		map.move(150.02);
+		reply(take(), 10);
+		assert.equal(layer.redraws, 1);
+		assert.deepEqual(rasterIds(layer), [10, 10]);
+
+		// Off the map, an empty answer waits for the layer to come back.
+		map.move(152);
+		const old = take();
+		map.remove(layer);
+		map.move(152.05);
+		for (const req of old) dates(req);
+		assert.equal(take().length, 0);
+		map.add(layer);
+		reply(take(), 20);
+		assert.deepEqual(rasterIds(layer), [20, 20]);
+	});
+});
+
 test("an empty 3D catalog settles until a new tile needs a lookup", t => {
 	qldHarness(t, ({ layer, map, reply, take }) => {
 		map.add(layer);
