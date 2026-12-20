@@ -11,6 +11,7 @@ const { outputFiles: [bundle] } = await build({
 			export { LayerManagerUI } from "./ui/layer-manager-ui.js";
 			export { QldHistoricalLayerProvider } from "./providers/qld-imagery.js";
 			export { WaybackLayerProvider } from "./providers/wayback.js";
+			export { RoutePoiController } from "./providers/route-pois.js";
 			export { IntvlGlobalTilesLayerProvider } from "./providers/intvl-global.js";
 			export { createVexcelControl } from "./providers/vexcel.js";
 			export { makePanel } from "./lidar/panel.js";`,
@@ -196,9 +197,34 @@ try {
 	await clear.click();
 	await page.waitForFunction(() => window.saved === "" && board._highlight === "");
 	assert.equal(await page.evaluate(() => clicks), 0);
-	const prefs = await page.evaluate(() => {
+	const distances = await page.evaluate(() => {
 		board.remove();
 		probe.createVexcelControl().el.remove();
+		const ctl = new probe.RoutePoiController(m);
+		const plan = { unitsMetric: true, waypoints: [] };
+		ctl._plan = () => plan;
+		ctl._state = "active";
+		ctl._metricShown = true;
+		ctl._pois = [{ id: "water", type: "drinking_water", category: "water", name: "",
+			...m.getCenter(), passes: [{ along: 1609 }], offset: 25 }];
+		ctl._prefs.hidden = [];
+		ctl._renderMarkers();
+		const marker = ctl._markers.get("water");
+		marker.openPopup();
+		const box = marker.getPopup().getElement();
+		const button = box.querySelector(".dw-poi-add-btn");
+		button.focus();
+		const before = box.textContent;
+		plan.unitsMetric = false;
+		ctl._checkUnits();
+		const after = box.textContent, focused = box.querySelector(".dw-poi-add-btn") === document.activeElement;
+		ctl._group.remove();
+		return { before, after, focused };
+	});
+	assert.match(distances.before, /1\.6 km.*25 m/);
+	assert.match(distances.after, /1\.0 mi.*82 ft/);
+	assert.ok(distances.focused, "the waypoint button keeps focus while units change");
+	const prefs = await page.evaluate(() => {
 		const storage = new Map();
 		Object.defineProperty(window, "localStorage", { value: {
 			getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v),
@@ -233,5 +259,5 @@ try {
 	});
 	assert.deepEqual(prefs, { restored: true, stored: '["B"]', visible: true, checked: true, locked: true, hidden: 0 });
 	assert.deepEqual(errors, []);
-	console.log("QLD, Wayback and Vexcel date bars, LiDAR bar, INTVL rank, pin, focus, preferences and hit targets passed");
+	console.log("QLD, Wayback and Vexcel date bars, LiDAR bar, INTVL rank, pin, POI popup units, focus, preferences and hit targets passed");
 } finally { await browser.close(); }

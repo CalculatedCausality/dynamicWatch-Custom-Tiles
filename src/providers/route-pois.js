@@ -968,6 +968,16 @@ export class RoutePoiController {
 		if (metric === this._metricShown) return;
 		this._metricShown = metric;
 		this._relabelClimbs(metric);
+		// Leaflet evaluates the bound content when opened. Refresh visible
+		// content in place; keep keyboard focus through the popup's redraw.
+		for (const marker of this._markers.values()) {
+			if (marker.isTooltipOpen?.()) marker.getTooltip().update();
+			if (!marker.isPopupOpen?.()) continue;
+			const popup = marker.getPopup(), el = popup.getElement();
+			const focused = el.querySelector(".dw-poi-pop-actions :focus")?.tagName;
+			popup.update();
+			if (focused) el.querySelector(`.dw-poi-pop-actions ${focused}`)?.focus({ preventScroll: true });
+		}
 		if (this._summary && this._summary.found != null) {
 			const old = this._summary.text;
 			this._summary.text = this._summaryText(metric);
