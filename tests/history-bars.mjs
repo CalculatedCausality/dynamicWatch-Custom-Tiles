@@ -8,7 +8,7 @@ function events() {
 	return {
 		on(name, fn) { (map[name] ||= []).push(fn); return this; },
 		once(name, fn) { (map[name] ||= []).push(fn); return this; },
-		fire(name) { for (const fn of map[name] || []) fn.call(this); return this; },
+		fire(name) { for (const fn of map[name] || []) fn.call(this, { type: name }); return this; },
 	};
 }
 function withGlobals(values, fn) {
@@ -65,6 +65,227 @@ test("Wayback reports loading, empty and ready releases", () => {
 		failed.fire("add");
 		requests.at(-1).onload({ status: 500, responseText: "" });
 		assert.equal(failed.getHistState(), "empty", "a failed catalog is settled, not loading");
+	});
+});
+
+test("Wayback shows loading while a failed catalog is retried", () => {
+	const requests = [];
+	withGlobals({
+		L: { tileLayer: () => Object.assign(events(), { options: {}, setUrl() {} }) },
+		GM_getValue: () => null,
+		GM_setValue: () => {},
+		GM_xmlhttpRequest: (req) => { requests.push(req); return { abort() {} }; },
+	}, () => {
+		const layer = new WaybackLayerProvider().create();
+		layer.fire("add");
+		requests.pop().onload({ status: 500, responseText: "" });
+		assert.equal(layer.getHistState(), "empty");
+		layer.fire("add");
+		assert.equal(requests.length, 1, "re-adding retries the catalog");
+		assert.equal(layer.getHistState(), "loading");
+		requests.pop().onload({ status: 200, responseText:
+			'{"9":{"itemTitle":"World Imagery (Wayback 2024-01-01)"}}' });
+		assert.equal(layer.getHistState(), "ready");
+	});
+});
+
+test("Wayback's late catalog and date changes reach the 3D base", async (t) => {
+	const requests = [];
+	class TileLayer {
+		constructor(url, options) { Object.assign(this, events(), { _url: url, options }); }
+		setUrl(url) { this._url = url; return this; }
+	}
+	const globals = {
+		window: {},
+		L: { TileLayer, tileLayer: (url, options) => new TileLayer(url, options) },
+		GM_getValue: () => null,
+		GM_setValue: () => {},
+		GM_xmlhttpRequest: (req) => { requests.push(req); return { abort() {} }; },
+	};
+	Object.assign(globalThis, globals);
+	t.after(() => { for (const key of Object.keys(globals)) delete globalThis[key]; });
+	const { Mode3DController } = await import("../src/runtime/mode-3d.js");
+
+	const layer = new WaybackLayerProvider().create();
+	const map = { eachLayer: (fn) => fn(layer) };
+	const sources = new Map(), layers = new Set(["bg"]);
+	const mb = {
+		getSource: (id) => sources.get(id), getLayer: (id) => layers.has(id),
+		addSource: (id, source) => sources.set(id, source), removeSource: (id) => sources.delete(id),
+		addLayer: ({ id }) => layers.add(id), removeLayer: (id) => layers.delete(id),
+		getStyle: () => ({ layers: [...layers].map((id) => ({ id })) }), moveLayer() {},
+	};
+	const ctrl = Object.create(Mode3DController.prototype);
+	Object.assign(ctrl, { _mbMap: mb, _baseKey: "", _syncOverlays() {}, _renderLeafletShapes() {}, _renderRoute() {} });
+	const shown = () => sources.get("active-base")?.tiles[0].match(/\/tile\/(\d+)\//)?.[1];
+
+	layer.fire("add");
+	ctrl._wireReloadEvents(map, mb);
+	ctrl._fullResync(map, mb);
+	assert.equal(shown(), undefined, "nothing to mirror before the catalog");
+	requests.pop().onload({ status: 200, responseText: JSON.stringify({
+		22: { itemTitle: "World Imagery (Wayback 2024-01-01)" },
+		11: { itemTitle: "World Imagery (Wayback 2020-01-01)" },
+	}) });
+	assert.equal(shown(), "22", "the late catalog adds the base");
+	layer.setHistIdx(1);
+	assert.equal(shown(), "11", "the older date replaces it");
+});
+
+// Enough of Leaflet to follow tiles through moves, removal and re-adding.
+function qldHarness(t, fn) {
+	// setCapture waits 300 ms before it redraws.
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const requests = [];
+	const emitter = () => {
+		const map = new Map();
+		return {
+			on(name, f) { map.set(name, [...(map.get(name) || []), f]); return this; },
+			off(name, f) { map.set(name, (map.get(name) || []).filter((g) => g !== f)); return this; },
+			once(name, f) {
+				const g = (e) => { this.off(name, g); f.call(this, e); };
+				return this.on(name, g);
+			},
+			fire(name) { for (const f of map.get(name) || []) f.call(this, { type: name }); return this; },
+		};
+	};
+	class GridLayer {
+		constructor(options) { Object.assign(this, emitter(), { options, tiles: [], redraws: 0 }); }
+		onAdd() { this.addTile(); this.addTile(); }
+		addTile() {
+			const tile = { done: false };
+			this.tiles.push(tile);
+			tile.img = this.createTile({ z: 14, x: 1, y: 1 }, () => { tile.done = true; });
+			return tile;
+		}
+		redraw() {
+			if (!this._map) return this;
+			this.redraws++;
+			this.tiles = [];
+			GridLayer.prototype.onAdd.call(this);
+			return this;
+		}
+		static extend(proto) {
+			class Child extends this {}
+			Object.assign(Child.prototype, proto);
+			return Child;
+		}
+	}
+	const at = (lng) => ({ lat: -26.7, lng });
+	const map = Object.assign(emitter(), {
+		center: at(150),
+		getCenter() { return this.center; },
+		move(lng) { this.center = at(lng); this.fire("moveend"); },
+		add(layer) { layer._map = this; layer.onAdd(this); layer.fire("add"); },
+		remove(layer) { layer.tiles = []; layer._map = null; layer.fire("remove"); },
+	});
+	// Answer one location's two queries; its raster IDs start at `oid`.
+	const reply = (pair, oid) => {
+		assert.equal(pair.length, 2);
+		for (const req of pair) {
+			const ortho = req.url.includes("/AerialOrtho_AllUsers/");
+			req.onload(oid == null ? { status: 500, responseText: "" } : {
+				status: 200, responseText: JSON.stringify({ features: [{ attributes: {
+					objectid: ortho ? oid : oid + 1, capturestart: Date.UTC(ortho ? 2020 : 1960, 0, 1),
+				} }] }),
+			});
+		}
+	};
+	withGlobals({
+		L: { GridLayer },
+		document: { createElement: () => ({ setAttribute() {} }) },
+		GM_getValue: () => null,
+		GM_setValue: () => {},
+		GM_xmlhttpRequest: (req) => { requests.push(req); return { abort() {} }; },
+	}, () => fn({
+		layer: new QldHistoricalLayerProvider(null).create(), map, reply, requests,
+		take: () => requests.splice(0),
+	}));
+}
+const rasterIds = (layer) => layer.tiles.map(({ img }) =>
+	img.src ? JSON.parse(new URL(img.src).searchParams.get("mosaicRule")).lockRasterIds[0] : null);
+
+for (const oldFirst of [true, false]) {
+	test(`Queensland ignores the old place's reply when it lands ${oldFirst ? "first" : "last"}`, (t) => {
+		qldHarness(t, ({ layer, map, reply, take }) => {
+			map.add(layer);
+			const old = take();
+			map.move(152);
+			const current = take();
+			assert.match(decodeURIComponent(current[0].url), /"x":152/);
+			if (oldFirst) {
+				reply(old, 10);
+				assert.equal(layer.getCaptureState(), "loading");
+				layer.addTile();
+				assert.equal(take().length, 0, "the current query is still the one in flight");
+				reply(current, 20);
+			} else {
+				reply(current, 20);
+				reply(old, 10);
+			}
+			assert.ok(rasterIds(layer).every((id) => id === 20), String(rasterIds(layer)));
+			assert.equal(layer.getCaptureDate(), "2020-01-01");
+			layer.setCapture(1);
+			t.mock.timers.tick(300);
+			assert.deepEqual(rasterIds(layer), [21, 21], "scrubbing uses the new place's rasters");
+		});
+	});
+}
+
+test("Queensland starts again when re-added somewhere else, and keeps the date nearby", (t) => {
+	qldHarness(t, ({ layer, map, reply, take }) => {
+		map.add(layer);
+		reply(take(), 10);
+		layer.setCapture(1);
+		t.mock.timers.tick(300);
+		const redraws = layer.redraws;
+		map.remove(layer);
+		map.move(150.05);
+		map.add(layer);
+		assert.equal(take().length, 0);
+		assert.deepEqual(rasterIds(layer), [11, 11], "a short move keeps the chosen date");
+
+		map.remove(layer);
+		map.move(152);
+		map.add(layer);
+		assert.equal(layer.getCaptureState(), "loading");
+		assert.deepEqual(rasterIds(layer), [null, null], "nothing from the old place is drawn");
+		reply(take(), 20);
+		assert.deepEqual(rasterIds(layer), [20, 20]);
+		assert.equal(layer.redraws, redraws);
+
+		// Moving while off, with a query still running.
+		map.move(154);
+		const old = take();
+		map.remove(layer);
+		map.move(156);
+		map.add(layer);
+		const current = take();
+		reply(old, 30);
+		reply(current, 40);
+		assert.deepEqual(rasterIds(layer), [40, 40]);
+	});
+});
+
+test("Queensland repaints its blank tiles once when a later lookup succeeds", (t) => {
+	qldHarness(t, ({ layer, map, reply, take }) => {
+		map.add(layer);
+		reply(take());
+		assert.equal(layer.getCaptureState(), "empty");
+		assert.ok(layer.tiles.every((tile) => tile.done));
+		map.move(150.02);
+		layer.addTile();
+		reply(take());
+		assert.equal(layer.redraws, 0, "another failure must not start a redraw loop");
+		const edge = layer.addTile();
+		reply(take(), 10);
+		assert.equal(layer.getCaptureState(), "ready");
+		assert.equal(layer.redraws, 1);
+		assert.equal(edge.img.src, undefined, "a tile about to be replaced is not downloaded");
+		assert.deepEqual(rasterIds(layer), [10, 10]);
+		layer.addTile();
+		assert.equal(layer.redraws, 1);
+		assert.equal(take().length, 0);
 	});
 });
 

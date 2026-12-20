@@ -76,6 +76,26 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		this._lastCenter = null;
 		this._gridLayerRef = null;
 		this._queryDone = false;
+		this._queryId = 0;
+	}
+
+	// Forget the captures once the map is somewhere else. Returns whether it did.
+	_resetIfMoved(map) {
+		if (!this._lastCenter) return false;
+		const c = map.getCenter();
+		const dist =
+			Math.abs(c.lng - this._lastCenter.lng) +
+			Math.abs(c.lat - this._lastCenter.lat);
+		if (dist <= 0.1) return false;
+		this._queryId++; // replies still on their way are for the old place
+		this._currentOid = null;
+		this._captures = [];
+		this._captureIdx = 0;
+		this._fetching = false;
+		this._fetchPending = [];
+		this._lastCenter = null;
+		this._queryDone = false;
+		return true;
 	}
 
 	_queryCatalog(map, cb) {
@@ -86,6 +106,7 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		this._fetchPending.push(cb);
 		if (this._fetching) return;
 		this._fetching = true;
+		const queryId = ++this._queryId;
 
 		const c = map.getCenter();
 		this._lastCenter = c;
@@ -126,6 +147,8 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		let photosCaptures = null;
 
 		const finish = () => {
+			// An earlier lookup here found nothing, so its tiles were left blank.
+			const wasEmpty = this._queryDone && !this._captures.length;
 			this._fetching = false;
 			this._queryDone = true;
 			const all = [...(orthoCaptures || []), ...(photosCaptures || [])];
@@ -152,11 +175,16 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 			this._captureIdx = 0;
 			this._currentOid =
 				(this._captures[0] && this._captures[0].objectid) || null;
+			const repaint = wasEmpty && this._currentOid !== null;
+			// The redraw replaces the waiting tiles too; don't download them twice.
+			if (repaint) this._captureGeneration++;
 			this._fetchPending.splice(0).forEach((fn) => fn(this._currentOid));
 			if (this._gridLayerRef) this._gridLayerRef.fire("capturechange");
+			if (repaint && this._gridLayerRef) this._gridLayerRef.redraw();
 		};
 
 		const tryFinish = () => {
+			if (queryId !== this._queryId) return;
 			if (orthoCaptures !== null && photosCaptures !== null) finish();
 		};
 
@@ -229,6 +257,12 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		const TILE_PX = 256;
 
 		const QldHistGrid = L.GridLayer.extend({
+			onAdd(map) {
+				// The map may have moved while this layer was off. Check before
+				// Leaflet creates the first tiles.
+				provider._resetIfMoved(map);
+				return L.GridLayer.prototype.onAdd.call(this, map);
+			},
 			createTile(coords, done) {
 				const img = document.createElement("img");
 				img.setAttribute("role", "presentation");
@@ -406,24 +440,9 @@ export class QldHistoricalLayerProvider extends LayerProvider {
 		gridLayer.on("add", function () {
 			const m = this._map;
 			const onMoveEnd = () => {
-				if (!provider._lastCenter) return;
-				const c = m.getCenter();
-				const dist =
-					Math.abs(c.lng - provider._lastCenter.lng) +
-					Math.abs(c.lat - provider._lastCenter.lat);
-				if (dist > 0.1) {
-					provider._currentOid = null;
-					provider._captures = [];
-					provider._captureIdx = 0;
-					provider._fetching = false;
-					provider._fetchPending = [];
-					provider._lastCenter = null;
-					provider._queryDone = false;
-					if (provider._gridLayerRef) {
-						provider._gridLayerRef.fire("capturechange");
-						provider._gridLayerRef.redraw();
-					}
-				}
+				if (!provider._resetIfMoved(m)) return;
+				gridLayer.fire("capturechange");
+				gridLayer.redraw();
 			};
 			m.on("moveend", onMoveEnd);
 			this.once("remove", () => m.off("moveend", onMoveEnd));

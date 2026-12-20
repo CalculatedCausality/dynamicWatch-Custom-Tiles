@@ -24,6 +24,7 @@ export class WaybackLayerProvider extends LayerProvider {
 	_fetchCatalog() {
 		if (this._fetching || this._releases) return;
 		this._fetching = true;
+		this._failed = false;
 		cachedFetch(
 			"wayback_catalog",
 			24 * 3600 * 1000,
@@ -74,6 +75,8 @@ export class WaybackLayerProvider extends LayerProvider {
 		});
 		wireOverzoomFallback(layer);
 		this._layerRef = layer;
+		// The 3D base follows the release URL, including a late catalog.
+		layer._dwMb3DReloadOn = ["histchange"];
 
 		layer.getHistCount = () =>
 			provider._releases ? provider._releases.length : 0;
