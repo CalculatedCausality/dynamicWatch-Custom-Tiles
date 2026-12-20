@@ -93,14 +93,18 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 				this._queue = [];
 				this._tries = {};
 				this._busy = null;
+				this._busyKey = null;
+				this._retryTimer = null;
 				map.on("moveend", this._update, this);
 				this._update();
 			},
 			onRemove(map) {
 				map.off("moveend", this._update, this);
 				if (this._busy) { gmCancel(this._busy); this._busy = null; }
+				this._busyKey = null;
 				this._queue = [];
 				clearTimeout(this._retryTimer);
+				this._retryTimer = null;
 				this._note(false);
 				if (this._group) { this._group.remove(); this._group = null; }
 			},
@@ -111,17 +115,26 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 				if (this._noteEl) this._noteEl.textContent = text ||
 					"Loading old railways from OpenStreetMap… (slow the first time; kept for a month)";
 			},
+			// Keys of the squares on screen; none below the minimum zoom.
+			_inView() {
+				const map = this._map;
+				if (!map || map.getZoom() < CFG.OLD_RAIL_MIN_ZOOM) return [];
+				const b = map.getBounds();
+				return railTilesFor({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() })
+					.map(([x, y]) => `${x}/${y}`);
+			},
 			_update() {
 				const map = this._map;
+				// Only squares in the current view wait their turn. One already
+				// loading carries on, since its answer is kept for a month.
+				this._queue = [];
 				if (!map || map.getZoom() < CFG.OLD_RAIL_MIN_ZOOM) { this._group && this._group.clearLayers(); this._drawn.clear(); return; }
-				const b = map.getBounds();
-				const want = railTilesFor({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() });
+				const want = this._inView();
 				const now = Date.now();
-				for (const [x, y] of want) {
-					const k = `${x}/${y}`;
+				for (const k of want) {
 					const hit = this._cache[k];
 					if (hit && now - hit.t < KEEP_MS) this._draw(k, hit.r);
-					else if (!this._queue.includes(k)) this._queue.push(k);
+					else if (k !== this._busyKey) this._queue.push(k);
 				}
 				this._next();
 			},
@@ -133,6 +146,7 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 				const k = this._queue.shift();
 				const [x, y] = k.split("/").map(Number);
 				this._note(true);
+				this._busyKey = k;
 				this._busy = gmGet(CFG.OVERPASS_URL, {
 					method: "POST", timeout: 90000,
 					// Overpass refuses unidentified browser requests (406); it accepts
@@ -140,7 +154,7 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 					headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: "https://dynamic.watch/" },
 					data: "data=" + encodeURIComponent(railQuery(railTileBox(x, y))),
 				}, (err, r) => {
-					this._busy = null;
+					this._busy = this._busyKey = null;
 					if (!this._map) return;
 					let ok = false;
 					if (!err && r && r.status === 200) {
@@ -156,13 +170,18 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 						// Overpass is shared and often busy: try the square again after
 						// 30, 60 and 90 s, then leave it until the map is next moved.
 						const n = (this._tries[k] = (this._tries[k] || 0) + 1);
+						const wanted = this._inView().includes(k);
 						if (n <= 3) {
-							this._queue.unshift(k);
-							this._note(true, `OpenStreetMap is busy; trying the old railways again in ${30 * n} s…`);
+							// The wait is for the server's sake, so it applies even if this
+							// square has since left the view and won't be asked for again.
+							if (wanted) this._queue.unshift(k);
+							if (this._queue.length) this._note(true, `OpenStreetMap is busy; trying the old railways again in ${30 * n} s…`);
+							else this._note(false);
 							this._retryTimer = setTimeout(() => { this._retryTimer = null; this._next(); }, 30000 * n);
 							return;
 						}
 						delete this._tries[k];
+						if (!wanted) { this._next(); return; }
 						this._note(true, "Couldn't load old railways from OpenStreetMap; move the map to try again.");
 						setTimeout(() => { if (!this._busy && !this._retryTimer) this._note(false); }, 8000);
 						// Keep the message up unless other squares are still waiting.
@@ -172,7 +191,7 @@ export class OldRailwaysLayerProvider extends LayerProvider {
 				});
 			},
 			_draw(k, rails) {
-				if (this._drawn.has(k) || !this._group) return;
+				if (this._drawn.has(k) || !this._group || this._map.getZoom() < CFG.OLD_RAIL_MIN_ZOOM) return;
 				this._drawn.add(k);
 				for (const r of rails) {
 					L.polyline(r.g, { pane: PANE, color: "#fff", weight: 6, opacity: 0.7, interactive: false }).addTo(this._group);

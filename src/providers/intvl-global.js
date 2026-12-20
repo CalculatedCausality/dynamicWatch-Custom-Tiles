@@ -254,16 +254,19 @@ export class IntvlGlobalTilesLayerProvider extends LayerProvider {
 					container.removeEventListener("contextmenu", this._onPressContext, true);
 					map.off("dragstart zoomstart", this._onPressDragStart);
 				}
-				this.off("tileunload", this._onTileUnload);
 				clearTimeout(this._boardTimer);
 				if (this._onViewChange) map.off("moveend", this._onViewChange);
 				if (this._lb) { this._lb.remove(); this._lb = null; }
 				this._clearTooltip();
 				this._tooltip = null;
+				// Unload the tiles while the handler is still attached, so it
+				// cancels their requests. A late reply would otherwise replace the
+				// next visit's tile with a canvas that is no longer on the map.
+				L.GridLayer.prototype.onRemove.call(this, map);
+				this.off("tileunload", this._onTileUnload);
 				this._tileFeatures && this._tileFeatures.clear();
 				this._tileCtx && this._tileCtx.clear();
 				this._highlight = "";
-				L.GridLayer.prototype.onRemove.call(this, map);
 			},
 
 			_cancelPress() {

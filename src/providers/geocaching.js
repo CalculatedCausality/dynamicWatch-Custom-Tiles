@@ -289,6 +289,9 @@ export class GeocachingLayerProvider extends LayerProvider {
 				const map = this._map;
 				if (!map || !this._group) return;
 				if (map.getZoom() < MIN_ZOOM) {
+					this._gen++;
+					for (const h of this._inflight) gmCancel(h);
+					this._inflight.clear();
 					this._group.clearLayers();
 					this._tileGroups.clear();
 					this._byCode.clear();
@@ -416,11 +419,16 @@ export class GeocachingLayerProvider extends LayerProvider {
 				// Already on screen (e.g. a late fetch resolving for a tile
 				// that's still visible) — don't double-render.
 				if (this._tileGroups.has(tileKey)) return;
+				// A reply can land after the zoom has changed but before _fetch
+				// has caught up. Drawing it now would leave the wrong kind of
+				// marker on a tile counted as done, so leave it in tileCache for
+				// the _fetch that follows every zoom.
+				const zoom = this._map ? this._map.getZoom() : 0;
+				if (zoom < MIN_ZOOM || (zoom > FETCH_MAX_Z) !== this._pinMode) return;
 				// z14+: the raster is hidden (past native zoom), so
 				// markers carry the visible pin. z<=13: transparent
 				// hit-areas over the raster icons.
-				const pinMode = !!this._map &&
-					this._map.getZoom() > FETCH_MAX_Z;
+				const pinMode = this._pinMode;
 				// Per-tile sub-group: removed wholesale when the tile
 				// scrolls out of view (see _fetch's incremental diff).
 				const tileGroup = L.layerGroup();
