@@ -7,7 +7,7 @@ import {
 } from "../src/utils/route-geometry.js";
 import {
 	RoutePoiController, SUPPLY_GAPS, classifyPoi, decodePoiTile, findRoutePois, formatRange, tileLines,
-	formatRouteDistance, selectRoutePois, supplyGap, waypointName,
+	formatRouteDistance, planUpAhead, selectRoutePois, supplyGap, waypointName,
 	loadPrefs, parseSurveyMarks, routeBox, surveyMarkQueryUrls,
 } from "../src/providers/route-pois.js";
 
@@ -259,6 +259,26 @@ test("route selection merges tile duplicates, drops bus shelters and orders by d
 	assert.ok(Math.abs(kept[0].along - 1000) < 5 && Math.abs(kept[0].offset - 50) < 2);
 	assert.equal(new Set(kept.map((p) => p.id)).size, 3);
 	assert.equal(kept[2].name, "Lookout hut");
+});
+
+test("Build Up Ahead doesn't thin stops on separate lines against each other", () => {
+	// Two unconnected lines 5 km apart: distance along the route runs straight
+	// on from the end of the first to the start of the second.
+	const line = (m) => [[east(m), north(0)[1]], [east(m), north(2)[1]]];
+	const route = measureRoute(routeParts([line(0), line(5000)]));
+	const poi = (type, category, km, m) => ({ type, category, name: "", ele: null, lat: north(km)[1], lng: east(m) });
+	const pois = selectRoutePois([{ pois: [
+		poi("drinking_water", "water", 1.97, 40), poi("parking", "parking", 1.93, -60),
+		poi("toilets", "toilets", 0.03, 5040), poi("parking", "parking", 0.06, 4910),
+	] }], route, 100);
+	const wanted = planUpAhead(pois, []);
+	assert.deepEqual(wanted.add.map((p) => p.type), ["drinking_water", "toilets"]);
+	assert.equal(wanted.skipped, 2, "each car park still gives way to the stop beside it");
+	// Your own waypoint on the first line's tap leaves the second line alone.
+	const tap = pois.find((p) => p.type === "drinking_water");
+	const yours = planUpAhead(pois, [{ id: "a", lat: tap.lat, lng: tap.lng, name: "Refill", mine: false }]);
+	assert.deepEqual(yours.add.map((p) => p.type), ["toilets"]);
+	assert.deepEqual(yours.remove, []);
 });
 
 test("waypoint names fit dynamic.watch's limit and fall back to the POI type", () => {

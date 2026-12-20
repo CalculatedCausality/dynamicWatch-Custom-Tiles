@@ -358,16 +358,26 @@ export function waypointPriority(poi) {
 	return TYPE_PRIORITY[poi.type] ?? CATEGORY_PRIORITY[poi.category] ?? 7;
 }
 
+// Whether two stops share a stretch of `windowM` metres. Distance along the
+// route runs on from one separate line to the next, so stops either side of
+// that jump can be kilometres apart: on one line they are never farther apart
+// than the stretch plus their own distances off the route.
+function sameStretch(a, b, windowM) {
+	if (Math.abs(a.along - b.along) > windowM) return false;
+	const off = (poi) => poi.passes?.[0]?.offset ?? poi.offset ?? 0;
+	// 5% slack: offsets are measured on a flat approximation.
+	return haversine([a.lng, a.lat], [b.lng, b.lat]) <= (windowM + off(a) + off(b)) * 1.05;
+}
+
 export function thinClusters(candidates, taken = [], windowM = 100) {
-	const stops = taken.map((poi) => poi.along);
 	const pool = (candidates || [])
 		.map((poi, index) => ({ poi, index }))
-		.filter(({ poi }) => !stops.some((along) => Math.abs(poi.along - along) <= windowM))
+		.filter(({ poi }) => !taken.some((stop) => sameStretch(poi, stop, windowM)))
 		.sort((a, b) => waypointPriority(a.poi) - waypointPriority(b.poi) ||
 			a.poi.along - b.poi.along || a.index - b.index);
 	const keep = [];
 	for (const { poi } of pool) {
-		if (keep.some((chosen) => Math.abs(chosen.along - poi.along) <= windowM)) continue;
+		if (keep.some((chosen) => sameStretch(chosen, poi, windowM))) continue;
 		keep.push(poi);
 	}
 	return keep.sort((a, b) => a.along - b.along);
