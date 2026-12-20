@@ -247,6 +247,9 @@ export class LayerManagerUI {
 			this._setupMenuHeader();
 			this._ready = true;
 			this.refresh();
+			// Leaflet keeps its labels when the user picks a base from the list,
+			// so a hidden base they just left would otherwise stay listed.
+			this._ctrl._map?.on("baselayerchange", () => this.applyArchived());
 		}, 0);
 	}
 }

@@ -435,3 +435,34 @@ test("INTVL runners level on area and count share a place in a steady order", ()
 	const split = [territory("e", 15, 153.1, "e1"), territory("e", 15, 153.1, "e2")];
 	assert.deepEqual(order([...tied, ...split]), ["1a", "2e", "3b", "3c", "5d"], "more territories goes first");
 });
+
+/* -- Layer manager --------------------------------------------------------- */
+
+test("a base hidden in another tab leaves Map Type when the user switches away", async (t) => {
+	setUp(t);
+	const { LayerManagerUI } = await import("../src/ui/layer-manager-ui.js");
+	const { CFG } = await import("../src/config.js");
+	globalThis.localStorage = { getItem: (key) => key === CFG.ARCHIVE_KEY ? '["A"]' : null };
+	t.after(() => { delete globalThis.localStorage; });
+	const items = ["A", "B"].map((name) => ({ name, layer: {} }));
+	const labels = items.map(({ name }) => ({ dataset: { dwName: name }, style: {}, querySelector: () => ({ textContent: name }) }));
+	const base = {
+		querySelector: () => ({}),
+		querySelectorAll: (selector) => selector === "label" ? labels : [],
+	};
+	const map = new TestMap(11, boardView);
+	let active = items[0].layer;
+	map.hasLayer = (layer) => layer === active;
+	const manager = new LayerManagerUI({
+		_layers: items, _map: map,
+		getContainer: () => ({ querySelector: (s) => s === ".leaflet-control-layers-base" ? base : null }),
+	});
+	manager.setup();
+	t.mock.timers.tick(0);
+	const displays = () => labels.map((label) => label.style.display);
+	assert.deepEqual(displays(), ["", ""], "the base in use stays listed");
+	// Leaflet does not rebuild its list when the change came from a click on it.
+	active = items[1].layer;
+	map.fire("baselayerchange", items[1]);
+	assert.deepEqual(displays(), ["none", ""]);
+});

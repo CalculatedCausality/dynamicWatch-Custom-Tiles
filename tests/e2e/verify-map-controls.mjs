@@ -242,6 +242,8 @@ try {
 		m.addLayer(layers.B);
 		const stored = storage.get(key);
 		const manager = new probe.LayerManagerUI(ctrl);
+		window.manager = manager;
+		manager.setup();
 		let groups = JSON.stringify([groupA.header]);
 		window.GM_getValue = () => groups;
 		window.GM_setValue = (_, value) => { groups = value; };
@@ -258,6 +260,21 @@ try {
 		return { restored, stored, visible, checked: input.checked, locked: input.disabled, hidden: manager.getArchived().size };
 	});
 	assert.deepEqual(prefs, { restored: true, stored: '["B"]', visible: true, checked: true, locked: true, hidden: 0 });
+	await page.waitForFunction(() => manager._ready);
+	await page.evaluate(() => {
+		manager.closePanel();
+		// Another tab hides the active base. It stays visible only until we switch.
+		manager.saveArchived(new Set(["Base"]));
+		manager.openPanel();
+		manager.closePanel();
+	});
+	const baseLabel = page.locator(".leaflet-control-layers-base label").filter({ hasText: /^\s*Base\s*$/ });
+	assert.ok(await baseLabel.isVisible());
+	const group = page.locator(".leaflet-control-layers-base .dw-layer-group").first();
+	await group.locator(".dw-layer-group-header").click();
+	await group.locator("label").first().click();
+	assert.equal(await baseLabel.count(), 1);
+	assert.ok(await baseLabel.isHidden(), "switching maps reapplies the saved preference");
 	assert.deepEqual(errors, []);
 	console.log("QLD, Wayback and Vexcel date bars, LiDAR bar, INTVL rank, pin, POI popup units, focus, preferences and hit targets passed");
 } finally { await browser.close(); }
