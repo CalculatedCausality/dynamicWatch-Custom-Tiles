@@ -441,6 +441,7 @@ function fakePlanner(routeId) {
 		},
 		undo({ replay = true } = {}) {
 			const { waypoints } = this.undoStack.pop();
+			for (const w of this.waypoints) this.map?.fire("layerremove", { layer: w.marker });
 			this.waypoints = [];
 			for (const { location, name } of waypoints) {
 				// Native Undo calls addWaypoint, recording each partial restore.
@@ -463,6 +464,7 @@ function fakePlanner(routeId) {
 			const w = this.makeWaypoint(latLng, name);
 			this.setUndoPoint();
 			this.waypoints.push(w);
+			this.map?.fire("layeradd", { layer: w.marker });
 			return w;
 		},
 		removeWaypoint(id) {
@@ -540,6 +542,85 @@ function withPlanner(routeId, fn) {
 		fn(ctl, plan, store);
 	} finally { delete globalThis.window; delete globalThis.GM_getValue; delete globalThis.GM_setValue; }
 }
+
+// The planner fires Leaflet events synchronously, then returns to the browser
+// before the next press of Undo, even for a rapid double click.
+async function withMapUndo(fn) {
+	const plan = fakePlanner("native");
+	const events = new Map();
+	const map = plan.map = {
+		on(names, f) {
+			for (const name of names.split(" ")) {
+				if (!events.has(name)) events.set(name, new Set());
+				events.get(name).add(f);
+			}
+		},
+		off(names, f) { for (const name of names.split(" ")) events.get(name)?.delete(f); },
+		fire(name, e) { for (const f of events.get(name) || []) f(e); },
+	};
+	globalThis.window = { leafletPlan: plan, confirm: () => true };
+	try {
+		const ctl = new RoutePoiController(map);
+		ctl._renderPanel = () => {};
+		ctl._prefs.hidden = [];
+		ctl._pois = [item("wc", "toilets", "toilets", 1000), item("park", "parking", "parking", 3000)];
+		await fn(ctl, plan);
+	} finally { delete globalThis.window; }
+}
+
+test("consecutive native Undos reverse whole script edits, preserving earlier planner history", async () => {
+	await withMapUndo(async (ctl, plan) => {
+		plan.addWaypoint([0, 0], "My stop");
+		const older = plan.undoStack[0];
+		ctl._buildUpAhead();
+		const built = plan.waypoints.map(w => w.name);
+		const buildStep = plan.undoStack[1];
+		ctl._prefs.hidden = ["toilets"];
+		ctl._buildUpAhead();
+		plan.undo();
+		await Promise.resolve();
+		assert.deepEqual(plan.waypoints.map(w => w.name), built);
+		assert.equal(plan.undoStack.length, 2);
+		assert.equal(plan.undoStack[1], buildStep);
+		plan.undo();
+		await Promise.resolve();
+		assert.deepEqual(plan.waypoints.map(w => w.name), ["My stop"]);
+		assert.equal(plan.undoStack.length, 1);
+		assert.equal(plan.undoStack[0], older);
+		assert.deepEqual(ctl._mine(), []);
+	});
+});
+
+test("keep history for native edits, unexpected snapshots and changes following Undo", async () => {
+	for (const change of ["native edit", "different stop", "different location", "new edit", "route switch", "other history"]) {
+		await withMapUndo(async (ctl, plan) => {
+			plan.addWaypoint([0, 0], "My stop");
+			ctl._buildUpAhead();
+			if (change === "native edit") plan.addWaypoint([1, 1], "Later");
+			else ctl._removeWaypoint(ctl._pois[0]);
+			plan.undo();
+			if (change === "different stop") plan.undoStack.at(-1).waypoints[0].name = "Other";
+			if (change === "different location") plan.undoStack.at(-1).waypoints[0].location[1] += 0.001;
+			if (change === "new edit") plan.addWaypoint([1, 1], "Later");
+			if (change === "route switch") plan.routeId = "another";
+			if (change === "other history") plan.undoStack[1] = { waypoints: [] };
+			const history = plan.undoStack.slice();
+			await Promise.resolve();
+			assert.deepEqual(plan.undoStack, history, change);
+		});
+	}
+});
+
+test("undoing the first script edit does not leave a partial plan to undo", async () => {
+	await withMapUndo(async (ctl, plan) => {
+		plan.waypoints.push(plan.makeWaypoint([0, 0], "Original"));
+		ctl._buildUpAhead();
+		plan.undo();
+		await Promise.resolve();
+		assert.equal(plan.undoStack.length, 0);
+		assert.deepEqual(plan.waypoints.map(w => w.name), ["Original"]);
+	});
+});
 
 test("Undo of a rebuild restores which stops belong to Up Ahead, including after reopening", () => {
 	withPlanner("rebuild", (ctl, plan) => {

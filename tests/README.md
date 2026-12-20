@@ -101,6 +101,8 @@ keeping one waypoint per 100 m on each pass when adding in bulk, recognising nam
 script wrote, and Build Up Ahead (which waypoints it adds, keeps and removes,
 and that a build is one Undo step). It also checks rebuilding after Undo with
 recreated markers, manually replaced stops, shared locations and changes of route.
+Consecutive Undo tests replay the planner's partial waypoint snapshots and
+check that earlier edits and unrelated history remain intact.
 `planner-toolbar.mjs` covers how the script's toolbar buttons are inserted so
 they are spaced like dynamic.watch's own, and how they get the site's hover
 label (with a plain title where that isn't available). `mode-3d-sync.mjs` covers how 3D Mode

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.11
+// @version      7.42.12
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -19461,6 +19461,16 @@
   function waypointEntry(lat, lng, name) {
     return [Number(lat.toFixed(6)), Number(lng.toFixed(6)), name];
   }
+  function isWaypointReplay({ stack, base, point, before }) {
+    const saved = point?.waypoints;
+    return Array.isArray(saved) && saved.length === before.length && before.every((_, i) => {
+      const partial = stack[base + i]?.waypoints;
+      return Array.isArray(partial) && partial.length === i && partial.every((wp, j) => {
+        const old = saved[j];
+        return wp?.name === old?.name && wp?.location?.length === 2 && old?.location?.length === 2 && wp.location[0] === old.location[0] && wp.location[1] === old.location[1];
+      });
+    });
+  }
   function loadAddedLedger() {
     try {
       const all = JSON.parse(GM_getValue(CFG.ROUTE_POI_ADDED_KEY, "{}"));
@@ -19517,6 +19527,16 @@
       this._onTerrain = () => this._checkTerrain();
       this._ledger = null;
       this._waypointUndo = [];
+      this._onUndoLayer = () => {
+        const step = this._waypointUndo[this._waypointUndo.length - 1];
+        if (!step || step.pending || step.stack[step.base] === step.point) return;
+        step.pending = true;
+        const start = step.stack.length === step.base || step.stack.length === step.base + 1;
+        queueMicrotask(() => {
+          step.pending = false;
+          this._syncWaypointUndo(void 0, start ? step : null);
+        });
+      };
       this._onMapLayers = () => {
         clearTimeout(this._syncTimer);
         this._syncTimer = setTimeout(() => this._syncAdded(), 200);
@@ -20053,13 +20073,14 @@
     // The planner recreates the markers on Undo. Restore ownership only when
     // it popped our step and brought back the whole previous set of stops.
     // A familiar name or a new marker at the same spot isn't evidence of Undo.
-    _syncWaypointUndo(here) {
+    _syncWaypointUndo(here, observed) {
       const history = this._waypointUndo;
       if (!history.length) return;
       const stack = this._plan()?.undoStack;
       const last = history[history.length - 1];
       if (last.stack !== stack || last.key !== this._routeKey()) {
         history.length = 0;
+        this._map.off?.("layeradd layerremove", this._onUndoLayer);
         return;
       }
       let step;
@@ -20069,12 +20090,16 @@
         step = history.pop();
       }
       if (!step) return;
+      if (!history.length) this._map.off?.("layeradd layerremove", this._onUndoLayer);
       here ?? (here = this._waypointList());
       const replay = stack.length === step.base + here.length && here.every((_, i) => stack[step.base + i]?.waypoints?.length === i);
       const restored = (stack.length === step.base || replay) && stack[step.base - 1] === step.previous && here.length === step.before.length && here.every(({ lat, lng, name }, i) => {
         const old = step.before[i];
         return old.lat === lat && old.lng === lng && old.name === name;
       });
+      if (step === observed && restored && replay && here.length && isWaypointReplay(step)) {
+        stack.splice(step.base, here.length);
+      }
       const current = this._mine();
       this._ledger.list = restored ? step.mine : current.filter((entry) => step.mine.some((old) => this._sameWaypoint(old, { lat: entry[0], lng: entry[1], name: entry[2] })));
       this._saveMine();
@@ -20101,6 +20126,7 @@
         if (stack && stack.length === base + 1) {
           const before = records.map(({ lat, lng, name }) => ({ lat, lng, name }));
           const mine = records.filter((r) => r.mine).map((r) => waypointEntry(r.lat, r.lng, r.name));
+          if (!this._waypointUndo.length) this._map.on?.("layeradd layerremove", this._onUndoLayer);
           this._waypointUndo.push({ stack, key: this._routeKey(), base, previous, point: stack[base], before, mine });
         }
       }

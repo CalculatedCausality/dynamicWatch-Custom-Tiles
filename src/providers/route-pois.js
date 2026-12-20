@@ -750,6 +750,20 @@ function waypointEntry(lat, lng, name) {
 	return [Number(lat.toFixed(6)), Number(lng.toFixed(6)), name];
 }
 
+// Each snapshot made by native Undo contains a prefix of the original
+// waypoints. Never shorten the history on the strength of counts alone.
+function isWaypointReplay({ stack, base, point, before }) {
+	const saved = point?.waypoints;
+	return Array.isArray(saved) && saved.length === before.length && before.every((_, i) => {
+		const partial = stack[base + i]?.waypoints;
+		return Array.isArray(partial) && partial.length === i && partial.every((wp, j) => {
+			const old = saved[j];
+			return wp?.name === old?.name && wp?.location?.length === 2 && old?.location?.length === 2 &&
+				wp.location[0] === old.location[0] && wp.location[1] === old.location[1];
+		});
+	});
+}
+
 // The waypoints the script added, per route, as [lat, lng, name]. The planner
 // saves only a waypoint's position and name, so this is how a later visit
 // tells its own waypoints from yours. "new" holds an unsaved route's.
@@ -813,6 +827,18 @@ export class RoutePoiController {
 		this._onTerrain = () => this._checkTerrain();
 		this._ledger = null;
 		this._waypointUndo = [];
+		// Undo restores all markers synchronously. Check once after that replay,
+		// before a second click, even with the POI panel closed.
+		this._onUndoLayer = () => {
+			const step = this._waypointUndo[this._waypointUndo.length - 1];
+			if (!step || step.pending || step.stack[step.base] === step.point) return;
+			step.pending = true;
+			const start = step.stack.length === step.base || step.stack.length === step.base + 1;
+			queueMicrotask(() => {
+				step.pending = false;
+				this._syncWaypointUndo(undefined, start ? step : null);
+			});
+		};
 		// Undo, deleting a waypoint or reloading the plan swaps planner markers;
 		// re-derive which POIs are waypoints after any marker change.
 		this._onMapLayers = () => {
@@ -1396,13 +1422,14 @@ export class RoutePoiController {
 	// The planner recreates the markers on Undo. Restore ownership only when
 	// it popped our step and brought back the whole previous set of stops.
 	// A familiar name or a new marker at the same spot isn't evidence of Undo.
-	_syncWaypointUndo(here) {
+	_syncWaypointUndo(here, observed) {
 		const history = this._waypointUndo;
 		if (!history.length) return;
 		const stack = this._plan()?.undoStack;
 		const last = history[history.length - 1];
 		if (last.stack !== stack || last.key !== this._routeKey()) {
 			history.length = 0;
+			this._map.off?.("layeradd layerremove", this._onUndoLayer);
 			return;
 		}
 		let step;
@@ -1412,6 +1439,7 @@ export class RoutePoiController {
 			step = history.pop();
 		}
 		if (!step) return;
+		if (!history.length) this._map.off?.("layeradd layerremove", this._onUndoLayer);
 		here ??= this._waypointList();
 		// Native Undo replays addWaypoint, pushing snapshots of 0, 1, …,
 		// n - 1 stops. Some planners just pop the entry. Neither rounds stops.
@@ -1422,6 +1450,11 @@ export class RoutePoiController {
 				const old = step.before[i];
 				return old.lat === lat && old.lng === lng && old.name === name;
 			});
+		// Leave every earlier edit in place. Otherwise the next Undo would
+		// restore a partial snapshot, dropping the last stop of this one.
+		if (step === observed && restored && replay && here.length && isWaypointReplay(step)) {
+			stack.splice(step.base, here.length);
+		}
 		// A different edit can follow Undo before the next marker refresh.
 		// In that case discard undone additions, but don't claim any new stops.
 		const current = this._mine();
@@ -1444,6 +1477,7 @@ export class RoutePoiController {
 			if (stack && stack.length === base + 1) {
 				const before = records.map(({ lat, lng, name }) => ({ lat, lng, name }));
 				const mine = records.filter(r => r.mine).map(r => waypointEntry(r.lat, r.lng, r.name));
+				if (!this._waypointUndo.length) this._map.on?.("layeradd layerremove", this._onUndoLayer);
 				this._waypointUndo.push({ stack, key: this._routeKey(), base, previous, point: stack[base], before, mine });
 			}
 		}

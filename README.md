@@ -387,6 +387,10 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.12
+
+- **Undo** now rolls back consecutive Route POI edits one at a time. After you undid a build, a second press could drop the last restored waypoint instead of undoing the previous edit.
+
 ### Release notes — 7.42.11
 
 - **Build Up Ahead** recognises its own waypoints when Undo brings them back. Previously, hiding a category and rebuilding could leave those stops behind.
