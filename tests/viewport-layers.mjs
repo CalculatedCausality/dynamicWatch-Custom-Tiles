@@ -261,12 +261,27 @@ test("vector tile retries are limited and skip refused or missing tiles", (t) =>
 	}
 	t.mock.timers.tick(300000);
 	assert.equal(requests.length, 4, "three retries, then wait for the map to move");
-	for (const status of [403, 404]) {
+	for (const status of [403, 404, 429, 503]) {
 		requests.length = 0;
 		add(vectorLayer(), mapAt(2, a));
-		requests[0].onload({ status });
+		requests[0].onload({ status, responseHeaders: status === 503 ? "Retry-After: 120" : "" });
 		t.mock.timers.tick(300000);
 		assert.equal(requests.length, 1);
+	}
+});
+
+test("a timed-out tile does not retry other refused or missing tiles in the same view", t => {
+	const requests = failingTiles(t);
+	for (const status of [403, 404]) {
+		requests.length = 0;
+		add(vectorLayer(2), mapAt(2, tooWide));
+		requests[0].onload({ status });
+		requests[1].ontimeout();
+		t.mock.timers.tick(3000);
+		assert.deepEqual(requests.slice(2).map(r => r.url), ["2/1/1"]);
+		requests[2].onload({ status: 200, response: new ArrayBuffer(0) });
+		t.mock.timers.tick(60000);
+		assert.equal(requests.length, 3);
 	}
 });
 

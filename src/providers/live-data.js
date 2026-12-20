@@ -467,6 +467,9 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 		const MAX_STALE_MS = 10 * 60 * 1000;
 		const MT_BASE = "https://www.marinetraffic.com/getData/get_data_json_4";
 
+		// Leaflet can pan through ±180° into another copy of the world.
+		// Count columns in that view, wrapping only the service tile keys.
+		const wrapX = (x, n) => ((x % n) + n) % n;
 		function latLonToTile(lat, lon, z) {
 			lat = Math.max(-85.0511, Math.min(85.0511, lat));
 			const n = Math.pow(2, z);
@@ -476,7 +479,7 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n,
 			);
 			return {
-				x: Math.max(0, Math.min(n - 1, x)),
+				x,
 				y: Math.max(0, Math.min(n - 1, y)),
 			};
 		}
@@ -527,7 +530,7 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				const lat = parseFloat(rec.row.LAT ?? rec.row.lat);
 				const lon = parseFloat(rec.row.LON ?? rec.row.lon);
 				const t = latLonToTile(lat, lon, tileZ);
-				if (failed.has(t.x + "/" + t.y)) vessels.set(key, { ...rec, stale: true });
+				if (failed.has(wrapX(t.x, 2 ** tileZ) + "/" + t.y)) vessels.set(key, { ...rec, stale: true });
 			}
 		}
 
@@ -595,10 +598,13 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				return "";
 			};
 			const vessels = [];
+			const centerLng = map.getCenter().lng;
 			for (const { row: v, at, stale } of records) {
 				const lat = parseFloat(pick(v, "LAT", "lat"));
-				const lon = parseFloat(pick(v, "LON", "lon"));
-				if (!isFinite(lat) || !isFinite(lon)) continue;
+				const lng = parseFloat(pick(v, "LON", "lon"));
+				if (!isFinite(lat) || !isFinite(lng)) continue;
+				// Cluster and draw in the visible copy; keep the original row for retries.
+				const lon = lng + 360 * Math.round((centerLng - lng) / 360);
 				const name = String(pick(v, "SHIPNAME", "shipname", "NAME", "name", "MMSI") || "").trim() || "Unknown";
 				const mmsi = pick(v, "MMSI", "mmsi") || "";
 				const type = parseInt(pick(v, "SHIPTYPE", "shiptype", "TYPE", "type") || "0") || 0;
@@ -640,19 +646,21 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 				let tileZ = Math.min(Math.floor(map.getZoom()), 8);
 				const b = map.getBounds();
 				const center = map.getCenter();
-				let nw, se;
+				const west = b.getWest(), east = b.getEast() < west ? b.getEast() + 360 : b.getEast();
+				let nw, se, columns;
 				// A wide screen needs more tiles than the limit. Use coarser ones
 				// rather than leaving the bottom of the map without ships.
 				for (;; tileZ--) {
-					nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
-					se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
-					if ((se.x - nw.x + 1) * (se.y - nw.y + 1) <= MAX_TILES || tileZ <= 0) break;
+					nw = latLonToTile(b.getNorth(), west, tileZ);
+					se = latLonToTile(b.getSouth(), east, tileZ);
+					columns = Math.min(2 ** tileZ, se.x - nw.x + 1);
+					if (columns * (se.y - nw.y + 1) <= MAX_TILES || tileZ <= 0) break;
 				}
 				const apiZ = tileZ + 1;
 				const tiles = [];
 				for (let y = nw.y; y <= se.y; y++) {
-					for (let x = nw.x; x <= se.x; x++) {
-						tiles.push({ x, y });
+					for (let i = 0; i < columns; i++) {
+						tiles.push({ x: wrapX(nw.x + i, 2 ** tileZ), y });
 					}
 				}
 				if (!tiles.length) { done(); return; }

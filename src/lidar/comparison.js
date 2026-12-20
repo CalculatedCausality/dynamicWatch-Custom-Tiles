@@ -10,7 +10,7 @@ const SIZE = WIDTH - 2 * PAD;
 function hasGap(name, data, ground) {
 	for (let y = 0; y < SIZE; y++) {
 		for (let x = 0, i = (y + PAD) * WIDTH + PAD; x < SIZE; x++, i++) {
-			if (ground && !Number.isFinite(ground.heights[i])) continue;
+			if (!Number.isFinite(ground.heights[i])) continue;
 			if (name === "photo" ? !data[(y * (SIZE + 1) + x) * 4 + 3] : !Number.isFinite(data.heights[i])) return true;
 		}
 	}
@@ -33,15 +33,10 @@ export function syncComparison(map, source, tile, settings, repaint) {
 		if (!key) return;
 		const controller = new AbortController();
 		const item = resources[name] = { key, controller, pending: true };
-		// 3D tiles do not carry their heights. The caller has just loaded them,
-		// so ask now, while they are still cached.
-		const ground = name === "roads" ? null : tile.data ??
-			source.load(tile, settings.survey, controller.signal).catch(() => null);
-		Promise.resolve().then(() => load(controller.signal)).then(async data => {
-			const terrain = await ground;
+		Promise.resolve().then(() => load(controller.signal)).then(data => {
 			if (controller.signal.aborted) return;
 			item.data = data;
-			item.missing = name !== "roads" && hasGap(name, data, terrain);
+			item.missing = name !== "roads" && hasGap(name, data, tile.data);
 		}).catch(() => {
 			item.failed = true;
 		}).finally(() => {

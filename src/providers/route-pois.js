@@ -710,10 +710,12 @@ function climbWarning(result, lidar) {
 		return " · no climbs (elevation data didn't load)";
 	}
 	if (result.uncoveredSamples && result.uncoveredSamples === result.samples.length)
-		return " · no climbs — this survey has no heights on the route";
+		return lidar ? " · no climbs — this survey has no heights on the route" : " · no climbs — no terrain heights on the route";
 	const failed = result.elevationMissing
 		? ` · ${result.elevationMissing} of ${result.elevationTileCount} elevation tiles didn't load` : "";
-	return failed + (result.uncoveredSamples ? " · some climbs may be missing where the survey has gaps" : "");
+	if (!result.uncoveredSamples) return failed;
+	return failed + (lidar ? " · some climbs may be missing where the survey has gaps" :
+		" · some climbs may be missing where terrain heights are unavailable");
 }
 
 function pageWindow() {

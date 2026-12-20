@@ -288,6 +288,27 @@ test("a slow comparison holds back only the overlay; failures still draw terrain
 	});
 });
 
+test("3D comparison reports gaps over drawn ground without loading the main survey twice", { skip }, async () => {
+	const got = await page.evaluate(async () => {
+		const rows = [];
+		for (const start of [100, 200]) {
+			const reads = [], said = [];
+			const source = { load: async (_, survey) => {
+				reads.push(survey);
+				return ground((x, y) => x >= (survey === "old" ? start : 200) ? null : hill(x, y));
+			} };
+			await lidar.reliefPng(null, source, at, { ...settings, comparison: "difference", reference: "old" },
+				new AbortController().signal, (...s) => said.push(s));
+			rows.push({ reads, said });
+		}
+		return rows;
+	});
+	assert.deepEqual(got, [
+		{ reads: ["new", "old"], said: [["Partial coverage · gaps show terrain only", false]] },
+		{ reads: ["new", "old"], said: [] },
+	]);
+});
+
 test("failed heights are reported; cancelling is quiet and stops the comparison", { skip }, async () => {
 	const got = await page.evaluate(async () => {
 		const said = [], status = (...s) => said.push(s);

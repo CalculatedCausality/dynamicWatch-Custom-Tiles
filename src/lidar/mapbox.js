@@ -99,6 +99,7 @@ export async function reliefPng(map, source, { x, y, z }, settings, signal, onSt
 			signal.throwIfAborted();
 			return png;
 		}
+		tile.data = data; // Check comparison gaps against the same grid we draw.
 		await loadComparison(map, source, tile, chosen, signal);
 		const text = comparisonStatus([tile]);
 		if (text) onStatus(text, text.includes("failed"));

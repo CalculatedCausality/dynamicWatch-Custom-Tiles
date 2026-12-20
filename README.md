@@ -387,6 +387,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.15
+
+- **Route POIs** treats missing AWS terrain heights as gaps. They could otherwise create false climbs.
+- **LiDAR comparisons** now flag partial coverage even when only part of a tile is missing a photo or survey. Terrain alone in a gap doesn't mean the ground stayed the same.
+- **Vector overlays** retry temporary tile failures up to three times without waiting for you to move the map.
+- **Marine Vessels** shows ships on both sides of the international date line when the map crosses it.
+
 ### Release notes — 7.42.14
 
 - **Waze Traffic** fades old reports, drivers and traffic lines when an update fails or a minute passes without fresh data. Hover over a marker to see when the map last updated. After 90 seconds without an update, the old traffic disappears.

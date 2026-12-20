@@ -85,18 +85,23 @@ test("terrain tile voids stay gaps instead of becoming 32 km climbs", async () =
 	assert.equal(sampleTile(heights, 99.5, 50), 100, "a pixel centre beside a void keeps its height");
 	assert.ok(Number.isNaN(sampleTile(heights, 99.75, 50)), "no blending into a void");
 	assert.ok(Number.isNaN(sampleTile(heights, 110, 50)), "inside a void");
+	const edge = new Float32Array(256 * 256).fill(-32768);
+	edge[edge.length - 1] = 42;
+	assert.equal(sampleTile(edge, 255.5, 255.5), 42, "the last pixel centre has no neighbours contributing");
 	assert.equal(sampleTile(new Float32Array(256 * 256).fill(-10900), 8, 8), -10900, "deep sea floor is genuine");
 
 	const width = 360 / 4096, tileX = 3700;
 	const line = [[(tileX + 0.1) * width - 180, -0.02], [(tileX + 0.9) * width - 180, -0.02]];
 	const samples = resampleRoute(measureRoute(routeParts([line])));
-	const { err, values } = await new Promise((resolve) => fetchRouteElevations(samples, {
+	const { err, values, info } = await new Promise((resolve) => fetchRouteElevations(samples, {
 		fetchTile: (url, cb) => { setTimeout(() => cb(null, url), 0); return { abort() {} }; },
 		decode: async () => heights,
-	}, (err, values) => resolve({ err, values })));
+	}, (err, values, info) => resolve({ err, values, info })));
 	assert.equal(err, null);
 	assert.deepEqual(findClimbs(samples, values), [], "flat ground has no climbs");
 	assert.ok(values.some(Number.isNaN) && values.every((v) => Number.isNaN(v) || v === 100));
+	assert.equal(info.uncovered, values.filter(Number.isNaN).length);
+	assert.equal(info.failed, 0);
 });
 
 test("cancelling an elevation fetch aborts requests and never calls back", async () => {

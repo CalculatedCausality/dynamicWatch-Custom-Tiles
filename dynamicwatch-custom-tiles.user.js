@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.14
+// @version      7.42.15
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -4863,6 +4863,16 @@
   }
 
   // src/lidar/comparison.js
+  var SIZE4 = TERRAIN_WIDTH - 2 * TERRAIN_PAD;
+  function hasGap(name, data, ground) {
+    for (let y = 0; y < SIZE4; y++) {
+      for (let x = 0, i = (y + TERRAIN_PAD) * TERRAIN_WIDTH + TERRAIN_PAD; x < SIZE4; x++, i++) {
+        if (!Number.isFinite(ground.heights[i])) continue;
+        if (name === "photo" ? !data[(y * (SIZE4 + 1) + x) * 4 + 3] : !Number.isFinite(data.heights[i])) return true;
+      }
+    }
+    return false;
+  }
   function referenceSurvey({ comparison, survey, reference }) {
     return comparison === "difference" && reference && survey !== "latest" && survey !== reference ? reference : null;
   }
@@ -4879,7 +4889,7 @@
       Promise.resolve().then(() => load(controller.signal)).then((data) => {
         if (controller.signal.aborted) return;
         item.data = data;
-        item.missing = name === "photo" ? !data.some((v2, i) => i % 4 === 3 && v2) : name === "reference" && !hasGround(data);
+        item.missing = name !== "roads" && hasGap(name, data, tile.data);
       }).catch(() => {
         item.failed = true;
       }).finally(() => {
@@ -4915,10 +4925,10 @@
   }
 
   // src/lidar/mapbox.js
-  var SIZE4 = 256;
+  var SIZE5 = 256;
   async function encodePng(rgba) {
-    const canvas = new OffscreenCanvas(SIZE4, SIZE4);
-    canvas.getContext("2d", { willReadFrequently: true }).putImageData(new ImageData(rgba, SIZE4, SIZE4), 0, 0);
+    const canvas = new OffscreenCanvas(SIZE5, SIZE5);
+    canvas.getContext("2d", { willReadFrequently: true }).putImageData(new ImageData(rgba, SIZE5, SIZE5), 0, 0);
     return (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
   }
   var blankRelief;
@@ -4947,9 +4957,9 @@
   }
   async function elevationPng(data) {
     if (!hasGround(data)) return null;
-    const filled = fillGaps(data), rgba = new Uint8ClampedArray(SIZE4 * SIZE4 * 4);
-    for (let y = 0, o = 0; y < SIZE4; y++) {
-      for (let x = 0; x < SIZE4; x++, o += 4) {
+    const filled = fillGaps(data), rgba = new Uint8ClampedArray(SIZE5 * SIZE5 * 4);
+    for (let y = 0, o = 0; y < SIZE5; y++) {
+      for (let x = 0; x < SIZE5; x++, o += 4) {
         const v2 = Math.round((filled[(y + TERRAIN_PAD) * data.width + x + TERRAIN_PAD] + 1e4) * 10);
         rgba[o] = v2 >> 16;
         rgba[o + 1] = v2 >> 8 & 255;
@@ -4978,7 +4988,7 @@
       const data = await source.load(tile, chosen.survey, signal);
       signal.throwIfAborted();
       if (!hasGround(data)) {
-        blankRelief ?? (blankRelief = encodePng(new Uint8ClampedArray(SIZE4 * SIZE4 * 4)).catch((err) => {
+        blankRelief ?? (blankRelief = encodePng(new Uint8ClampedArray(SIZE5 * SIZE5 * 4)).catch((err) => {
           blankRelief = null;
           throw err;
         }));
@@ -4986,6 +4996,7 @@
         signal.throwIfAborted();
         return png2;
       }
+      tile.data = data;
       await loadComparison(map, source, tile, chosen, signal);
       const text = comparisonStatus([tile]);
       if (text) onStatus(text, text.includes("failed"));
@@ -5362,14 +5373,17 @@
     const r = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
     return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
   }
+  var VOID_BELOW_M = -12e3;
   function sampleTile(heights, px, py) {
-    const x = Math.max(0, Math.min(TILE3 - 1.001, px - 0.5));
-    const y = Math.max(0, Math.min(TILE3 - 1.001, py - 0.5));
+    const x = Math.max(0, Math.min(TILE3 - 1, px - 0.5));
+    const y = Math.max(0, Math.min(TILE3 - 1, py - 0.5));
     const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-    const at = (cx, cy) => heights[cy * TILE3 + cx];
-    const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
-    const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
-    return top * (1 - fy) + bottom * fy;
+    const at = (cx, cy) => {
+      const height = heights[cy * TILE3 + cx];
+      return height > VOID_BELOW_M ? height : NaN;
+    };
+    const row = (cy) => fx ? at(x0, cy) * (1 - fx) + at(x0 + 1, cy) * fx : at(x0, cy);
+    return fy ? row(y0) * (1 - fy) + row(y0 + 1) * fy : row(y0);
   }
   async function decodePng(buffer) {
     const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/png" }));
@@ -5411,15 +5425,18 @@
     const values = new Float64Array(samples.length).fill(NaN);
     const keys = [...byTile.keys()];
     const inflight = /* @__PURE__ */ new Set();
-    let next = 0, done = 0, failed = 0, cancelled2 = false;
+    let next = 0, done = 0, failed = 0, uncovered = 0, cancelled2 = false;
     const fill = (key, heights) => {
-      for (const [i, px, py] of byTile.get(key)) values[i] = sampleTile(heights, px, py);
+      for (const [i, px, py] of byTile.get(key)) {
+        values[i] = sampleTile(heights, px, py);
+        if (!Number.isFinite(values[i])) uncovered++;
+      }
     };
     const finish = () => {
       if (cancelled2 || done < keys.length) return;
       cancelled2 = true;
       if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
-      else cb(null, values, { failed, total: keys.length });
+      else cb(null, values, { failed, total: keys.length, uncovered });
     };
     const pump = () => {
       while (!cancelled2 && inflight.size < 4 && next < keys.length) {
@@ -5473,10 +5490,10 @@
   }
 
   // src/lidar/route-heights.js
-  var SIZE5 = 256;
+  var SIZE6 = 256;
   var MAX_TILES = 1e3;
   function pixel(position) {
-    const p = position * SIZE5, nearest = Math.round(p);
+    const p = position * SIZE6, nearest = Math.round(p);
     return Math.abs(p - nearest) < 1e-8 ? nearest : p;
   }
   function sample2({ heights, width }, x, y) {
@@ -5521,13 +5538,13 @@
       const point = [lng, lat, null];
       if (!(lng >= west && lng <= east && lat >= south && lat <= north)) return point;
       const [px, py] = tilePosition(lng, lat, TERRAIN_ZOOM).map(pixel);
-      const x = Math.floor(px / SIZE5), y = Math.floor(py / SIZE5);
+      const x = Math.floor(px / SIZE6), y = Math.floor(py / SIZE6);
       const key = x + "/" + y;
       if (!jobs.has(key)) {
         if (jobs.size >= MAX_TILES) throw new RangeError("Route exceeds 1000 terrain tiles");
         jobs.set(key, { tile: { x, y, z: TERRAIN_ZOOM }, samples: [] });
       }
-      jobs.get(key).samples.push([point, px - x * SIZE5, py - y * SIZE5]);
+      jobs.get(key).samples.push([point, px - x * SIZE6, py - y * SIZE6]);
       return point;
     }));
     const pending = jobs.values();
@@ -11966,6 +11983,7 @@
       const MAX_TILES2 = 25;
       const MAX_STALE_MS = 10 * 60 * 1e3;
       const MT_BASE = "https://www.marinetraffic.com/getData/get_data_json_4";
+      const wrapX = (x, n) => (x % n + n) % n;
       function latLonToTile(lat, lon, z) {
         lat = Math.max(-85.0511, Math.min(85.0511, lat));
         const n = Math.pow(2, z);
@@ -11975,7 +11993,7 @@
           (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n
         );
         return {
-          x: Math.max(0, Math.min(n - 1, x)),
+          x,
           y: Math.max(0, Math.min(n - 1, y))
         };
       }
@@ -12016,7 +12034,7 @@
           const lat = parseFloat(rec.row.LAT ?? rec.row.lat);
           const lon = parseFloat(rec.row.LON ?? rec.row.lon);
           const t = latLonToTile(lat, lon, tileZ);
-          if (failed.has(t.x + "/" + t.y)) vessels.set(key, { ...rec, stale: true });
+          if (failed.has(wrapX(t.x, 2 ** tileZ) + "/" + t.y)) vessels.set(key, { ...rec, stale: true });
         }
       }
       function renderShip(group, v2) {
@@ -12086,10 +12104,12 @@
           return "";
         };
         const vessels = [];
+        const centerLng = map.getCenter().lng;
         for (const { row: v2, at, stale } of records) {
           const lat = parseFloat(pick(v2, "LAT", "lat"));
-          const lon = parseFloat(pick(v2, "LON", "lon"));
-          if (!isFinite(lat) || !isFinite(lon)) continue;
+          const lng = parseFloat(pick(v2, "LON", "lon"));
+          if (!isFinite(lat) || !isFinite(lng)) continue;
+          const lon = lng + 360 * Math.round((centerLng - lng) / 360);
           const name = String(pick(v2, "SHIPNAME", "shipname", "NAME", "name", "MMSI") || "").trim() || "Unknown";
           const mmsi = pick(v2, "MMSI", "mmsi") || "";
           const type = parseInt(pick(v2, "SHIPTYPE", "shiptype", "TYPE", "type") || "0") || 0;
@@ -12138,17 +12158,19 @@
           let tileZ = Math.min(Math.floor(map.getZoom()), 8);
           const b = map.getBounds();
           const center = map.getCenter();
-          let nw, se;
+          const west = b.getWest(), east = b.getEast() < west ? b.getEast() + 360 : b.getEast();
+          let nw, se, columns;
           for (; ; tileZ--) {
-            nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
-            se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
-            if ((se.x - nw.x + 1) * (se.y - nw.y + 1) <= MAX_TILES2 || tileZ <= 0) break;
+            nw = latLonToTile(b.getNorth(), west, tileZ);
+            se = latLonToTile(b.getSouth(), east, tileZ);
+            columns = Math.min(2 ** tileZ, se.x - nw.x + 1);
+            if (columns * (se.y - nw.y + 1) <= MAX_TILES2 || tileZ <= 0) break;
           }
           const apiZ = tileZ + 1;
           const tiles = [];
           for (let y = nw.y; y <= se.y; y++) {
-            for (let x = nw.x; x <= se.x; x++) {
-              tiles.push({ x, y });
+            for (let i = 0; i < columns; i++) {
+              tiles.push({ x: wrapX(nw.x + i, 2 ** tileZ), y });
             }
           }
           if (!tiles.length) {
@@ -15240,6 +15262,8 @@
   };
 
   // src/layers/vector-tile-layer.js
+  var RETRY_MS = [3e3, 1e4, 3e4];
+  var isTemporary = (err, r) => !/^retry-after:/im.test(r?.responseHeaders || "") && (r?.status ? r.status === 408 || r.status >= 500 : !!err);
   function makeVectorTileLayer(opts) {
     const debounceMs = opts.debounceMs || 400;
     const timeoutMs = opts.timeoutMs || 2e4;
@@ -15250,6 +15274,7 @@
       initialize() {
         this._group = null;
         this._debounce = null;
+        this._retryTimer = null;
         this._lastKey = null;
         this._gen = 0;
         this._inflight = /* @__PURE__ */ new Map();
@@ -15289,6 +15314,7 @@
       },
       _onViewChange() {
         clearTimeout(this._debounce);
+        clearTimeout(this._retryTimer);
         if (this._map && this._map.getZoom() < opts.minZoom) {
           this._fetch();
           return;
@@ -15302,13 +15328,14 @@
         this._fetch();
       },
       _cancel(keep) {
+        clearTimeout(this._retryTimer);
         for (const [key, request] of this._inflight) {
           if (keep?.has(key)) continue;
           this._inflight.delete(key);
           gmCancel(request.handle);
         }
       },
-      _fetch() {
+      _fetch(retries = 0, only = null) {
         const map = this._map;
         if (!map || !this._group) return;
         if (opts.isReady && !opts.isReady()) return;
@@ -15354,7 +15381,7 @@
           const tk = `${tz}/${x}/${y}`;
           const cached = this._tileEls.get(tk);
           if (!cached) {
-            need.push([x, y, tk]);
+            if (!only || only.has(tk)) need.push([x, y, tk]);
             continue;
           }
           this._tileEls.delete(tk);
@@ -15362,9 +15389,14 @@
         }
         this._cancel(new Set(need.map(([, , tk]) => tk)));
         let pending = need.length;
-        let failedAny = false;
+        let failedCount = 0;
+        const retryable = /* @__PURE__ */ new Set();
         const finish = () => {
           if (myGen !== this._gen || !this._group) return;
+          if (failedCount || coords.some(([x, y]) => !this._tileEls.has(`${tz}/${x}/${y}`))) this._lastKey = null;
+          if (retryable.size && retries < RETRY_MS.length)
+            this._retryTimer = setTimeout(() => this._fetch(retries + 1, retryable), RETRY_MS[retries]);
+          if (retries && failedCount === need.length) return;
           const elements = [];
           for (const [x, y] of coords) {
             const arr = this._tileEls.get(`${tz}/${x}/${y}`);
@@ -15383,14 +15415,14 @@
           });
           this._group.clearLayers();
           opts.render(this._group, out, tz);
-          if (failedAny) this._lastKey = null;
         };
         if (!pending) {
           finish();
           return;
         }
-        const complete = (failed) => {
-          if (failed) failedAny = true;
+        const complete = (failed, retryKey) => {
+          if (failed) failedCount++;
+          if (retryKey) retryable.add(retryKey);
           if (--pending === 0) finish();
         };
         for (const [x, y, tk] of need) {
@@ -15442,7 +15474,7 @@
                 failed = true;
                 if (opts.onTileError && !err && r) opts.onTileError(r.status);
               }
-              request.complete(failed);
+              request.complete(failed, failed && isTemporary(err, r) ? tk : null);
             }
           );
         }
@@ -19490,9 +19522,10 @@
       return " · no climbs (elevation data didn't load)";
     }
     if (result.uncoveredSamples && result.uncoveredSamples === result.samples.length)
-      return " · no climbs — this survey has no heights on the route";
+      return lidar ? " · no climbs — this survey has no heights on the route" : " · no climbs — no terrain heights on the route";
     const failed = result.elevationMissing ? ` · ${result.elevationMissing} of ${result.elevationTileCount} elevation tiles didn't load` : "";
-    return failed + (result.uncoveredSamples ? " · some climbs may be missing where the survey has gaps" : "");
+    if (!result.uncoveredSamples) return failed;
+    return failed + (lidar ? " · some climbs may be missing where the survey has gaps" : " · some climbs may be missing where terrain heights are unavailable");
   }
   function pageWindow2() {
     return typeof unsafeWindow !== "undefined" ? unsafeWindow : window;

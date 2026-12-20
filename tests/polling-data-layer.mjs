@@ -659,6 +659,32 @@ test("Marine drops unrefreshed ships after ten minutes and labels mixed clusters
 	}
 });
 
+test("Marine requests both sides of the date line and draws ships in the visible world", () => {
+	for (const [west, east, center] of [[179, 181, 180], [-181, -179, -180], [179, -179, 180], [539, 541, 540]]) {
+		requests.length = 0;
+		const map = Object.assign(mapAt(8), { west, east, getCenter: () => ({ lat: 0.15, lng: center }) });
+		const layer = new MarineTrafficLayerProvider().create(), group = add(layer, map);
+		try {
+			const columns = () => requests.map(req => Number(req.url.match(/\/X:(\d+)/)[1])).sort((a, b) => a - b);
+			assert.deepEqual(columns(), [0, 255], `longitude ${west} to ${east}`);
+			const answer = stale => {
+				for (const req of requests.splice(0)) {
+					const first = req.url.includes("/X:0/");
+					if (first && stale) fail(req);
+					else reply(req, [{ ...ship(first ? "E" : "W", first ? "1" : "2"), LON: first ? -179.5 : 179.5 }]);
+				}
+			};
+			const positions = () => [...group.layers].map(m => m.latlng[1]).sort((a, b) => a - b);
+			answer(false);
+			assert.deepEqual(positions(), [center - 0.5, center + 0.5]);
+			layer._fetchGuarded();
+			answer(true);
+			assert.deepEqual(positions(), [center - 0.5, center + 0.5]);
+			assert.equal(names(group).filter(tip => tip.includes("Not updated")).length, 1);
+		} finally { remove(layer, map); }
+	}
+});
+
 test("Marine covers the whole of a large view within its request limit", () => {
 	// 1920 x 1080 around Brisbane at each zoom Marine fetches at full detail.
 	for (const zoom of [6, 6.5, 7, 8]) {

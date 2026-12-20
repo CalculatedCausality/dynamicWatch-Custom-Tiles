@@ -34,18 +34,16 @@ const VOID_BELOW_M = -12000;
 // Bilinear sample of a decoded tile at pixel-space (px, py), or NaN when a
 // pixel contributing to it has no data.
 export function sampleTile(heights, px, py) {
-	const x = Math.max(0, Math.min(TILE - 1.001, px - 0.5));
-	const y = Math.max(0, Math.min(TILE - 1.001, py - 0.5));
+	const x = Math.max(0, Math.min(TILE - 1, px - 0.5));
+	const y = Math.max(0, Math.min(TILE - 1, py - 0.5));
 	const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
 	// A neighbour with no weight cannot spoil the sample, void or not.
-	const at = (cx, cy, weight) => {
-		if (!weight) return 0;
+	const at = (cx, cy) => {
 		const height = heights[cy * TILE + cx];
 		return height > VOID_BELOW_M ? height : NaN;
 	};
-	const row = (cy, weight) =>
-		at(x0, cy, weight * (1 - fx)) * (1 - fx) + at(x0 + 1, cy, weight * fx) * fx;
-	return row(y0, 1 - fy) * (1 - fy) + row(y0 + 1, fy) * fy;
+	const row = cy => fx ? at(x0, cy) * (1 - fx) + at(x0 + 1, cy) * fx : at(x0, cy);
+	return fy ? row(y0) * (1 - fy) + row(y0 + 1) * fy : row(y0);
 }
 
 // PNG bytes → RGBA via the browser's image decoder (OffscreenCanvas when
@@ -97,15 +95,18 @@ export function fetchRouteElevations(samples, opts, cb) {
 	const values = new Float64Array(samples.length).fill(NaN);
 	const keys = [...byTile.keys()];
 	const inflight = new Set();
-	let next = 0, done = 0, failed = 0, cancelled = false;
+	let next = 0, done = 0, failed = 0, uncovered = 0, cancelled = false;
 	const fill = (key, heights) => {
-		for (const [i, px, py] of byTile.get(key)) values[i] = sampleTile(heights, px, py);
+		for (const [i, px, py] of byTile.get(key)) {
+			values[i] = sampleTile(heights, px, py);
+			if (!Number.isFinite(values[i])) uncovered++;
+		}
 	};
 	const finish = () => {
 		if (cancelled || done < keys.length) return;
 		cancelled = true;
 		if (failed > keys.length / 2) cb(new Error("elevation tiles unavailable"));
-		else cb(null, values, { failed, total: keys.length });
+		else cb(null, values, { failed, total: keys.length, uncovered });
 	};
 	const pump = () => {
 		while (!cancelled && inflight.size < 4 && next < keys.length) {
