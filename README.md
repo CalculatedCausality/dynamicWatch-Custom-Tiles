@@ -387,6 +387,13 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.13
+
+- **Marine Vessels** now checks the bottom of wide maps as well as the top. On large screens it uses less detailed tiles to cover the whole view. Zoom in for more detail.
+- **QLD Historical** checks again after a short pan if the previous spot had no imagery, even if you moved while the dates were loading.
+- **Location popups** drop details when you switch a layer off. If the new coordinates can't be read, the popup clears the old details and map links.
+- **LiDAR route coverage** shows “<0.1% covered” when a short covered stretch would otherwise round to zero.
+
 ### Release notes — 7.42.12
 
 - **Undo** now rolls back consecutive Route POI edits one at a time. After you undid a build, a second press could drop the last restored waypoint instead of undoing the previous edit.

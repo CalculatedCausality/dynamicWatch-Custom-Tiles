@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.12
+// @version      7.42.13
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -5629,7 +5629,8 @@
       const from = (gap.from * scale).toFixed(digits), to = (gap.to * scale).toFixed(digits);
       return `${from === to ? from : `${from}–${to}`} ${units[long ? 0 : 1]}`;
     };
-    const text = [`${result.percent}% covered`];
+    const percent = result.covered > 0 && result.percent === 0 ? "<0.1" : result.percent;
+    const text = [`${percent}% covered`];
     if (!result.gaps.length) text.push(distance(result.total));
     else if (!(result.covered > 0)) text.push("no LiDAR heights on this route");
     else {
@@ -10989,6 +10990,13 @@
       this._failedServices.clear();
       return true;
     }
+    // "No coverage" only holds for the point that was asked about. Failed
+    // lookups wait for Retry instead.
+    _emptyElsewhere(map) {
+      if (!map || !this._lastCenter || this._captures.length || this._failedServices.size) return false;
+      const c = map.getCenter();
+      return c.lng !== this._lastCenter.lng || c.lat !== this._lastCenter.lat;
+    }
     _queryCatalog(map, cb) {
       if (this._currentOid !== null) {
         cb(this._currentOid);
@@ -11037,6 +11045,11 @@
         const selected = this._captures[this._captureIdx];
         const wasEmpty = this._queryDone && !this._captures.length;
         this._fetching = false;
+        const shownOn = this._gridLayerRef?._map;
+        if (!all.length && this._emptyElsewhere(shownOn)) {
+          this._loadCatalog(shownOn);
+          return;
+        }
         this._queryDone = true;
         all.sort((a, b) => {
           const da = a.captureDate || "";
@@ -11239,7 +11252,10 @@
       gridLayer.on("add", function() {
         const m = this._map;
         const onMoveEnd = () => {
-          if (!provider._resetIfMoved(m)) return;
+          if (!provider._resetIfMoved(m)) {
+            if (provider._queryDone && provider._emptyElsewhere(m)) provider._loadCatalog(m);
+            return;
+          }
           gridLayer.fire("capturechange");
           gridLayer.redraw();
         };
@@ -12078,15 +12094,19 @@
         pollMs: 2e4,
         attribution: 'Vessels © <a href="https://www.marinetraffic.com" target="_blank" rel="noreferrer">MarineTraffic</a>',
         fetch: (map, group, _layer, isCurrent, done) => {
-          const tileZ = Math.max(4, Math.min(map.getZoom(), 8));
-          const apiZ = tileZ + 1;
+          let tileZ = Math.min(Math.floor(map.getZoom()), 8);
           const b = map.getBounds();
           const center = map.getCenter();
-          const nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
-          const se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
+          let nw, se;
+          for (; ; tileZ--) {
+            nw = latLonToTile(b.getNorth(), b.getWest(), tileZ);
+            se = latLonToTile(b.getSouth(), b.getEast(), tileZ);
+            if ((se.x - nw.x + 1) * (se.y - nw.y + 1) <= MAX_TILES2 || tileZ <= 0) break;
+          }
+          const apiZ = tileZ + 1;
           const tiles = [];
-          for (let y = nw.y; y <= se.y && tiles.length < MAX_TILES2; y++) {
-            for (let x = nw.x; x <= se.x && tiles.length < MAX_TILES2; x++) {
+          for (let y = nw.y; y <= se.y; y++) {
+            for (let x = nw.x; x <= se.x; x++) {
               tiles.push({ x, y });
             }
           }
@@ -21270,25 +21290,46 @@
     }
     // -- Street View popup injection --------------------------------
     _hookSitePopup(map) {
+      const open = /* @__PURE__ */ new Map();
+      map.on("layerremove", ({ layer }) => {
+        for (const sections of open.values()) {
+          const nodes = sections.get(layer);
+          if (!nodes) continue;
+          sections.delete(layer);
+          for (const node of nodes) node.remove();
+        }
+      });
+      const retire = (popup) => {
+        open.get(popup)?.clear();
+        open.delete(popup);
+      };
+      map.on("popupclose", ({ popup }) => retire(popup));
       map.on("popupopen", (e) => {
+        retire(e.popup);
         const el = e.popup.getElement ? e.popup.getElement() : e.popup._container;
         if (!el) return;
         const pod = el.querySelector(".popup-on-location");
         if (!pod) return;
+        pod.querySelectorAll(".dw-popup-ident,.dw-sv-btn").forEach((n) => n.remove());
+        delete pod.dataset.dwLat;
+        delete pod.dataset.dwLng;
         const titleEl = pod.querySelector("#waypoint-popup-title");
         if (!titleEl) return;
+        if (titleEl.dataset.dwCopyHooked) {
+          titleEl.classList.remove("dw-popup-coords", "dw-popup-coords--copied");
+          for (const attr of ["title", "tabindex", "role", "aria-label"]) titleEl.removeAttribute(attr);
+        }
         const txt = (titleEl.textContent || "").trim();
         const cm = txt.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
         if (!cm) return;
         const lat = parseFloat(cm[1]);
         const lng = parseFloat(cm[2]);
         if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
-        const popupGen = String((Number(pod.dataset.dwPopupGen) || 0) + 1);
-        pod.dataset.dwPopupGen = popupGen;
+        const sections = /* @__PURE__ */ new Map();
+        open.set(e.popup, sections);
         pod.dataset.dwLat = lat.toFixed(6);
         pod.dataset.dwLng = lng.toFixed(6);
-        pod.querySelectorAll(".dw-popup-ident").forEach((n) => n.remove());
-        this._injectIdentifyIntoPopup(map, lat, lng, pod, popupGen);
+        this._injectIdentifyIntoPopup(map, lat, lng, pod, sections);
         titleEl.classList.add("dw-popup-coords");
         titleEl.title = "Click to copy coordinates";
         titleEl.tabIndex = 0;
@@ -21301,7 +21342,8 @@
             const curLng = Number(pod.dataset.dwLng);
             if (!isFinite(curLat) || !isFinite(curLng)) return;
             const text = `${curLat.toFixed(6)},${curLng.toFixed(6)}`;
-            navigator.clipboard.writeText(text).then(() => {
+            navigator.clipboard?.writeText(text).then(() => {
+              if (text !== `${pod.dataset.dwLat},${pod.dataset.dwLng}`) return;
               titleEl.classList.add("dw-popup-coords--copied");
               setTimeout(() => titleEl.classList.remove("dw-popup-coords--copied"), 1400);
             }).catch(() => {
@@ -21309,13 +21351,13 @@
           };
           titleEl.addEventListener("click", copyCoords);
           titleEl.addEventListener("keydown", (event) => {
+            if (!pod.dataset.dwLat) return;
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             event.stopPropagation();
             copyCoords();
           });
         }
-        if (pod.querySelector(".dw-sv-btn")) return;
         const btn = document.createElement("button");
         btn.className = "dw-sv-btn";
         btn.type = "button";
@@ -21356,63 +21398,70 @@
     // and append the result (including the Sales ↗ link, which the
     // document-level delegated handler already services wherever it
     // appears in the DOM).
-    _injectIdentifyIntoPopup(map, lat, lng, pod, popupGen) {
+    _injectIdentifyIntoPopup(map, lat, lng, pod, sections) {
       const latlng = L.latLng(lat, lng);
       const noHover = L.Browser.mobile || window.matchMedia && window.matchMedia("(hover: none)").matches;
-      const isCurrent = () => pod.isConnected && pod.dataset.dwPopupGen === String(popupGen);
-      const section = (cls, html) => {
-        if (!isCurrent()) return null;
+      const active = (layer, minZoom = 0) => {
+        if (!layer || !map.hasLayer(layer) || map.getZoom() < minZoom) return false;
+        if (!sections.has(layer)) sections.set(layer, []);
+        return true;
+      };
+      const isCurrent = (layer) => pod.isConnected && sections.has(layer);
+      const section = (layer, cls, html) => {
+        if (!isCurrent(layer)) return null;
         const div = document.createElement("div");
         div.className = "dw-popup-ident " + cls;
         div.innerHTML = html;
+        sections.get(layer).push(div);
         pod.appendChild(div);
         return div;
       };
       const setSection = (div, html) => {
-        if (div && div.isConnected && isCurrent()) div.innerHTML = html;
+        if (div?.isConnected) div.innerHTML = html;
       };
       const cad = this.layers[CFG.LAYER_CADASTRE];
-      if (cad && map.hasLayer(cad) && map.getZoom() >= CFG.CADASTRE_MIN_ZOOM) {
+      if (active(cad, CFG.CADASTRE_MIN_ZOOM)) {
         _ensureSalesHook(map);
         let cadSec = null, salesStarted = false;
         fetchCadastreParcel(map, latlng, (res) => {
-          if (!isCurrent() || !res || !res.attrs) return;
+          if (!isCurrent(cad) || !res || !res.attrs) return;
           const html = _formatCadastreTooltip(res.attrs, res.addressInfo || null, true);
-          if (!cadSec) cadSec = section("dw-popup-ident-cad", html);
+          if (!cadSec) cadSec = section(cad, "dw-popup-ident-cad", html);
           else setSection(cadSec, html);
           const info = res.addressInfo;
           if (!salesStarted && info && isFinite(info.lat) && isFinite(info.lon) && info.streetName && info.streetNumber) {
             salesStarted = true;
             const salesSec = section(
+              cad,
               "dw-popup-ident-sales",
               `<div class="dw-sales-pop"><div class="dw-sales-loading">Loading sales…</div></div>`
             );
             fetchOthSales(info, (result) => {
-              if (!isCurrent()) return;
+              if (!isCurrent(cad)) return;
               setSection(salesSec, _renderSalesContent(result));
             });
           }
         });
       }
       const scc = this.layers[CFG.LAYER_SCC_APPS];
-      if (scc && map.hasLayer(scc) && map.getZoom() >= 12) {
+      if (active(scc, 12)) {
         fetchSccPropertyHistory(lat, lng, (res) => {
-          if (!isCurrent() || !res) return;
+          if (!isCurrent(scc) || !res) return;
           const html = _renderSccPropertyHistory(res);
-          if (html) section("dw-popup-ident-scc", html);
+          if (html) section(scc, "dw-popup-ident-scc", html);
         });
       }
       const qpws = this.layers[CFG.LAYER_QPWS];
-      if (noHover && qpws && map.hasLayer(qpws) && map.getZoom() >= CFG.QLD_QPWS_HOVER_MIN_ZOOM) {
+      if (noHover && active(qpws, CFG.QLD_QPWS_HOVER_MIN_ZOOM)) {
         arcgisIdentify(map, latlng, {
           baseUrl: CFG.QLD_QPWS_SERVICE,
           layers: "all:10",
           tolerance: 5
         }, (err, feat) => {
-          if (!isCurrent()) return;
+          if (!isCurrent(qpws)) return;
           if (err || !feat) return;
           const html = qpwsEstateHtml(feat.attributes || {});
-          if (html) section("dw-popup-ident-qpws", html);
+          if (html) section(qpws, "dw-popup-ident-qpws", html);
         });
       }
       for (const src of [
@@ -21427,7 +21476,7 @@
         ...extraIdentifySources()
       ]) {
         const lyr = this.layers[src.layerName];
-        if (!lyr || !map.hasLayer(lyr) || map.getZoom() < src.minZoom) continue;
+        if (!active(lyr, src.minZoom)) continue;
         arcgisIdentify(map, latlng, {
           baseUrl: src.baseUrl,
           layers: src.layers,
@@ -21435,23 +21484,23 @@
           unformatted: src.unformatted,
           tolerance: noHover ? src.tolerance * 2 : src.tolerance
         }, (err, _feat, raw) => {
-          if (err || !isCurrent()) return;
+          if (err || !isCurrent(lyr)) return;
           const html = _miningSectionHtml(src, raw && raw.results || []);
-          if (html) section("dw-popup-ident-mining", html);
+          if (html) section(lyr, "dw-popup-ident-mining", html);
         });
       }
       const ga = this.layers[CFG.LAYER_GA_RADIATION];
-      if (ga && map.hasLayer(ga)) {
+      if (active(ga)) {
         gaDoseIdentify(map, latlng, (html) => {
-          if (html && isCurrent()) section("dw-popup-ident-mining", html);
+          if (html) section(ga, "dw-popup-ident-mining", html);
         });
       }
       const histMaps = this.layers[CFG.LAYER_HIST_MAPS];
-      if (histMaps && map.hasLayer(histMaps) && map.getZoom() >= CFG.QLD_HIST_MAPS_MIN_ZOOM) {
+      if (active(histMaps, CFG.QLD_HIST_MAPS_MIN_ZOOM)) {
         fetchHistMapSheets(map, latlng, (sheets) => {
-          if (!isCurrent() || !sheets.length) return;
+          if (!isCurrent(histMaps) || !sheets.length) return;
           const html = _histMapsSectionHtml(sheets);
-          if (html) section("dw-popup-ident-histmaps", html);
+          if (html) section(histMaps, "dw-popup-ident-histmaps", html);
         });
       }
     }

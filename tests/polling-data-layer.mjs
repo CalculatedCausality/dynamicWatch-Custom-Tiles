@@ -555,7 +555,7 @@ test("Marine drops unrefreshed ships after ten minutes and labels mixed clusters
 
 test("Marine covers the whole of a large view within its request limit", () => {
 	// 1920 x 1080 around Brisbane at each zoom Marine fetches at full detail.
-	for (const zoom of [6, 7, 8]) {
+	for (const zoom of [6, 6.5, 7, 8]) {
 		requests.length = 0;
 		const layer = new MarineTrafficLayerProvider().create(), map = mapAt(zoom);
 		const scale = 2 ** (8 - zoom);
@@ -570,6 +570,7 @@ test("Marine covers the whole of a large view within its request limit", () => {
 				.map(([name, LAT, LON], i) => ({ LAT, LON, SHIPNAME: name, MMSI: String(i + 1) }));
 			assert.ok(requests.length <= 25, `zoom ${zoom}: ${requests.length} requests`);
 			for (const req of [...requests]) {
+				assert.match(req.url, /z:\d+\/X:\d+\/Y:\d+\//, "tiles require whole zooms and indices");
 				const [, apiZ, x, y] = req.url.match(/z:(\d+)\/X:(\d+)\/Y:(\d+)/).map(Number);
 				const n = 2 ** (apiZ - 1); // MarineTraffic numbers its tiles one zoom lower
 				const rows = ships.filter(({ LAT, LON }) =>

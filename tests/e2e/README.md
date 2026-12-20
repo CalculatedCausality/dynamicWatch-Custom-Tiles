@@ -253,6 +253,14 @@ It then checks the saved alignment: after a drag ends the points are stored,
 **Hide points** hides the handles, and removing and re-overlaying the sheet
 brings the dragged point back; **Reset points** forgets it.
 
+### Location popup
+
+Run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-location-popup.mjs`
+with Leaflet 1.9.4. This offline Chromium check uses delayed postcode and
+suburb responses on desktop and touch. It removes and re-adds a layer, then
+reuses the popup at new and unreadable coordinates. Clipboard and Google
+Maps actions are intercepted.
+
 ### Vexcel Aerial suite
 
 For the offline planner checks, set `LEAFLET_DIR` to a local Leaflet 1.9.4 distribution containing `leaflet.js` and `leaflet.css`. Both checks use synthetic imagery in Chromium and require no account.

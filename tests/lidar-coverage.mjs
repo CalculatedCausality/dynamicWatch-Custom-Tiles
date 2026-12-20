@@ -72,6 +72,13 @@ test("a short gap past the first mile or kilometre keeps two distinct ends", asy
 	assert.equal(formatCoverage(tail, false), "99.9% covered · 1 ft missing at 3.107 mi");
 });
 
+test("a short covered stretch on a long route is not reported as zero", () => {
+	const samples = Array.from({ length: 4001 }, (_, i) => ({ along: i * 5 }));
+	const tiny = summarizeCoverage(samples, samples.map((_, i) => i < 2 ? 80 : NaN));
+	assert.equal(tiny.covered, 5);
+	for (const metric of [true, false]) assert.match(formatCoverage(tiny, metric), /^<0\.1% covered · /);
+});
+
 test("coverage wording reports all, gaps and unknown in metric or imperial units", () => {
 	assert.equal(formatCoverage({ total: 2000, covered: 2000, missing: 0, percent: 100, gaps: [] }),
 		"100% covered · 2.0 km");

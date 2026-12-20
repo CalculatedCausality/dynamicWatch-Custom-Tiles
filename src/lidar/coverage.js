@@ -72,7 +72,8 @@ export function formatCoverage(result, metric = true) {
 		// one location rather than a range with identical ends.
 		return `${from === to ? from : `${from}–${to}`} ${units[long ? 0 : 1]}`;
 	};
-	const text = [`${result.percent}% covered`];
+	const percent = result.covered > 0 && result.percent === 0 ? "<0.1" : result.percent;
+	const text = [`${percent}% covered`];
 	if (!result.gaps.length) text.push(distance(result.total));
 	else if (!(result.covered > 0)) text.push("no LiDAR heights on this route");
 	else {

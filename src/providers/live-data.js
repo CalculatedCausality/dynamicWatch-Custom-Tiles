@@ -590,7 +590,7 @@ export class MarineTrafficLayerProvider extends LayerProvider {
 			minZoom: 6, pollMs: 20000,
 			attribution: 'Vessels © <a href="https://www.marinetraffic.com" target="_blank" rel="noreferrer">MarineTraffic</a>',
 			fetch: (map, group, _layer, isCurrent, done) => {
-				let tileZ = Math.max(4, Math.min(map.getZoom(), 8));
+				let tileZ = Math.min(Math.floor(map.getZoom()), 8);
 				const b = map.getBounds();
 				const center = map.getCenter();
 				let nw, se;

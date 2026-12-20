@@ -682,7 +682,24 @@ export class CustomTilesApp {
 	// -- Street View popup injection --------------------------------
 
 	_hookSitePopup(map) {
+		// A location popup can stay open while the user switches overlays.
+		// Retire just the removed layer, including its pending replies.
+		const open = new Map();
+		map.on("layerremove", ({ layer }) => {
+			for (const sections of open.values()) {
+				const nodes = sections.get(layer);
+				if (!nodes) continue;
+				sections.delete(layer);
+				for (const node of nodes) node.remove();
+			}
+		});
+		const retire = (popup) => {
+			open.get(popup)?.clear();
+			open.delete(popup);
+		};
+		map.on("popupclose", ({ popup }) => retire(popup));
 		map.on("popupopen", (e) => {
+			retire(e.popup);
 			const el = e.popup.getElement
 				? e.popup.getElement()
 				: e.popup._container;
@@ -690,8 +707,17 @@ export class CustomTilesApp {
 			const pod = el.querySelector(".popup-on-location");
 			if (!pod) return;
 
+			// Reused markup must not keep links or details for the previous
+			// position, even when the new title can't be parsed.
+			pod.querySelectorAll(".dw-popup-ident,.dw-sv-btn").forEach(n => n.remove());
+			delete pod.dataset.dwLat;
+			delete pod.dataset.dwLng;
 			const titleEl = pod.querySelector("#waypoint-popup-title");
 			if (!titleEl) return;
+			if (titleEl.dataset.dwCopyHooked) {
+				titleEl.classList.remove("dw-popup-coords", "dw-popup-coords--copied");
+				for (const attr of ["title", "tabindex", "role", "aria-label"]) titleEl.removeAttribute(attr);
+			}
 			// Parse "lat, lng" robustly. A naive split(",") corrupts
 			// silently under decimal-comma locales: "-27,47, 153,03"
 			// splits into 4 parts and yields lat=-27, lng=47 — WRONG
@@ -707,17 +733,11 @@ export class CustomTilesApp {
 			if (isNaN(lat) || isNaN(lng) ||
 				lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
 
-			const popupGen = String((Number(pod.dataset.dwPopupGen) || 0) + 1);
-			pod.dataset.dwPopupGen = popupGen;
+			const sections = new Map();
+			open.set(e.popup, sections);
 			pod.dataset.dwLat = lat.toFixed(6);
 			pod.dataset.dwLng = lng.toFixed(6);
-
-			// Layer-identify enrichment runs on EVERY open (the popup
-			// container can be reused with new coordinates, so stale
-			// sections are dropped first). Button/copy handlers are
-			// once-per-element and read the latest coordinates from dataset.
-			pod.querySelectorAll(".dw-popup-ident").forEach((n) => n.remove());
-			this._injectIdentifyIntoPopup(map, lat, lng, pod, popupGen);
+			this._injectIdentifyIntoPopup(map, lat, lng, pod, sections);
 
 			// Give the coordinate title a class we can style, and make it
 			// click-to-copy so "lat,lng" lands on the clipboard instantly.
@@ -733,21 +753,21 @@ export class CustomTilesApp {
 					const curLng = Number(pod.dataset.dwLng);
 					if (!isFinite(curLat) || !isFinite(curLng)) return;
 					const text = `${curLat.toFixed(6)},${curLng.toFixed(6)}`;
-					navigator.clipboard.writeText(text).then(() => {
+					navigator.clipboard?.writeText(text).then(() => {
+						if (text !== `${pod.dataset.dwLat},${pod.dataset.dwLng}`) return;
 						titleEl.classList.add("dw-popup-coords--copied");
 						setTimeout(() => titleEl.classList.remove("dw-popup-coords--copied"), 1400);
 					}).catch(() => {});
 				};
 				titleEl.addEventListener("click", copyCoords);
 				titleEl.addEventListener("keydown", (event) => {
+					if (!pod.dataset.dwLat) return;
 					if (event.key !== "Enter" && event.key !== " ") return;
 					event.preventDefault();
 					event.stopPropagation();
 					copyCoords();
 				});
 			}
-
-			if (pod.querySelector(".dw-sv-btn")) return;
 
 			// "Google Maps" button — opens a dropped pin at the
 			// coordinates. (Was a direct Street View panorama deep-link
@@ -810,22 +830,27 @@ export class CustomTilesApp {
 	// and append the result (including the Sales ↗ link, which the
 	// document-level delegated handler already services wherever it
 	// appears in the DOM).
-	_injectIdentifyIntoPopup(map, lat, lng, pod, popupGen) {
+	_injectIdentifyIntoPopup(map, lat, lng, pod, sections) {
 		const latlng = L.latLng(lat, lng);
 		const noHover = L.Browser.mobile ||
 			(window.matchMedia && window.matchMedia("(hover: none)").matches);
-		const isCurrent = () =>
-			pod.isConnected && pod.dataset.dwPopupGen === String(popupGen);
-		const section = (cls, html) => {
-			if (!isCurrent()) return null;
+		const active = (layer, minZoom = 0) => {
+			if (!layer || !map.hasLayer(layer) || map.getZoom() < minZoom) return false;
+			if (!sections.has(layer)) sections.set(layer, []);
+			return true;
+		};
+		const isCurrent = layer => pod.isConnected && sections.has(layer);
+		const section = (layer, cls, html) => {
+			if (!isCurrent(layer)) return null;
 			const div = document.createElement("div");
 			div.className = "dw-popup-ident " + cls;
 			div.innerHTML = html;
+			sections.get(layer).push(div);
 			pod.appendChild(div);
 			return div;
 		};
 		const setSection = (div, html) => {
-			if (div && div.isConnected && isCurrent()) div.innerHTML = html;
+			if (div?.isConnected) div.innerHTML = html;
 		};
 
 		// CADASTRE — always (desktop + touch), across every Australian
@@ -833,27 +858,26 @@ export class CustomTilesApp {
 		// sole surface; sales auto-load + embed inline where a street
 		// address resolves (no separate "Sales ↗" click).
 		const cad = this.layers[CFG.LAYER_CADASTRE];
-		if (cad && map.hasLayer(cad) &&
-			map.getZoom() >= CFG.CADASTRE_MIN_ZOOM) {
+		if (active(cad, CFG.CADASTRE_MIN_ZOOM)) {
 			_ensureSalesHook(map);
 			let cadSec = null, salesStarted = false;
 			// fetchCadastreParcel routes to the jurisdiction under the click
 			// and may call back twice — parcel attrs first, then again with
 			// an addressInfo once its (often separate) address query lands.
 			fetchCadastreParcel(map, latlng, (res) => {
-				if (!isCurrent() || !res || !res.attrs) return;
+				if (!isCurrent(cad) || !res || !res.attrs) return;
 				// omitSalesLink=true — we embed sales below instead.
 				const html = _formatCadastreTooltip(res.attrs, res.addressInfo || null, true);
-				if (!cadSec) cadSec = section("dw-popup-ident-cad", html);
+				if (!cadSec) cadSec = section(cad, "dw-popup-ident-cad", html);
 				else setSection(cadSec, html);
 				const info = res.addressInfo;
 				if (!salesStarted && info && isFinite(info.lat) && isFinite(info.lon) &&
 					info.streetName && info.streetNumber) {
 					salesStarted = true;
-					const salesSec = section("dw-popup-ident-sales",
+					const salesSec = section(cad, "dw-popup-ident-sales",
 						`<div class="dw-sales-pop"><div class="dw-sales-loading">Loading sales…</div></div>`);
 					fetchOthSales(info, (result) => {
-						if (!isCurrent()) return;
+						if (!isCurrent(cad)) return;
 						setSection(salesSec, _renderSalesContent(result));
 					});
 				}
@@ -865,27 +889,26 @@ export class CustomTilesApp {
 		// Development.i property lookup → every application ever lodged
 		// on that land number, each deep-linking into Development.i.
 		const scc = this.layers[CFG.LAYER_SCC_APPS];
-		if (scc && map.hasLayer(scc) && map.getZoom() >= 12) {
+		if (active(scc, 12)) {
 			fetchSccPropertyHistory(lat, lng, (res) => {
-				if (!isCurrent() || !res) return;
+				if (!isCurrent(scc) || !res) return;
 				const html = _renderSccPropertyHistory(res);
-				if (html) section("dw-popup-ident-scc", html);
+				if (html) section(scc, "dw-popup-ident-scc", html);
 			});
 		}
 
 		// QPWS — touch only; on desktop QPWS keeps its hover tooltip.
 		const qpws = this.layers[CFG.LAYER_QPWS];
-		if (noHover && qpws && map.hasLayer(qpws) &&
-			map.getZoom() >= CFG.QLD_QPWS_HOVER_MIN_ZOOM) {
+		if (noHover && active(qpws, CFG.QLD_QPWS_HOVER_MIN_ZOOM)) {
 			arcgisIdentify(map, latlng, {
 				baseUrl: CFG.QLD_QPWS_SERVICE,
 				layers:  "all:10",
 				tolerance: 5,
 			}, (err, feat) => {
-				if (!isCurrent()) return;
+				if (!isCurrent(qpws)) return;
 				if (err || !feat) return;
 				const html = qpwsEstateHtml(feat.attributes || {});
-				if (html) section("dw-popup-ident-qpws", html);
+				if (html) section(qpws, "dw-popup-ident-qpws", html);
 			});
 		}
 
@@ -896,21 +919,21 @@ export class CustomTilesApp {
 		for (const src of [...miningIdentifySources(), ...landIdentifySources(), surveyIdentifySource(),
 			tracksIdentifySource(), ...fireIdentifySources(new Date().getFullYear()), postcodeIdentifySource(), suburbIdentifySource(), ...geologyIdentifySources(), ...extraIdentifySources()]) {
 			const lyr = this.layers[src.layerName];
-			if (!lyr || !map.hasLayer(lyr) || map.getZoom() < src.minZoom) continue;
+			if (!active(lyr, src.minZoom)) continue;
 			arcgisIdentify(map, latlng, {
 				baseUrl: src.baseUrl, layers: src.layers, layerDefs: src.layerDefs, unformatted: src.unformatted,
 				tolerance: noHover ? src.tolerance * 2 : src.tolerance,
 			}, (err, _feat, raw) => {
-				if (err || !isCurrent()) return;
+				if (err || !isCurrent(lyr)) return;
 				const html = _miningSectionHtml(src, (raw && raw.results) || []);
-				if (html) section("dw-popup-ident-mining", html);
+				if (html) section(lyr, "dw-popup-ident-mining", html);
 			});
 		}
 
 		// NATURAL RADIATION — the dose rate at the point (a WMS, not ArcGIS).
 		const ga = this.layers[CFG.LAYER_GA_RADIATION];
-		if (ga && map.hasLayer(ga)) {
-			gaDoseIdentify(map, latlng, (html) => { if (html && isCurrent()) section("dw-popup-ident-mining", html); });
+		if (active(ga)) {
+			gaDoseIdentify(map, latlng, (html) => { if (html) section(ga, "dw-popup-ident-mining", html); });
 		}
 
 		// HISTORIC MAP SHEETS — in the right-click / long-press location popup
@@ -918,12 +941,11 @@ export class CustomTilesApp {
 		// the way of panning). Lists the scanned sheets covering this point,
 		// each with a scan link and an "Overlay ▦" action that warps it.
 		const histMaps = this.layers[CFG.LAYER_HIST_MAPS];
-		if (histMaps && map.hasLayer(histMaps) &&
-			map.getZoom() >= CFG.QLD_HIST_MAPS_MIN_ZOOM) {
+		if (active(histMaps, CFG.QLD_HIST_MAPS_MIN_ZOOM)) {
 			fetchHistMapSheets(map, latlng, (sheets) => {
-				if (!isCurrent() || !sheets.length) return;
+				if (!isCurrent(histMaps) || !sheets.length) return;
 				const html = _histMapsSectionHtml(sheets);
-				if (html) section("dw-popup-ident-histmaps", html);
+				if (html) section(histMaps, "dw-popup-ident-histmaps", html);
 			});
 		}
 	}
