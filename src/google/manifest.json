@@ -1,0 +1,34 @@
+{
+	"manifest_version": 2,
+	"name": "Google Maps Custom Tiles",
+	"version": "0.1.0",
+	"description": "Add Queensland imagery, terrain and overlays to Google Maps. Private trial.",
+	"browser_specific_settings": {
+		"gecko": {
+			"id": "google-maps-custom-tiles@calculatedcausality.github.io",
+			"strict_min_version": "128.0",
+			"data_collection_permissions": {
+				"required": ["locationInfo"]
+			}
+		},
+		"gecko_android": {
+			"strict_min_version": "128.0"
+		}
+	},
+	"permissions": [
+		"https://spatial-img.information.qld.gov.au/*",
+		"https://spatial-gis.information.qld.gov.au/*",
+		"https://server.arcgisonline.com/*"
+	],
+	"content_scripts": [
+		{
+			"matches": [
+				"https://www.google.com/maps*",
+				"https://www.google.com.au/maps*"
+			],
+			"js": ["content.js"],
+			"run_at": "document_idle",
+			"all_frames": false
+		}
+	]
+}

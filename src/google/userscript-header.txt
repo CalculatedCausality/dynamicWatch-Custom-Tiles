@@ -1,0 +1,14 @@
+// ==UserScript==
+// @name         Google Maps Custom Tiles
+// @namespace    https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles/google-maps
+// @version      0.1.0
+// @description  Add Queensland imagery, terrain and overlays to Google Maps.
+// @match        https://www.google.com/maps*
+// @match        https://www.google.com.au/maps*
+// @run-at       document-idle
+// @noframes
+// @grant        GM_xmlhttpRequest
+// @connect      spatial-img.information.qld.gov.au
+// @connect      spatial-gis.information.qld.gov.au
+// @connect      server.arcgisonline.com
+// ==/UserScript==
