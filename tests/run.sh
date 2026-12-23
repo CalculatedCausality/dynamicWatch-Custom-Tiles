@@ -72,6 +72,7 @@ if [ "$MODE" != live ]; then
 
 	run_suite "source regressions (no network)" node --test \
 		"$HERE/garmin-catalog.mjs" "$HERE/garmin-grid.mjs" \
+		"$HERE/google-view.mjs" "$HERE/google-package.mjs" \
 		"$HERE/lidar-source.mjs" "$HERE/lidar-relief.mjs" "$HERE/lidar-mapbox.mjs" \
 		"$HERE/lidar-route-heights.mjs" "$HERE/lidar-gpx.mjs" "$HERE/lidar-coverage.mjs" \
 		"$HERE/lidar-aerial.mjs" "$HERE/lidar-panel.mjs" "$HERE/lidar-roads.mjs" "$HERE/lidar-sheet.mjs" "$HERE/lidar-workers.mjs" \

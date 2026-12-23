@@ -25,6 +25,17 @@ For **QLD LiDAR**, zoom to level 12 or closer. **Find surveys at map centre** le
 
 Only selected layers request tiles. Esri and Queensland services receive the location of the displayed tiles; finding surveys sends the map centre to Queensland. Requests are anonymous and exclude Garmin account details. Disable the Garmin script in Tampermonkey and reload to remove it.
 
+### Google Maps on Firefox for Android (experimental)
+
+Use the [Google Maps website](https://www.google.com/maps/) in Firefox. If the Android app opens, paste the web address into Firefox. Try **Desktop site** if the mobile page doesn’t show a map canvas or a centre and zoom in the address bar.
+
+- **Tampermonkey:** Paste `google-maps-custom-tiles.user.js` into a new script, save it and reload Google Maps.
+- **Firefox extension:** `npm run build:google` builds the userscript and an unpacked add-on in `test-results/google-maps-extension`. The ZIP is for development. [Mozilla signing](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/) is required to install it in regular Firefox. Use one version at a time.
+
+Tap **Map layers**, choose an image or overlays, then adjust **Layer opacity** to compare with Google. Tap **Remove all layers** to go back. The add-on requests tiles only after you select a layer. Esri and Queensland receive the area in view for their respective layers. **Find surveys at map centre** sends the centre to Queensland. No Google account, directions or search text is sent to these providers.
+
+Alignment is approximate. Use a flat, north-up map with side panels closed. Google can update its address after a pan, so the overlay may pause. Check the address reflects the new view before tapping **Refresh view**. If the map and overlay disagree, remove the layers. Don’t rely on them for navigation, boundaries or access. Street View, tilted scenes and the native Google Maps app are unsupported.
+
 ---
 
 ## Features
