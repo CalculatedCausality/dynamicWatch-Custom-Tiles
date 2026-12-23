@@ -71,6 +71,7 @@ if [ "$MODE" != live ]; then
 	UNIT_RC=$RUN_RC
 
 	run_suite "source regressions (no network)" node --test \
+		"$HERE/garmin-catalog.mjs" "$HERE/garmin-grid.mjs" \
 		"$HERE/lidar-source.mjs" "$HERE/lidar-relief.mjs" "$HERE/lidar-mapbox.mjs" \
 		"$HERE/lidar-route-heights.mjs" "$HERE/lidar-gpx.mjs" "$HERE/lidar-coverage.mjs" \
 		"$HERE/lidar-aerial.mjs" "$HERE/lidar-panel.mjs" "$HERE/lidar-roads.mjs" "$HERE/lidar-sheet.mjs" "$HERE/lidar-workers.mjs" \

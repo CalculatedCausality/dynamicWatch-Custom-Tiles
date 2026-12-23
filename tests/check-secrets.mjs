@@ -28,9 +28,10 @@ test('scans current source, scripts and bundle without echoing credentials or re
     await writeFile(join(root, 'scripts', 'cli.mjs'), 'const ACCESS_TOKEN = "' + token + '";\n');
     await writeFile(join(root, 'dynamicwatch-custom-tiles.user.js'),
       'const password = "' + password + '";\nconst url = "https://host.invalid/?token=untrustedtoken123456";\n');
+    await writeFile(join(root, 'garmin-connect-custom-tiles.user.js'), 'const password = "' + password + '";\n');
     await writeFile(join(root, 'tests', 'fixture.mjs'), 'const password = "' + password + '";\n');
     const result = await scan(root);
-    assert.equal(result.files, 3);
+    assert.equal(result.files, 4);
     assert.deepEqual(result.findings.map(({ path, kind }) => [path, kind]), [
       ['src/config.js', 'hard-coded credential assignment'],
       ['src/config.js', 'hard-coded credential assignment'],
@@ -41,6 +42,7 @@ test('scans current source, scripts and bundle without echoing credentials or re
       ['scripts/cli.mjs', 'embedded token or URL credential'],
       ['dynamicwatch-custom-tiles.user.js', 'hard-coded credential assignment'],
       ['dynamicwatch-custom-tiles.user.js', 'embedded token or URL credential'],
+      ['garmin-connect-custom-tiles.user.js', 'hard-coded credential assignment'],
     ]);
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
     assert.equal(run.status, 1);
@@ -62,6 +64,7 @@ test('clean code, public identifiers, placeholders and unscanned dummy fixtures 
     ].join('\n'));
     await writeFile(join(root, 'scripts', 'cli.mjs'), 'const url = "https://example.invalid/api";\n');
     await writeFile(join(root, 'dynamicwatch-custom-tiles.user.js'), 'const token = getToken();\n');
+    await writeFile(join(root, 'garmin-connect-custom-tiles.user.js'), '// public layers\n');
     await writeFile(join(root, 'tests', 'dummy.mjs'), 'const password = "dummy-fixture";\n');
     assert.deepEqual((await scan(root)).findings, []);
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });

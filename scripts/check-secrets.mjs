@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const bundle = 'dynamicwatch-custom-tiles.user.js';
+const bundles = ['dynamicwatch-custom-tiles.user.js', 'garmin-connect-custom-tiles.user.js'];
 const codeFile = /\.(?:js|mjs|cjs|json|txt)$/i;
 const quoted = /(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
 const secretName = /(?:PASS(?:WORD)?|SECRET|PRIVATE[_-]?KEY|(?:API|ACCESS|AUTH|REFRESH|BEARER)[_-]?TOKEN|(?:API|ACCESS|AUTH)[_-]?KEY|TOKEN)$/i;
@@ -71,7 +71,7 @@ async function filesIn(dir) {
 }
 
 export async function scan(root = repository) {
-  const paths = [...await filesIn(join(root, 'src')), ...await filesIn(join(root, 'scripts')), join(root, bundle)];
+  const paths = [...await filesIn(join(root, 'src')), ...await filesIn(join(root, 'scripts')), ...bundles.map(name => join(root, name))];
   const findings = [];
   for (const path of paths) {
     findings.push(...inspect(await readFile(path, 'utf8'), relative(root, path)));

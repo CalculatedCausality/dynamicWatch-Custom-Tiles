@@ -12,6 +12,19 @@ Already have Tampermonkey? **[Click here to install](https://github.com/Calculat
 
 Don't have Tampermonkey yet? [Get it for your browser](https://www.tampermonkey.net/) (Chrome, Firefox, Edge, Safari, Opera), then come back and click the install link.
 
+### Garmin Connect course editor on Firefox for Android
+
+1. In Firefox for Android, add [Tampermonkey](https://addons.mozilla.org/android/addon/tampermonkey/).
+2. Open [Garmin Connect Course Map Layers](https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/garmin-connect-custom-tiles.user.js) in Firefox and tap **Install**. If you have a local copy, paste the complete `garmin-connect-custom-tiles.user.js` into a new script in Tampermonkey and save it. You can keep both scripts installed.
+3. Open a course for editing in the **Garmin Connect website** (`https://connect.garmin.com/app/course/edit/…`). If you arrived from another Connect page, reload the editor. If Garmin opens the app or hides the editor, paste the address into Firefox and turn on **Desktop site**.
+4. Tap **Layers** above the map. Choose satellite imagery, world topo, Queensland topo, relief or LiDAR. Add boundaries, parks, tracks, roads or labels. **Close layers** leaves your choices visible. **Restore Garmin map** clears them. Reloading also starts with Garmin’s map.
+
+Use Garmin’s Google map if the script can’t recognise the tile grid. Garmin still handles course points, dragging, routing, elevation and saving. The script draws underneath the course. It doesn’t read or rewrite the route, generate GPX files or add dynamic.watch’s 3D, POI or Vexcel tools.
+
+For **QLD LiDAR**, zoom to level 12 or closer. **Find surveys at map centre** lets you pin a named survey. Gaps show the map underneath. The default **Latest available terrain** can include coarser data. At level 17 or closer, **Lost Tracks** highlights possible benches in pink. Check access and conditions independently. Terrain: State of Queensland, CC BY-NC.
+
+Only selected layers request tiles. Esri and Queensland services receive the location of the displayed tiles; finding surveys sends the map centre to Queensland. Requests are anonymous and exclude Garmin account details. Disable the Garmin script in Tampermonkey and reload to remove it.
+
 ---
 
 ## Features
@@ -343,7 +356,7 @@ Quick-reference table — what you need to log in to for each layer to render.
 
 ## Development
 
-Tampermonkey users still install [`dynamicwatch-custom-tiles.user.js`](dynamicwatch-custom-tiles.user.js). That filename remains the bundled release artifact so existing GitHub raw install links keep updating normally.
+`npm run build` produces both installers and their `.meta.js` update headers. `npm run build:garmin` builds only the Garmin pair from `src/garmin/`. The version and GitHub release checks below apply to dynamic.watch. Garmin has its own `@version` and raw update URLs. To check the Garmin editor offline, install Playwright Firefox and run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-garmin.mjs`.
 
 Editable source is split under [`src/`](src/): providers, shared layer factories, the 3D runtime, UI modules, and a small boot wrapper. Rebuild the userscript after source changes:
 
