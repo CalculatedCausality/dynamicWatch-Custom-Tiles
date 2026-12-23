@@ -3,7 +3,7 @@
 
 import * as esbuild from "esbuild";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,8 +29,6 @@ await esbuild.build({
 	banner: { js: readFileSync(join(SRC, "userscript-header.txt"), "utf8").trimEnd() },
 });
 
-rmSync(EXTENSION, { recursive: true, force: true });
-rmSync(ZIP, { force: true });
 mkdirSync(EXTENSION, { recursive: true });
 await esbuild.build({
 	...options,
