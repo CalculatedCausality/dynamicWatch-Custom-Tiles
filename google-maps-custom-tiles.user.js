@@ -28317,10 +28317,33 @@ svg.leaflet-image-layer.leaflet-interactive path {\r
       types.querySelector(".dw-g-opacity")?.toggleAttribute("hidden", !base);
       sample3.section.classList.toggle("dw-g-base-on", !!base);
     }
-    document.addEventListener("click", (e) => {
+    const events = new AbortController();
+    const listen = (type, fn) => window.addEventListener(type, fn, { capture: true, signal: events.signal });
+    listen("click", (e) => {
       if (types?.isConnected && e.target.closest?.(NATIVE_TYPES.join()) && activeBase()) chooseBase(null);
-    }, true);
+    });
+    let touched = false;
+    listen("pointerdown", (e) => {
+      touched = e.pointerType === "touch";
+    });
+    listen("click", (e) => {
+      const button = touched && e.target.closest?.('button[jsaction*="minimap.main"]');
+      if (!button) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      for (const type of ["mouseover", "mousemove"])
+        button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: e.clientX, clientY: e.clientY }));
+      let tries = 20;
+      const wait = setInterval(() => {
+        const more = document.querySelector('[jsaction*="layerswitcher.quick.more"]');
+        if (more) more.click();
+        if (more || !--tries) clearInterval(wait);
+      }, 100);
+    });
     return {
+      destroy() {
+        events.abort();
+      },
       // Google redraws this panel at will; put our part back when it goes.
       tick() {
         const native = document.querySelector(NATIVE_TYPES[0]);
@@ -28468,6 +28491,7 @@ svg.leaflet-image-layer.leaflet-interactive path {\r
         contextMenu.tick();
       },
       destroy() {
+        menu.destroy();
         attribution2.remove();
         follow.destroy();
       }

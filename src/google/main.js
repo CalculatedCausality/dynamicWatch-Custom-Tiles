@@ -73,7 +73,7 @@ function mount(scene) {
 			menu.tick();
 			contextMenu.tick();
 		},
-		destroy() { attribution.remove(); follow.destroy(); },
+		destroy() { menu.destroy(); attribution.remove(); follow.destroy(); },
 	};
 }
 

@@ -16,13 +16,14 @@ const panel = `<div id="gpanel" style="position:absolute;left:20px;top:124px;wid
 const html = `<!doctype html><style>body{margin:0}#scene{position:absolute;inset:0;overflow:hidden}.pic{width:48px;height:48px}.sel .pic{outline:2px solid teal}</style>
 	<div id="scene" role="application"><canvas style="position:absolute;width:100%;height:100%"></canvas></div><div id="slot">${panel}</div>
 	<button id="zoom" jsaction="zoom.onZoomInClick" style="position:absolute;right:9px;bottom:90px;z-index:3">+</button>
+	<button id="mini" jsaction="minimap.main; mouseover:minimap.main" style="position:absolute;left:20px;bottom:20px;width:71px;height:71px;z-index:3"></button>
 	<div id="ctx" role="menu" hidden style="position:absolute;left:600px;top:200px;background:#fff;z-index:4"><div role="menuitemradio" jsaction="x" class="mi"><div>-27.460100, 153.030200</div></div>
 	<div role="menuitemradio" jsaction="x" data-index="1" class="mi"><div>Share this location</div></div></div>`;
 
 const browser = await firefox.launch({ executablePath: process.env.FIREFOX_PATH });
 try {
 	mkdirSync("test-results", { recursive: true });
-	const context = await browser.newContext({ viewport: { width: 1200, height: 760 }, serviceWorkers: "block" });
+	const context = await browser.newContext({ viewport: { width: 1200, height: 760 }, hasTouch: true, serviceWorkers: "block" });
 	const tiles = [];
 	await context.route("**/*", route => {
 		const request = route.request();
@@ -140,6 +141,25 @@ try {
 	assert.ok(await checked(CFG.LAYER_TOPO) && await checked(CFG.LAYER_CADASTRE));
 	assert.equal(await entry(CFG.LAYER_APPLE).count(), 0);
 
+	// "More" only exists under a hovering mouse. A tap must get there anyway,
+	// without the switch to Satellite that Google gives a tap.
+	await page.evaluate(() => {
+		window.opened = window.flipped = 0;
+		const mini = document.getElementById("mini");
+		mini.addEventListener("click", () => flipped++);
+		mini.addEventListener("mouseover", () => setTimeout(() => {
+			const more = document.createElement("button");
+			more.setAttribute("jsaction", "layerswitcher.quick.more");
+			more.onclick = () => { opened++; more.remove(); };
+			document.body.append(more);
+		}, 150), { once: true });
+	});
+	await page.locator("#mini").tap();
+	await page.waitForFunction(() => opened === 1);
+	assert.equal(await page.evaluate(() => flipped), 0);
+	await page.locator("#mini").click();
+	assert.equal(await page.evaluate(() => flipped), 1, "a mouse click is still Google's");
+
 	// Google's own types take over from ours; Clear layers removes the rest.
 	await page.locator('[jsaction*="intent.satellite"]').click();
 	assert.ok(!await checked(CFG.LAYER_TOPO) && await checked(CFG.LAYER_CADASTRE));
@@ -150,7 +170,7 @@ try {
 	await page.evaluate(() => history.pushState({}, "", "/search?q=x"));
 	await layerMap.waitFor({ state: "detached" });
 	assert.deepEqual(errors, []);
-	console.log(`Firefox: ${listed.length} layers in Google's panel; alignment, drag, zoom, Street View, redraw, details, manage, reload and clear passed.`);
+	console.log(`Firefox: ${listed.length} layers in Google's panel; alignment, drag, zoom, Street View, redraw, details, manage, reload, tap to open and clear passed.`);
 } finally {
 	await browser.close();
 }
