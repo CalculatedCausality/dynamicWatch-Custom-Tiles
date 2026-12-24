@@ -36,8 +36,8 @@ const google = {
 };
 
 const SCRIPTS = [
-	{ name: "dynamicwatch-custom-tiles", src: SRC, meta: true },
-	{ name: "garmin-connect-custom-tiles", src: join(SRC, "garmin"), meta: true },
+	{ name: "dynamicwatch-custom-tiles", src: SRC },
+	{ name: "garmin-connect-custom-tiles", src: join(SRC, "garmin") },
 	{ name: "google-maps-custom-tiles", src: GOOGLE, entry: "userscript.js", options: google },
 ];
 
@@ -47,7 +47,7 @@ const picked = SCRIPTS.filter(s => only.some(o => s.name.startsWith(o + "-")));
 // One list of layer services: the other headers can say "// @connect *shared".
 const connect = readFileSync(join(SRC, "userscript-header.txt"), "utf8").match(/^\/\/ @connect .+$/gm).join("\n");
 
-for (const { name, src, entry = "main.js", options = common, meta } of picked.length ? picked : SCRIPTS) {
+for (const { name, src, entry = "main.js", options = common } of picked.length ? picked : SCRIPTS) {
 	const header = readFileSync(join(src, "userscript-header.txt"), "utf8").trimEnd()
 		.replace(/^\/\/ @connect +\*shared$/m, () => connect);
 
@@ -60,9 +60,9 @@ for (const { name, src, entry = "main.js", options = common, meta } of picked.le
 
 	// Tampermonkey polls @updateURL for a newer @version; serving just the header
 	// keeps that check tiny, and it only downloads @downloadURL when needed.
-	if (meta) writeFileSync(join(ROOT, `${name}.meta.js`), header + "\n");
+	writeFileSync(join(ROOT, `${name}.meta.js`), header + "\n");
 
-	console.log(`Built ESM bundle -> ${name}.user.js${meta ? " (+ .meta.js)" : ""}`);
+	console.log(`Built ESM bundle -> ${name}.user.js (+ .meta.js)`);
 }
 
 if (only.includes("extension")) {

@@ -3,6 +3,9 @@
 // @namespace    https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles/google-maps
 // @version      0.2.0
 // @description  Adds the dynamic.watch base maps and overlays to Google Maps' own Layers panel.
+// @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
+// @updateURL    https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/google-maps-custom-tiles.meta.js
+// @downloadURL  https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/google-maps-custom-tiles.user.js
 // @match        https://www.google.com/maps*
 // @match        https://www.google.com.au/maps*
 // @match        https://embed.waze.com/*

@@ -29,7 +29,7 @@ Only selected layers request tiles. Esri and Queensland services receive the loc
 
 Runs the same layers as the dynamic.watch script on the [Google Maps website](https://www.google.com/maps/). If the Android app opens, paste the web address into Firefox and turn on **Desktop site**.
 
-- **Tampermonkey:** Paste `google-maps-custom-tiles.user.js` into a new script, save it and reload Google Maps.
+- **Tampermonkey:** Open [Google Maps Custom Tiles](https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/google-maps-custom-tiles.user.js), tap **Install** and reload Google Maps. It updates itself.
 - **Firefox extension:** `npm run build:google` also packs an add-on in `test-results/google-maps-extension`. The ZIP is for development. [Mozilla signing](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/) is required to install it in regular Firefox. Use one version at a time.
 
 Point at Google's **Layers** button and choose **More**. On a touch screen, just tap **Layers**. The base maps are under **Map type** and the overlays are below, in groups. **Manage layers** hides the ones you don't use. Pick Google's **Default** or **Satellite** to go back to Google's map. A base map covers Google's labels, pins and directions, so lower **Image opacity** to see them. Right-click the map (or press and hold) and choose **Layer details here** for parcels, tracks, mining, geology and the rest. Your choices return when you reload.
@@ -369,7 +369,7 @@ Quick-reference table — what you need to log in to for each layer to render.
 
 ## Development
 
-`npm run build` produces all three userscripts, and `.meta.js` update headers for the published two. `npm run build:garmin` builds only the Garmin pair from `src/garmin/`. The version and GitHub release checks below apply to dynamic.watch. Garmin has its own `@version` and raw update URLs. The Google Maps script packages the files in `src/app`, `src/providers` and `src/layers` unchanged. `src/google/` only holds its map follower, panel and packaging, so a layer added to dynamic.watch appears there too. Check it offline with `node tests/e2e/verify-google.mjs`, or on the live site with `node tests/e2e/open-google.mjs`. To check the Garmin editor offline, install Playwright Firefox and run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-garmin.mjs`.
+`npm run build` produces all three userscripts and their `.meta.js` update headers. `npm run build:garmin` builds only the Garmin pair from `src/garmin/`. The version and GitHub release checks below apply to dynamic.watch. Garmin has its own `@version` and raw update URLs. The Google Maps script packages the files in `src/app`, `src/providers` and `src/layers` unchanged. `src/google/` only holds its map follower, panel and packaging, so a layer added to dynamic.watch appears there too. Check it offline with `node tests/e2e/verify-google.mjs`, or on the live site with `node tests/e2e/open-google.mjs`. To check the Garmin editor offline, install Playwright Firefox and run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-garmin.mjs`.
 
 Editable source is split under [`src/`](src/): providers, shared layer factories, the 3D runtime, UI modules, and a small boot wrapper. Rebuild the userscript after source changes:
 

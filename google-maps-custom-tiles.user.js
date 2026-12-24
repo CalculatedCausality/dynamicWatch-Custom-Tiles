@@ -3,6 +3,9 @@
 // @namespace    https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles/google-maps
 // @version      0.2.0
 // @description  Adds the dynamic.watch base maps and overlays to Google Maps' own Layers panel.
+// @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
+// @updateURL    https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/google-maps-custom-tiles.meta.js
+// @downloadURL  https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/google-maps-custom-tiles.user.js
 // @match        https://www.google.com/maps*
 // @match        https://www.google.com.au/maps*
 // @match        https://embed.waze.com/*
@@ -28215,6 +28218,19 @@ svg.leaflet-image-layer.leaflet-interactive path {\r
     listen(scene, "mouseout", (e) => {
       if (!scene.contains(e.relatedTarget)) pass("mouseout", e);
     });
+    const handlers = new Map(["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu"].map((t) => [t, /* @__PURE__ */ new Set()]));
+    for (const [method, change] of [["addEventListener", "add"], ["removeEventListener", "delete"]]) {
+      const native = container[method];
+      container[method] = function(type, fn, options) {
+        handlers.get(type)?.[change](fn);
+        return native.call(this, type, fn, options);
+      };
+    }
+    for (const [type, fns] of handlers) {
+      scene.addEventListener(type, (e) => {
+        if (map._loaded && flat && !ours(e)) for (const fn of [...fns]) fn.call(container, e);
+      }, { capture: true, signal: events.signal });
+    }
     sync();
     return {
       map,

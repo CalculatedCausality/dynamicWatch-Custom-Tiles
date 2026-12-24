@@ -130,6 +130,23 @@ export function followGoogle(scene) {
 	listen(scene, "mousemove", e => pass("mousemove", e));
 	listen(scene, "mouseout", e => { if (!scene.contains(e.relatedTarget)) pass("mouseout", e); });
 
+	// Some layers listen on the map element itself: press and hold for INTVL
+	// territories, a tap outside to fold the LiDAR bar. Presses on bare map go
+	// to Google's element, so hand those listeners the same event.
+	const handlers = new Map(["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu"].map(t => [t, new Set()]));
+	for (const [method, change] of [["addEventListener", "add"], ["removeEventListener", "delete"]]) {
+		const native = container[method];
+		container[method] = function (type, fn, options) {
+			handlers.get(type)?.[change](fn);
+			return native.call(this, type, fn, options);
+		};
+	}
+	for (const [type, fns] of handlers) {
+		scene.addEventListener(type, e => {
+			if (map._loaded && flat && !ours(e)) for (const fn of [...fns]) fn.call(container, e);
+		}, { capture: true, signal: events.signal });
+	}
+
 	sync();
 	return {
 		map, container, tick,

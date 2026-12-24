@@ -27,7 +27,7 @@ test("a layer's own view keeps the place and options in the address", () => {
 	assert.equal(camera(viewPath("/maps", view), 500).zoom, 12.35);
 });
 
-test("the userscript carries every dynamic.watch layer service and page, and no update address yet", () => {
+test("the userscript carries every dynamic.watch layer service, its own pages and its update address", () => {
 	const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 	const values = (text, key) => [...text.matchAll(new RegExp(`^// @${key}\\s+(\\S+)$`, "gm"))].map(m => m[1]);
 	const google = read("../google-maps-custom-tiles.user.js"), planner = read("../src/userscript-header.txt");
@@ -35,6 +35,9 @@ test("the userscript carries every dynamic.watch layer service and page, and no 
 	assert.deepEqual(values(google, "match"), ["https://www.google.com/maps*", "https://www.google.com.au/maps*", "https://embed.waze.com/*"]);
 	assert.deepEqual(values(google, "grant"), ["GM_xmlhttpRequest", "GM_getValue", "GM_setValue", "unsafeWindow"]);
 	assert.deepEqual(values(google, "version"), [JSON.parse(read("../src/google/manifest.json")).version]);
-	assert.doesNotMatch(google.slice(0, google.indexOf("==/UserScript==")), /@(updateURL|downloadURL|require)/);
+	const raw = "https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/google-maps-custom-tiles.";
+	assert.deepEqual([...values(google, "updateURL"), ...values(google, "downloadURL")], [raw + "meta.js", raw + "user.js"]);
+	assert.ok(google.startsWith(read("../google-maps-custom-tiles.meta.js")));
+	assert.deepEqual(values(google, "require"), []);
 	assert.match(google, /Leaflet 1\.9\.4/, "licence notice");
 });

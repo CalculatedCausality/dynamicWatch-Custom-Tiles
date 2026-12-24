@@ -117,6 +117,21 @@ try {
 	// Bare map still belongs to Google.
 	assert.ok(await page.evaluate(() => !document.elementFromPoint(700, 400).closest(".dw-google")));
 
+	// Layers that listen for presses on the map element still hear them, and can
+	// stop Google acting on one.
+	assert.deepEqual(await page.evaluate(() => {
+		const map = document.querySelector(".dw-google"), canvas = document.querySelector("#scene canvas"), heard = [];
+		const hold = e => { heard.push(e.type); e.preventDefault(); e.stopImmediatePropagation(); };
+		const google = () => heard.push("google");
+		canvas.addEventListener("contextmenu", google);
+		const press = () => canvas.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 700, clientY: 400 }));
+		map.addEventListener("contextmenu", hold, true);
+		const allowed = press();
+		map.removeEventListener("contextmenu", hold, true);
+		press();
+		return [allowed, ...heard];
+	}), [false, "contextmenu", "google"]);
+
 	// Google redraws its panel; ours returns with the same choices.
 	await page.evaluate(() => { const s = document.getElementById("slot"), old = s.firstElementChild; const fresh = old.cloneNode(true); fresh.querySelectorAll(".dw-g-types,.dw-g-overlays").forEach(e => e.remove()); old.replaceWith(fresh); });
 	await entry(CFG.LAYER_TOPO).waitFor();
@@ -190,7 +205,7 @@ try {
 	await page.evaluate(() => history.pushState({}, "", "/search?q=x"));
 	await layerMap.waitFor({ state: "detached" });
 	assert.deepEqual(errors, []);
-	console.log(`Firefox: ${listed.length} layers in Google's panel; alignment, drag, zoom, Street View, redraw, zoomed-out layers, new scene, details, manage, reload, tap to open and clear passed.`);
+	console.log(`Firefox: ${listed.length} layers in Google's panel; alignment, drag, zoom, Street View, presses, redraw, zoomed-out layers, new scene, details, manage, reload, tap to open and clear passed.`);
 } finally {
 	await browser.close();
 }

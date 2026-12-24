@@ -12,6 +12,7 @@ const FILES = [
 	"garmin-connect-custom-tiles.user.js",
 	"garmin-connect-custom-tiles.meta.js",
 	"google-maps-custom-tiles.user.js",
+	"google-maps-custom-tiles.meta.js",
 ];
 
 execFileSync(process.execPath, [join(ROOT, "scripts", "build-userscript.mjs")], { cwd: ROOT, stdio: "inherit" });
