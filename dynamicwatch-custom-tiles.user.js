@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dynamicWatch – Map Layers & Overlays
 // @namespace    https://dynamic.watch
-// @version      7.42.15
+// @version      7.42.16
 // @description  Multi-source basemaps and overlays for dynamicWatch, including QLD imagery, cadastre, traffic, geocaches, heatmaps, infrastructure, POIs along your route, and 3D terrain.
 // @author       Matthew Aucott
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
@@ -6723,7 +6723,7 @@
     attribution: "&copy; State of Queensland (Department of Resources)"
   });
   var QldReliefLayerProvider = tileProvider(CFG.QLD_RELIEF_TILE, {
-    maxNativeZoom: 16,
+    maxNativeZoom: 14,
     maxZoom: 25,
     opacity: 0.45,
     attribution: "&copy; State of Queensland (Department of Resources)"
@@ -14204,6 +14204,15 @@
   }
   function _deviFilterBody(o) {
     o = o || {};
+    let viewPort = null;
+    if (o.bbox) {
+      const [west, south, east, north] = String(o.bbox).split(",").map(Number);
+      viewPort = {
+        BoundaryType: "POLYGON",
+        GeometryPropertyName: "geom_point",
+        Boundary: [[[south, west], [south, east], [north, east], [north, west], [south, west]].map(([Lat, Lng]) => ({ Lat, Lng }))]
+      };
+    }
     return {
       Progress: o.progress || "all",
       StartDateUnixEpochNumber: null,
@@ -14229,7 +14238,7 @@
       PagingStartIndex: 0,
       MaxRecords: o.maxRecords || 200,
       Boundary: null,
-      ViewPort: null,
+      ViewPort: viewPort,
       IncludeAroundMe: false,
       SortField: "submitted",
       SortAscending: false,

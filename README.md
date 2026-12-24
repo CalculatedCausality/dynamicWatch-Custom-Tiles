@@ -413,6 +413,11 @@ bash tests/run.sh --ci   # plain text output
 
 - **`LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-lidar.mjs`** — offline Leaflet check with synthetic GeoTIFFs and the standard 3D controller against a simulated Mapbox map. `tests/e2e/verify-lidar-planner.mjs` checks real 3D elevations against independent survey readings in the planner.
 
+### Release notes — 7.42.16
+
+- **SCC Applications** shows applications open for submissions again. The council changed how its service takes the map area.
+- **QLD Relief** shows again when you zoom in past level 14. The state stopped serving closer tiles, so the script now enlarges the level 14 ones.
+
 ### Release notes — 7.42.15
 
 - **Route POIs** treats missing AWS terrain heights as gaps. They could otherwise create false climbs.

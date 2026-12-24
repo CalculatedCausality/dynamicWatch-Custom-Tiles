@@ -201,10 +201,21 @@ export function _parseSccDocs(data) {
 // POST body for /Geo/GetApplicationFilterResults — Development.i's map
 // query engine. Mirrors the site's own default filter object; we use
 // it two ways: LandNumber → every application ever lodged on a parcel
-// (history collation), and Progress "notification" + BBox → apps
+// (history collation), and Progress "notification" + a map area → apps
 // currently on public notification (open for submissions).
+// Since Dec 2026 the council takes that area as a ViewPort polygon and
+// refuses a request that only has the older BBox. `bbox` is "w,s,e,n".
 export function _deviFilterBody(o) {
 	o = o || {};
+	let viewPort = null;
+	if (o.bbox) {
+		const [west, south, east, north] = String(o.bbox).split(",").map(Number);
+		viewPort = {
+			BoundaryType: "POLYGON", GeometryPropertyName: "geom_point",
+			Boundary: [[[south, west], [south, east], [north, east], [north, west], [south, west]]
+				.map(([Lat, Lng]) => ({ Lat, Lng }))],
+		};
+	}
 	return {
 		Progress: o.progress || "all",
 		StartDateUnixEpochNumber: null, EndDateUnixEpochNumber: null,
@@ -219,7 +230,7 @@ export function _deviFilterBody(o) {
 		ApplicationTypeId: null, SubCategoryUseId: null,
 		ShowCode: true, ShowImpact: true, ShowOther: true,
 		PagingStartIndex: 0, MaxRecords: o.maxRecords || 200,
-		Boundary: null, ViewPort: null, IncludeAroundMe: false,
+		Boundary: null, ViewPort: viewPort, IncludeAroundMe: false,
 		SortField: "submitted", SortAscending: false,
 		BBox: o.bbox || null,
 		PixelWidth: 800, PixelHeight: 800,

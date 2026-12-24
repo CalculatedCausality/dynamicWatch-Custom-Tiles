@@ -892,12 +892,17 @@ t("_deviFilterBody builds land-history and notification variants", () => {
 	assert(hist.IncludeDA && hist.IncludeBA && hist.IncludePlumb,
 		"history includes all application kinds");
 	eq(hist.BBox, null);
+	eq(hist.ViewPort, null);
 	const notif = dw._deviFilterBody({
 		progress: "notification", bbox: "152.5,-27.1,153.2,-26.0",
 		includeBA: false, includePlumb: false,
 	});
 	eq(notif.Progress, "notification");
 	eq(notif.BBox, "152.5,-27.1,153.2,-26.0");
+	eq(notif.ViewPort.BoundaryType, "POLYGON");
+	eq(notif.ViewPort.GeometryPropertyName, "geom_point");
+	eq(JSON.stringify(notif.ViewPort.Boundary[0].map(p => [p.Lng, p.Lat])),
+		"[[152.5,-27.1],[153.2,-27.1],[153.2,-26],[152.5,-26],[152.5,-27.1]]", "closed ring, south-west first");
 	assert(notif.IncludeDA && !notif.IncludeBA && !notif.IncludePlumb,
 		"notification variant is DA-only");
 	eq(notif.LandNumber, null);

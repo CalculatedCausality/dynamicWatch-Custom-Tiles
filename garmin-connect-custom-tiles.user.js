@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Garmin Connect Course Map Layers
 // @namespace    https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles/garmin
-// @version      1.0.0
+// @version      1.0.1
 // @description  Add imagery, topographic maps, Queensland terrain and overlays beneath your course in Garmin Connect.
 // @homepageURL  https://github.com/CalculatedCausality/dynamicWatch-Custom-Tiles
 // @updateURL    https://raw.githubusercontent.com/CalculatedCausality/dynamicWatch-Custom-Tiles/main/garmin-connect-custom-tiles.meta.js
@@ -496,7 +496,7 @@
       tiles(ESRI + "World_Topo_Map")
     ),
     layer("qld-topo", "QLD topo", QLD_CREDIT, 0, 16, tiles(QLD + "Basemaps/QldMap_Topo")),
-    layer("qld-relief", "QLD relief", QLD_CREDIT, 0, 16, tiles(QLD + "Basemaps/QldMap_Relief"))
+    layer("qld-relief", "QLD relief", QLD_CREDIT, 0, 14, tiles(QLD + "Basemaps/QldMap_Relief"))
   ];
   var overlays = [
     layer(

@@ -36,6 +36,10 @@ test("cached tile addresses match the desktop script", () => {
 	assert.match(urlOf("esri-topo").pathname, /World_Topo_Map\/MapServer\/tile\/14\/9463\/15155$/);
 });
 
+test("relief stops at the deepest zoom the desktop script asks for", () => {
+	assert.equal(all.find((l) => l.id === "qld-relief").maxZoom, 14);
+});
+
 test("drawn layers use the desktop services and the tile's Mercator box", () => {
 	const href = (id) => { const u = urlOf(id); return u.origin + u.pathname; };
 	assert.equal(href("qld-roads"), CFG.QLD_ROADS_EXPORT);

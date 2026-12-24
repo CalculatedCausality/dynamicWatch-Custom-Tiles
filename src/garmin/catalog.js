@@ -59,7 +59,7 @@ export const bases = [
 	layer("esri-topo", "World topo", "© Esri and its data providers", 0, 19,
 		tiles(ESRI + "World_Topo_Map")),
 	layer("qld-topo", "QLD topo", QLD_CREDIT, 0, 16, tiles(QLD + "Basemaps/QldMap_Topo")),
-	layer("qld-relief", "QLD relief", QLD_CREDIT, 0, 16, tiles(QLD + "Basemaps/QldMap_Relief")),
+	layer("qld-relief", "QLD relief", QLD_CREDIT, 0, 14, tiles(QLD + "Basemaps/QldMap_Relief")),
 ];
 
 // In drawing order, lowest first.

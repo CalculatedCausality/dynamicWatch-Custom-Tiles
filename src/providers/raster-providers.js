@@ -77,8 +77,9 @@ export const QldTopoLayerProvider = tileProvider(CFG.QLD_TOPO_TILE, {
 	attribution: "&copy; State of Queensland (Department of Resources)",
 });
 
+// The service lists zoom 16 but has had no tiles past 14 since Dec 2026.
 export const QldReliefLayerProvider = tileProvider(CFG.QLD_RELIEF_TILE, {
-	maxNativeZoom: 16,
+	maxNativeZoom: 14,
 	maxZoom: 25,
 	opacity: 0.45,
 	attribution: "&copy; State of Queensland (Department of Resources)",
