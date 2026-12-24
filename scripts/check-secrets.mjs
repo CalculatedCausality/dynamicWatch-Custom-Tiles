@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const bundles = ['dynamicwatch-custom-tiles.user.js', 'garmin-connect-custom-tiles.user.js'];
+const bundles = ['dynamicwatch-custom-tiles.user.js', 'garmin-connect-custom-tiles.user.js', 'google-maps-custom-tiles.user.js'];
 const codeFile = /\.(?:js|mjs|cjs|json|txt)$/i;
 const quoted = /(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
 const secretName = /(?:PASS(?:WORD)?|SECRET|PRIVATE[_-]?KEY|(?:API|ACCESS|AUTH|REFRESH|BEARER)[_-]?TOKEN|(?:API|ACCESS|AUTH)[_-]?KEY|TOKEN)$/i;

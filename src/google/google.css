@@ -1,0 +1,42 @@
+/* The layer map lets Google have every gesture except on its own markers,
+   pop-ups and controls. `pointer-events` is inherited. */
+.dw-google { position:absolute !important; inset:0; isolation:isolate; background:none !important; pointer-events:none; font-family:Roboto,Arial,sans-serif; --dw-toolbar-space:36px; }
+.dw-google.leaflet-container { outline:0; cursor:inherit; }
+.dw-google .leaflet-popup, .dw-google .leaflet-control,
+.dw-google > :not(.leaflet-pane, .leaflet-control-container, .dw-map-bars) { pointer-events:auto; }
+.dw-google .leaflet-control-layers { display:none; }
+.dw-google.dw-google-moving > .leaflet-pane { visibility:hidden; }
+.dw-google.dw-google-moving > .leaflet-pane * { visibility:hidden !important; }
+
+/* Keep clear of Google's search box, zoom buttons and fine print. */
+.dw-google > .dw-map-bars { top:72px !important; width:min(560px, calc(100% - 24px)) !important; }
+.dw-google .leaflet-bottom.leaflet-right { right:172px; bottom:14px; max-width:50%; }
+.dw-google .leaflet-control-attribution { margin:0; font:10px/1.35 Roboto,Arial,sans-serif; }
+@media (max-width:700px) { .dw-google .leaflet-bottom.leaflet-right { right:64px; bottom:20px; max-width:60%; } }
+
+/* The details pop-up is already on Google Maps. */
+.dw-google .popup-on-location { max-height:min(420px, 60vh); overflow-y:auto; overscroll-behavior:contain; }
+.dw-google .popup-on-location .dw-sv-btn:not(.dw-at-btn) { display:none; }
+
+/* Additions to Google's Layers panel. */
+.dw-g-types { clear:both; }
+.dw-g-thumb { border-radius:8px; background-size:cover; background-position:center; background-color:#dfe5e8; }
+.dw-g-base-on > :not(.dw-g-types) button[aria-checked="true"] > div { outline-color:transparent; border-color:transparent; box-shadow:none; }
+.dw-g-base-on > :not(.dw-g-types) button[aria-checked="true"] label { color:#5e5e5e; }
+.dw-g-row { display:flex; align-items:center; gap:12px; min-height:32px; margin:0; cursor:pointer; color:#3c4043; }
+.dw-g-row input { width:18px; height:18px; margin:0; flex:none; accent-color:#007b8b; cursor:pointer; }
+.dw-g-row:hover { color:#007b8b; }
+.dw-g-opacity { display:flex; align-items:center; gap:10px; margin:4px 0 8px; font-size:12px; color:#5e5e5e; }
+.dw-g-opacity[hidden], .dw-g-link[hidden] { display:none; }
+.dw-g-opacity input { flex:1; min-width:0; accent-color:#007b8b; }
+.dw-g-overlays summary { display:flex; align-items:center; min-height:36px; cursor:pointer; color:#1f1f1f; list-style:none; }
+.dw-g-overlays summary::-webkit-details-marker { display:none; }
+.dw-g-overlays summary::after { content:""; width:7px; height:7px; margin:0 6px 0 auto; border:solid #5e5e5e; border-width:0 2px 2px 0; transform:rotate(45deg); }
+.dw-g-overlays details[open] > summary::after { transform:rotate(225deg); }
+.dw-g-count { margin-left:8px; font-size:12px; color:#007b8b; }
+.dw-g-hint { margin:0 0 6px; font-size:12px; color:#5e5e5e; }
+.dw-g-foot { display:flex; justify-content:space-between; gap:12px; padding:10px 0 16px; }
+.dw-g-link { padding:6px 0; border:0; background:none; font:500 14px/1.4 Roboto,Arial,sans-serif; color:#007b8b; cursor:pointer; }
+.dw-g-link:hover { text-decoration:underline; }
+.dw-g-row input:focus-visible, .dw-g-link:focus-visible, .dw-g-overlays summary:focus-visible { outline:2px solid #007b8b; outline-offset:2px; }
+@media (pointer:coarse) { .dw-g-row, .dw-g-overlays summary { min-height:44px; } }

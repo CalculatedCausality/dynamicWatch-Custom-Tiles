@@ -8,8 +8,8 @@
     "vexcel:capture": "node scripts/vexcel-capture.mjs",
     "build": "node scripts/build-userscript.mjs",
     "build:garmin": "node scripts/build-userscript.mjs --garmin",
-    "build:google": "node scripts/build-google.mjs",
-    "check": "npm run build && node --check dynamicwatch-custom-tiles.user.js && node --check garmin-connect-custom-tiles.user.js",
+    "build:google": "node scripts/build-userscript.mjs --google --extension",
+    "check": "npm run build && node --check dynamicwatch-custom-tiles.user.js && node --check garmin-connect-custom-tiles.user.js && node --check google-maps-custom-tiles.user.js",
     "check:bundle": "node scripts/check-bundle.mjs",
     "check:version": "node scripts/check-version-bump.mjs",
     "test": "npm run build && bash tests/run.sh",
@@ -53,6 +53,7 @@
   "devDependencies": {
     "@playwright/test": "^1.49.0",
     "esbuild": "^0.28.1",
+    "leaflet": "1.9.4",
     "playwright": "^1.49.0"
   },
   "optionalDependencies": {

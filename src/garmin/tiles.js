@@ -13,7 +13,7 @@ const rasters = requestQueue({
 	name: "Map tile", limit: 5, timeout: 20000, abortError: () => new DOMException("Cancelled", "AbortError"),
 });
 
-export async function raster(layer, tile, signal) {
+async function raster(layer, tile, signal) {
 	const url = new URL(layer.url(tile));
 	const bytes = await rasters.get(url.origin + url.pathname, url.searchParams, r => r.response, signal, "arraybuffer");
 	const image = await createImageBitmap(new Blob([bytes]));
@@ -24,7 +24,7 @@ export async function raster(layer, tile, signal) {
 	return image;
 }
 
-export async function terrain(source, tile, settings, signal) {
+async function terrain(source, tile, settings, signal) {
 	const { minLon, minLat, maxLon, maxLat } = tileToBBox4326(tile.z, tile.x, tile.y);
 	const [west, south, east, north] = TERRAIN_BOUNDS;
 	if (maxLon < west || minLon > east || maxLat < south || minLat > north) return null;

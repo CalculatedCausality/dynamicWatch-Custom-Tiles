@@ -1,34 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { camera, placements } from "../src/google/view.js";
+import { readFileSync } from "node:fs";
+import { camera, viewPath } from "../src/google/view.js";
 
-test("flat map zoom and satellite ground span use CSS pixels", () => {
+test("flat map zoom and satellite ground height use CSS pixels", () => {
 	assert.deepEqual(camera("/maps/place/abc/@-27.47,153.02,15.75z/data=abc", 600),
 		{ lat: -27.47, lng: 153.02, zoom: 15.75 });
-	const satellite = camera("/maps/@-27.4698,153.0251,1526m/data=!3m1!1e3", 721);
-	assert.ok(Math.abs(satellite.zoom - 16) < 0.005);
 	for (const path of ["/maps", "/maps/place/-27.4,153.1", "/maps/@1,2,3a,70y", "/maps/@1,2,13z,45t",
 		"/maps/@1,2,800m,40h", "/maps/@1,2,0m", "/maps/@88,45,3z", "/maps/@0,181,5z"])
-		assert.equal(camera(path, 500), null);
+		assert.equal(camera(path, 500), null, path);
 });
 
-test("the viewport centre maps to the correct tile after a fractional zoom and overzoom", () => {
-	for (const zoom of [14, 15.5, 18]) {
-		const view = { lat: 0, lng: 0, zoom };
-		const cells = placements(view, 390, 740, { minZoom: 12, maxZoom: 16 });
-		const mid = cells.find(c => c.left === 195 && c.top === 370);
-		const z = Math.min(16, Math.floor(zoom));
-		assert.deepEqual(mid.tile, { z, x: 2 ** (z - 1), y: 2 ** (z - 1) });
-		const row = cells.filter(c => c.top === mid.top);
-		for (let i = 1; i < row.length; i++) assert.equal(row[i].left, row[i-1].left + row[i-1].width);
-		assert.ok(row[0].left <= 0 && row.at(-1).left + row.at(-1).width >= 390);
-	}
+test("whole-metre rounding doesn't shift a close satellite view", () => {
+	// Addresses Google wrote for a 721 and a 760 px high map.
+	assert.equal(camera("/maps/@-27.4698,153.0251,1526m/data=!3m1!1e3", 721).zoom, 16);
+	assert.equal(camera("/maps/@-27.4698,153.0251,1609m/data=!3m1!1e3", 760).zoom, 16);
+	assert.equal(camera("/maps/@-27.4698,153.0251,201m/data=!3m1!1e3", 760).zoom, 19);
+	// A genuinely fractional zoom stays fractional.
+	assert.ok(Math.abs(camera("/maps/@-27.4698,153.0251,1150m", 760).zoom - 16.484) < 0.01);
 });
 
-test("minimum zoom, date line and pole bounds", () => {
-	const view = { lat: 85, lng: 179.99, zoom: 3 };
-	assert.deepEqual(placements(view, 600, 600, { minZoom: 12, maxZoom: 17 }), []);
-	const cells = placements(view, 600, 600, { minZoom: 1, maxZoom: 17 });
-	assert.ok(cells.every(c => c.tile.y >= 0 && c.tile.y < 8));
-	assert.deepEqual(cells.slice(0, 4).map(c => c.tile.x), [6, 7, 0, 1]);
+test("a layer's own view keeps the place and options in the address", () => {
+	const view = { lat: -27.5, lng: 153, zoom: 12.345 };
+	assert.equal(viewPath("/maps/place/X/@1,2,3z/data=!3m1", view), "/maps/place/X/@-27.5000000,153.0000000,12.35z/data=!3m1");
+	assert.equal(viewPath("/maps", { ...view, zoom: 25 }), "/maps/@-27.5000000,153.0000000,21z");
+	assert.equal(camera(viewPath("/maps", view), 500).zoom, 12.35);
+});
+
+test("the userscript carries every dynamic.watch layer service and page, and no update address yet", () => {
+	const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+	const values = (text, key) => [...text.matchAll(new RegExp(`^// @${key}\\s+(\\S+)$`, "gm"))].map(m => m[1]);
+	const google = read("../google-maps-custom-tiles.user.js"), planner = read("../src/userscript-header.txt");
+	assert.deepEqual(values(google, "connect"), values(planner, "connect"));
+	assert.deepEqual(values(google, "match"), ["https://www.google.com/maps*", "https://www.google.com.au/maps*", "https://embed.waze.com/*"]);
+	assert.deepEqual(values(google, "grant"), ["GM_xmlhttpRequest", "GM_getValue", "GM_setValue", "unsafeWindow"]);
+	assert.deepEqual(values(google, "version"), [JSON.parse(read("../src/google/manifest.json")).version]);
+	assert.doesNotMatch(google.slice(0, google.indexOf("==/UserScript==")), /@(updateURL|downloadURL|require)/);
+	assert.match(google, /Leaflet 1\.9\.4/, "licence notice");
 });

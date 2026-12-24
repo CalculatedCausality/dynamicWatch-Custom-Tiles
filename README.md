@@ -27,14 +27,16 @@ Only selected layers request tiles. Esri and Queensland services receive the loc
 
 ### Google Maps on Firefox for Android (experimental)
 
-Use the [Google Maps website](https://www.google.com/maps/) in Firefox. If the Android app opens, paste the web address into Firefox. Try **Desktop site** if the mobile page doesn’t show a map canvas or a centre and zoom in the address bar.
+Runs the same layers as the dynamic.watch script on the [Google Maps website](https://www.google.com/maps/). If the Android app opens, paste the web address into Firefox and turn on **Desktop site**.
 
 - **Tampermonkey:** Paste `google-maps-custom-tiles.user.js` into a new script, save it and reload Google Maps.
-- **Firefox extension:** `npm run build:google` builds the userscript and an unpacked add-on in `test-results/google-maps-extension`. The ZIP is for development. [Mozilla signing](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/) is required to install it in regular Firefox. Use one version at a time.
+- **Firefox extension:** `npm run build:google` also packs an add-on in `test-results/google-maps-extension`. The ZIP is for development. [Mozilla signing](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/) is required to install it in regular Firefox. Use one version at a time.
 
-Tap **Map layers**, choose an image or overlays, then adjust **Layer opacity** to compare with Google. Tap **Remove all layers** to go back. The add-on requests tiles only after you select a layer. Esri and Queensland receive the area in view for their respective layers. **Find surveys at map centre** sends the centre to Queensland. No Google account, directions or search text is sent to these providers.
+Open Google's **Layers** button, then **More**. The base maps are under **Map type** and the overlays are below, in groups. **Manage layers** hides the ones you don't use. Pick Google's **Default** or **Satellite** to go back to Google's map. A base map covers Google's labels, pins and directions, so lower **Image opacity** to see them. Right-click the map (or press and hold) and choose **Layer details here** for parcels, tracks, mining, geology and the rest. Your choices return when you reload.
 
-Alignment is approximate. Use a flat, north-up map with side panels closed. Google can update its address after a pan, so the overlay may pause. Check the address reflects the new view before tapping **Refresh view**. If the map and overlay disagree, remove the layers. Don’t rely on them for navigation, boundaries or access. Street View, tilted scenes and the native Google Maps app are unsupported.
+The layers show on flat, north-up maps. They hide in Street View and on tilted or rotated views. The dynamic.watch 3D view and route POIs aren't included. Google Hybrid is left out because Google's Satellite is the same imagery.
+
+Nothing is requested until you open the Layers panel or have a layer saved. After that, each selected layer's provider receives the area in view. Google account details, searches and directions aren't sent.
 
 ---
 
@@ -367,7 +369,7 @@ Quick-reference table — what you need to log in to for each layer to render.
 
 ## Development
 
-`npm run build` produces both installers and their `.meta.js` update headers. `npm run build:garmin` builds only the Garmin pair from `src/garmin/`. The version and GitHub release checks below apply to dynamic.watch. Garmin has its own `@version` and raw update URLs. To check the Garmin editor offline, install Playwright Firefox and run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-garmin.mjs`.
+`npm run build` produces all three userscripts, and `.meta.js` update headers for the published two. `npm run build:garmin` builds only the Garmin pair from `src/garmin/`. The version and GitHub release checks below apply to dynamic.watch. Garmin has its own `@version` and raw update URLs. The Google Maps script packages the files in `src/app`, `src/providers` and `src/layers` unchanged. `src/google/` only holds its map follower, panel and packaging, so a layer added to dynamic.watch appears there too. Check it offline with `node tests/e2e/verify-google.mjs`, or on the live site with `node tests/e2e/open-google.mjs`. To check the Garmin editor offline, install Playwright Firefox and run `LEAFLET_DIR=/path/to/leaflet/dist node tests/e2e/verify-garmin.mjs`.
 
 Editable source is split under [`src/`](src/): providers, shared layer factories, the 3D runtime, UI modules, and a small boot wrapper. Rebuild the userscript after source changes:
 

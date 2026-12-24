@@ -11,6 +11,7 @@ const FILES = [
 	"dynamicwatch-custom-tiles.meta.js",
 	"garmin-connect-custom-tiles.user.js",
 	"garmin-connect-custom-tiles.meta.js",
+	"google-maps-custom-tiles.user.js",
 ];
 
 execFileSync(process.execPath, [join(ROOT, "scripts", "build-userscript.mjs")], { cwd: ROOT, stdio: "inherit" });

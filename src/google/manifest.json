@@ -1,34 +1,106 @@
 {
 	"manifest_version": 2,
 	"name": "Google Maps Custom Tiles",
-	"version": "0.1.0",
-	"description": "Add Queensland imagery, terrain and overlays to Google Maps. Private trial.",
+	"version": "0.2.0",
+	"description": "Adds the dynamic.watch base maps and overlays to Google Maps' own Layers panel.",
 	"browser_specific_settings": {
 		"gecko": {
 			"id": "google-maps-custom-tiles@calculatedcausality.github.io",
-			"strict_min_version": "128.0",
+			"strict_min_version": "140.0",
 			"data_collection_permissions": {
-				"required": ["locationInfo"]
+				"required": [
+					"locationInfo"
+				],
+				"optional": [
+					"authenticationInfo"
+				]
 			}
 		},
 		"gecko_android": {
-			"strict_min_version": "128.0"
+			"strict_min_version": "142.0"
 		}
 	},
 	"permissions": [
-		"https://spatial-img.information.qld.gov.au/*",
-		"https://spatial-gis.information.qld.gov.au/*",
-		"https://server.arcgisonline.com/*"
+		"storage",
+		"webRequest",
+		"webRequestBlocking",
+		"https://*.qldglobe.information.qld.gov.au/*",
+		"https://*.spatial-img.information.qld.gov.au/*",
+		"https://*.spatial-gis.information.qld.gov.au/*",
+		"https://*.apps.information.qld.gov.au/*",
+		"https://*.maps.six.nsw.gov.au/*",
+		"https://*.portal.spatial.nsw.gov.au/*",
+		"https://*.plan-gis.mapshare.vic.gov.au/*",
+		"https://*.services.thelist.tas.gov.au/*",
+		"https://*.lsa4.geohub.sa.gov.au/*",
+		"https://*.services1.arcgis.com/*",
+		"https://*.gis.environment.gov.au/*",
+		"https://*.geopublic.scc.qld.gov.au/*",
+		"https://*.developmenti.sunshinecoast.qld.gov.au/*",
+		"https://*.publicdocs.scc.qld.gov.au/*",
+		"https://*.api.vexcelgroup.com/*",
+		"https://*.admin.vexcelgroup.com/*",
+		"https://*.connecttile.garmin.com/*",
+		"https://*.strava.com/*",
+		"https://*.heatmap-external-a.strava.com/*",
+		"https://*.cdn.apple-mapkit.com/*",
+		"https://*.duckduckgo.com/*",
+		"https://*.tiles.stadiamaps.com/*",
+		"https://*.s3-us-west-2.amazonaws.com/*",
+		"https://*.wayback.maptiles.arcgis.com/*",
+		"https://*.opensky-network.org/*",
+		"https://*.www.marinetraffic.com/*",
+		"https://*.www.waze.com/*",
+		"https://*.openinframap.org/*",
+		"https://*.spatial.infrastructure.gov.au/*",
+		"https://*.tiles.openseamap.org/*",
+		"https://*.www.lightpollutionmap.info/*",
+		"https://*.tiles.openfreemap.org/*",
+		"https://*.www.onthehouse.com.au/*",
+		"https://*.d1yalngj9nsyl4.cloudfront.net/*",
+		"https://*.www.geocaching.com/*",
+		"https://*.tiles01.geocaching.com/*",
+		"https://*.tiles02.geocaching.com/*",
+		"https://*.tiles03.geocaching.com/*",
+		"https://*.tiles04.geocaching.com/*",
+		"https://*.www.aussiebushwalking.com/*",
+		"https://*.www.alltrails.com/*",
+		"https://*.geo.abs.gov.au/*",
+		"https://*.services.ga.gov.au/*",
+		"https://*.overpass-api.de/*",
+		"https://*.tiles-indigo.apps.veris.net.au/*",
+		"https://*.portal.data.nsw.gov.au/*",
+		"https://*.cloudfront.net/*",
+		"https://*.api.mapbox.com/*",
+		"https://*.s3.amazonaws.com/*",
+		"https://*.elevation-tiles-prod.s3.amazonaws.com/*"
 	],
+	"background": {
+		"scripts": [
+			"background.js"
+		]
+	},
 	"content_scripts": [
 		{
 			"matches": [
 				"https://www.google.com/maps*",
 				"https://www.google.com.au/maps*"
 			],
-			"js": ["content.js"],
+			"js": [
+				"content.js"
+			],
 			"run_at": "document_idle",
 			"all_frames": false
+		},
+		{
+			"matches": [
+				"https://embed.waze.com/*"
+			],
+			"js": [
+				"content.js"
+			],
+			"run_at": "document_idle",
+			"all_frames": true
 		}
 	]
 }
