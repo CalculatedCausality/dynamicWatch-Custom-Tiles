@@ -171,7 +171,7 @@ export function createLayerMenu({ layers, getOpacity, setOpacity }) {
 	});
 
 	return {
-		destroy() { events.abort(); },
+		destroy() { events.abort(); types?.remove(); overlays?.remove(); },
 		// Google redraws this panel at will; put our part back when it goes.
 		tick() {
 			const native = document.querySelector(NATIVE_TYPES[0]);

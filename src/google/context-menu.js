@@ -15,13 +15,14 @@ export function watchContextMenu(map, getApp) {
 	}
 
 	return {
+		destroy() { document.querySelectorAll(".dw-g-details").forEach(e => e.remove()); },
 		tick() {
 			const app = getApp();
 			if (!app || !app._ctrl._layers.some(({ layer }) => map.hasLayer(layer))) return;
 			for (const menu of document.querySelectorAll('[role="menu"]')) {
 				const items = menu.querySelectorAll('[role^="menuitem"]');
 				const point = isPoint(items[0]?.textContent);
-				if (!point || !menu.getClientRects().length || menu.querySelector(".dw-g-details")) continue;
+				if (!point || !items[1] || !menu.getClientRects().length || menu.querySelector(".dw-g-details")) continue;
 				const item = items[1].cloneNode(true);
 				for (const name of ["jsaction", "data-index", "ved", "vet"]) item.removeAttribute(name);
 				item.classList.add("dw-g-details");

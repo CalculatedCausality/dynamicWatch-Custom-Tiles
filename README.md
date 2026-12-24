@@ -34,7 +34,7 @@ Runs the same layers as the dynamic.watch script on the [Google Maps website](ht
 
 Point at Google's **Layers** button and choose **More**. On a touch screen, just tap **Layers**. The base maps are under **Map type** and the overlays are below, in groups. **Manage layers** hides the ones you don't use. Pick Google's **Default** or **Satellite** to go back to Google's map. A base map covers Google's labels, pins and directions, so lower **Image opacity** to see them. Right-click the map (or press and hold) and choose **Layer details here** for parcels, tracks, mining, geology and the rest. Your choices return when you reload.
 
-The layers show on flat, north-up maps. They hide in Street View and on tilted or rotated views. The dynamic.watch 3D view and route POIs aren't included. Google Hybrid is left out because Google's Satellite is the same imagery.
+The layers show on flat, north-up maps. They hide in Street View and on tilted or rotated views. The dynamic.watch 3D view, route POIs and Vexcel's angled views aren't included. Google Hybrid is left out because Google's Satellite is the same imagery.
 
 Nothing is requested until you open the Layers panel or have a layer saved. After that, each selected layer's provider receives the area in view. Google account details, searches and directions aren't sent.
 

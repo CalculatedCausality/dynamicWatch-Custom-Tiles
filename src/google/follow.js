@@ -15,10 +15,15 @@ export function followGoogle(scene) {
 		zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false,
 		doubleClickZoom: false, touchZoom: false, boxZoom: false, keyboard: false, tapHold: false,
 		zoomSnap: 0, zoomAnimation: false, markerZoomAnimation: false, fadeAnimation: false,
-		inertia: false, trackResize: false, maxZoom: 25,
+		inertia: false, trackResize: false,
+		// Both set, or Leaflet changes the zoom to suit the layers' own limits.
+		minZoom: 0, maxZoom: 25,
 	});
-	// Panning our map to fit a pop-up would pull it off Google's.
+	// Nudging our map to fit a pop-up or a focused marker would pull it off
+	// Google's, so those small pans do nothing.
+	map.panBy = () => map;
 	L.Popup.mergeOptions({ autoPan: false });
+	L.Marker.mergeOptions({ autoPanOnFocus: false });
 
 	let size = "", path = "", drag = null, timer = 0, flat = true;
 	const events = new AbortController();
@@ -86,7 +91,12 @@ export function followGoogle(scene) {
 		else show(false);
 	});
 	const up = e => {
-		if (!pointers.delete(e.pointerId) || pointers.size) return;
+		pointers.delete(e.pointerId);
+		if (!pointers.size) release();
+	};
+	const release = () => {
+		pointers.clear();
+		if (!drag) return;
 		const { moved } = drag;
 		drag = null;
 		if (!moved) return;
@@ -95,6 +105,8 @@ export function followGoogle(scene) {
 	};
 	listen(window, "pointerup", up);
 	listen(window, "pointercancel", up);
+	// A browser can drop the last pointerup of a touch.
+	for (const type of ["touchend", "touchcancel"]) listen(window, type, e => { if (!e.touches.length) release(); });
 	listen(scene, "wheel", e => { if (!ours(e)) moving(); });
 	listen(scene, "dblclick", e => { if (!ours(e)) moving(); });
 	listen(document, "click", e => {

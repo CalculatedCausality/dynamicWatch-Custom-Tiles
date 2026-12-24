@@ -160,6 +160,26 @@ try {
 	await page.locator("#mini").click();
 	assert.equal(await page.evaluate(() => flipped), 1, "a mouse click is still Google's");
 
+	// Zoomed out past a layer's range: the page and its zoom stay as they are.
+	await page.evaluate(() => { window.samePage = true; history.replaceState({}, "", "/maps/@-27.46,153.03,8z"); });
+	await page.waitForTimeout(500);
+	await page.locator("#gpanel details").evaluateAll(all => all.forEach(d => { d.open = true; }));
+	await entry(CFG.LAYER_EASEMENTS).check();
+	await entry(CFG.LAYER_CADASTRE).uncheck();
+	await page.locator('[jsaction*="intent.satellite"]').click();
+	await page.waitForTimeout(500);
+	assert.ok(await page.evaluate(() => window.samePage && location.pathname.endsWith("8z")), "no reload");
+	await entry(CFG.LAYER_EASEMENTS).uncheck();
+	await entry(CFG.LAYER_CADASTRE).check();
+	await entry(CFG.LAYER_TOPO).click();
+
+	// Google replaces the scene but keeps its panel: one copy, same choices.
+	await page.evaluate(() => { const old = document.getElementById("scene"), fresh = old.cloneNode(true); fresh.querySelector(".dw-google").remove(); old.replaceWith(fresh); });
+	await page.waitForTimeout(600);
+	assert.equal(await page.locator(".dw-g-types").count(), 1);
+	assert.equal(await page.locator(".dw-g-overlays").count(), 1);
+	assert.ok(await checked(CFG.LAYER_TOPO) && await checked(CFG.LAYER_CADASTRE), "choices survive a new scene");
+
 	// Google's own types take over from ours; Clear layers removes the rest.
 	await page.locator('[jsaction*="intent.satellite"]').click();
 	assert.ok(!await checked(CFG.LAYER_TOPO) && await checked(CFG.LAYER_CADASTRE));
@@ -170,7 +190,7 @@ try {
 	await page.evaluate(() => history.pushState({}, "", "/search?q=x"));
 	await layerMap.waitFor({ state: "detached" });
 	assert.deepEqual(errors, []);
-	console.log(`Firefox: ${listed.length} layers in Google's panel; alignment, drag, zoom, Street View, redraw, details, manage, reload, tap to open and clear passed.`);
+	console.log(`Firefox: ${listed.length} layers in Google's panel; alignment, drag, zoom, Street View, redraw, zoomed-out layers, new scene, details, manage, reload, tap to open and clear passed.`);
 } finally {
 	await browser.close();
 }

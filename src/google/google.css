@@ -14,6 +14,9 @@
 .dw-google .leaflet-control-attribution { margin:0; font:10px/1.35 Roboto,Arial,sans-serif; }
 @media (max-width:700px) { .dw-google .leaflet-bottom.leaflet-right { right:64px; bottom:20px; max-width:60%; } }
 
+/* Vexcel's angled views move the map themselves; only the flat view fits here. */
+.dw-google .dw-vex-ctl { display:none !important; }
+
 /* The details pop-up is already on Google Maps. */
 .dw-google .popup-on-location { max-height:min(420px, 60vh); overflow-y:auto; overscroll-behavior:contain; }
 .dw-google .popup-on-location .dw-sv-btn:not(.dw-at-btn) { display:none; }

@@ -73,7 +73,14 @@ function mount(scene) {
 			menu.tick();
 			contextMenu.tick();
 		},
-		destroy() { menu.destroy(); attribution.remove(); follow.destroy(); },
+		destroy() {
+			menu.destroy();
+			contextMenu.destroy();
+			// First, or taking the layers off would count as the user's choice.
+			app?._ctrl.remove();
+			attribution.remove();
+			follow.destroy();
+		},
 	};
 }
 
